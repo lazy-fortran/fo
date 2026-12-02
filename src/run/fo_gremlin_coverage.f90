@@ -820,9 +820,9 @@ contains
         character(len=*), intent(in) :: names(:), name
         integer, intent(in) :: count_names
 
-    contains = .false.
+        contains = .false.
         if (count_names < 1) return
-    contains = any(names(:count_names) == name)
+        contains = any(names(:count_names) == name)
     end function contains
 
     subroutine swap_name(left, right)

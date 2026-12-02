@@ -931,7 +931,7 @@ contains
                         'if (nested_provider_header /= 29) '// &
                         'error stop "nested provider changed"'//new_line('a')// &
                         'inquire(file="setup.ran", exist=exists)'//new_line('a')// &
-           'if (.not. exists) error stop "CTest fixture or cwd lost"'//new_line('a')// &
+            'if (.not. exists) error stop "CTest fixture or cwd lost"'//new_line('a')// &
             'if (result /= 7) error stop "dependency result changed"'//new_line('a')// &
             'if (raw_result /= 11) error stop "populated source lost"'//new_line('a')// &
                         'print *, "marker passed"'//new_line('a')//'end program marker')
@@ -955,7 +955,7 @@ contains
         call list_add(query, '--session')
         call list_add(query, owner)
         do i = 1, 2400
-        call gremlin_json(driver, project, cache, state, query, status, observed, 10000)
+            call gremlin_json(driver, project, cache, state, query, status, observed, 10000)
             current = gremlin_field(status, 'active_generation')
             if (outcome == 'PASS' .and. current /= old) then
                 if (json_boolean_value(json_member(status, 'local_gate_green'))) return

@@ -203,12 +203,12 @@ contains
         call append_row()
     contains
         subroutine append_row()
-        if (len(d%rows) > 0) d%rows = d%rows//','
-        d%rows = d%rows//'{"original_path":'//quote(path)// &
-            ',"resolved_path":'//quote(trim(physical))//',"role":'//quote(role)// &
-            ',"member":'//quote(member)//',"status":'//quote(state)// &
-            ',"original_bytes":'//number64(size_bytes)//',"retained_bytes":'// &
-            number(kept)//',"retained_sha256":'//quote(trim(digest))//'}'
+            if (len(d%rows) > 0) d%rows = d%rows//','
+            d%rows = d%rows//'{"original_path":'//quote(path)// &
+                ',"resolved_path":'//quote(trim(physical))//',"role":'//quote(role)// &
+                ',"member":'//quote(member)//',"status":'//quote(state)// &
+                ',"original_bytes":'//number64(size_bytes)//',"retained_bytes":'// &
+                number(kept)//',"retained_sha256":'//quote(trim(digest))//'}'
         end subroutine append_row
     end subroutine capture
 

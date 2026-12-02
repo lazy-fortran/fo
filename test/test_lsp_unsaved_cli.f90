@@ -16,7 +16,7 @@ program test_lsp_unsaved_cli
             character(kind=c_char), intent(in) :: driver(*), directory(*), cache(*)
             character(kind=c_char), intent(in) :: state(*), errors(*)
         end function start
-    integer(c_int) function send(handle, body, length) bind(C, name='fo_test_mcp_write')
+        integer(c_int) function send(handle, body, length) bind(C, name='fo_test_mcp_write')
             import :: c_char, c_int, c_size_t
             integer(c_int), intent(in), value :: handle
             character(kind=c_char), intent(in) :: body(*)
@@ -48,7 +48,7 @@ program test_lsp_unsaved_cli
         end function close_child
     end interface
 
-   character(:), allocatable :: driver, scratch, uri, good, parser_error, semantic_error
+    character(:), allocatable :: driver, scratch, uri, good, parser_error, semantic_error
     character(kind=c_char, len=32768) :: bytes
     type(json_value_t) :: response, params, diagnostics, diagnostic, span, position
     integer(c_int) :: handle, status, exit_code
@@ -93,13 +93,13 @@ program test_lsp_unsaved_cli
     position = json_member(span, 'start')
     call assert_equal_integer(int(json_number_value(json_member(position, 'line'))), &
                        1, 'unsaved semantic diagnostic points to exact zero-based line')
- call assert_equal_integer(int(json_number_value(json_member(position, 'character'))), &
-                     2, 'unsaved semantic diagnostic points to exact zero-based column')
+    call assert_equal_integer(int(json_number_value(json_member(position, 'character'))), &
+                        2, 'unsaved semantic diagnostic points to exact zero-based column')
     position = json_member(span, 'end')
     call assert_true(json_number_value(json_member(position, 'line')) >= 1, &
                      'diagnostic carries the frontend end span')
-call assert_equal_integer(int(json_number_value(json_member(diagnostic, 'severity'))), &
-                              1, 'frontend error is LSP severity error')
+    call assert_equal_integer(int(json_number_value(json_member(diagnostic, 'severity'))), &
+                                  1, 'frontend error is LSP severity error')
     call assert_true(json_number_value(json_member(diagnostic, 'code')) > 0, &
                      'frontend stable error code is preserved')
 
@@ -222,9 +222,9 @@ contains
         if (ios /= 0) return
         if (length < 1 .or. length > len(bytes)) return
         status = read_line(handle, bytes, int(len(bytes), c_size_t), 10000_c_int)
-       call assert_equal_integer(int(status), 0, 'response header ends with blank line')
+        call assert_equal_integer(int(status), 0, 'response header ends with blank line')
         status = read_bytes(handle, bytes, int(length, c_size_t), 10000_c_int)
-      call assert_equal_integer(int(status), length, 'response body matches byte count')
+        call assert_equal_integer(int(status), length, 'response body matches byte count')
         if (status /= length) return
         call json_parse(bytes(:length), value, valid, error_message)
         call assert_true(valid, 'independent parser accepts LSP response JSON')
@@ -241,8 +241,8 @@ contains
         fields = json_member(value, 'params')
         call assert_equal_string(json_string_value(json_member(fields, 'uri')), uri, &
                                  'diagnostics preserve encoded document URI')
-     call assert_equal_integer(int(json_number_value(json_member(fields, 'version'))), &
-                    version, 'diagnostics identify the latest unsaved document version')
+        call assert_equal_integer(int(json_number_value(json_member(fields, 'version'))), &
+                       version, 'diagnostics identify the latest unsaved document version')
         if (has_errors) then
             call assert_true(json_size(json_member(fields, 'diagnostics')) > 0, &
                              'unsaved error generates diagnostics')

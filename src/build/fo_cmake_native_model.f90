@@ -146,7 +146,7 @@ contains
                 end do
                 if (.not. captured) then
                     if (plan%frozen) then
-                     plan%error = 'native CMake: uncaptured environment variable '//name
+                        plan%error = 'native CMake: uncaptured environment variable '//name
                         return
                     end if
                     call get_environment_variable(name, length=length, status=status)
@@ -155,7 +155,7 @@ contains
                         allocate (character(len=length) :: replacement)
                         call get_environment_variable(name, replacement)
                     end if
-                 plan%environment = [plan%environment, cm_variable_t(name, replacement)]
+                    plan%environment = [plan%environment, cm_variable_t(name, replacement)]
                 end if
             end if
             value = value//replacement

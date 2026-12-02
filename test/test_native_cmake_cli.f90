@@ -68,7 +68,7 @@ program test_native_cmake_cli
          'implicit none'//nl//'character(32)::argument'//nl//'integer::expected'//nl// &
          'call get_command_argument(1,argument)'//nl//'read(argument,*)expected'//nl// &
                'if(value()/=expected)error stop "independent arithmetic oracle"'//nl// &
-  'if(index(compiler_options(),"-ffpe-trap=")==0)error stop "project flag lost"'//nl// &
+        'if(index(compiler_options(),"-ffpe-trap=")==0)error stop "project flag lost"'//nl// &
         'if(index(compiler_options(),"-fcheck=")>0)error stop "invented checks"'//nl// &
         'if(index(compiler_options(),"-O3")==0)error stop "Release profile lost"'//nl// &
         'if(index(compiler_options(),"170003")==0) &'//nl// &
@@ -156,7 +156,7 @@ program test_native_cmake_cli
     call assert_true(process%exit_code /= 0, 'unsupported commands fail explicitly')
     call assert_true(index(process%stdout//process%stderr, &
          'unsupported command add_custom_target') > 0, 'unsupported command diagnostic')
-call assert_file_absent(scratch//'/delegated.ran', 'unsupported inputs never fall back')
+    call assert_file_absent(scratch//'/delegated.ran', 'unsupported inputs never fall back')
     call write_text(project//'/CMakeLists.txt', cmake_text// &
         'add_test(NAME cwd_oracle COMMAND oracle.x 19 WORKING_DIRECTORY support)'//nl)
     call run_fo(driver, args, project, cache, process, env, 60000)
@@ -190,7 +190,7 @@ contains
         call list_add(command, project//'/reference')
         call list_add(command, '-DCMAKE_BUILD_TYPE=Release')
         call list_add(command, '-DCMAKE_Fortran_COMPILER=gfortran')
-      call list_add(reference_env, 'FO_NATIVE_ORACLE_FLAGS=-fmax-stack-var-size=170003')
+        call list_add(reference_env, 'FO_NATIVE_ORACLE_FLAGS=-fmax-stack-var-size=170003')
         call run_process(command, project, observed, reference_env, timeout_ms=60000)
         call assert_process_ok(observed, 'independent unchanged CMake configure')
         command = string_list_t()
@@ -231,18 +231,18 @@ contains
             if (phase == 3) call payload(19)
             call wait_settled(phase /= 2, reply)
             call assert_true(gremlin_field(reply, 'active_generation') /= &
-              previous_generation, 'authored edit wakes a new frozen native generation')
+                previous_generation, 'authored edit wakes a new frozen native generation')
             previous_generation = gremlin_field(reply, 'active_generation')
             if (phase == 1) first_generation = previous_generation
             call assert_file_absent(scratch//'/delegated.ran', &
-               'native capture, discovery and resident campaigns invoke no CMake/CTest')
+                'native capture, discovery and resident campaigns invoke no CMake/CTest')
         end do
         call gremlin_stop_lane(driver, project, cache, state, 'native-numeric', owner)
         call payload(23)
         replay_env = env
         do i = 1, size(replay_env%items)
             if (index(replay_env%items(i)%value, 'FO_NATIVE_ORACLE_FLAGS=') == 1) &
-        replay_env%items(i)%value = 'FO_NATIVE_ORACLE_FLAGS=-fmax-stack-var-size=990003'
+                replay_env%items(i)%value = 'FO_NATIVE_ORACLE_FLAGS=-fmax-stack-var-size=990003'
             if (index(replay_env%items(i)%value, 'FO_CMAKE_NATIVE=') == 1) &
                 replay_env%items(i)%value = 'FO_CMAKE_NATIVE=0'
             if (index(replay_env%items(i)%value, 'FO_CMAKE_CONFIG=') == 1) &
@@ -261,7 +261,7 @@ contains
         call list_add(request, first_generation)
         call list_add(request, '--case')
         call list_add(request, 'numerical_oracle')
-    call gremlin_run(driver, project, cache, state, request, process, replay_env, 60000)
+        call gremlin_run(driver, project, cache, state, request, process, replay_env, 60000)
         if (process%exit_code /= 0) write (*, '(a)') process%stdout//process%stderr
         call assert_process_ok(process, 'stopped owner replays frozen native inputs')
         call parse_json_report(process, reply, 'native frozen replay')
@@ -314,7 +314,7 @@ contains
         call list_add(command, self)
         call list_add(command, destination)
         call run_process(command, project, observed)
-      call assert_process_ok(observed, 'prepare fail-on-execution delegated tool guard')
+        call assert_process_ok(observed, 'prepare fail-on-execution delegated tool guard')
         command = string_list_t()
         call list_add(command, name)
         if (environment_value('OS') == 'Windows_NT') then

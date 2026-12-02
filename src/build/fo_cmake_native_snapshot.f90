@@ -78,7 +78,7 @@ contains
         character(:), allocatable :: text, key, section
         integer :: ierr, depth
         logical :: exists, schema
-      inquire (file=context%source_root//'/.fo-cmake/native-context.json', exist=exists)
+        inquire (file=context%source_root//'/.fo-cmake/native-context.json', exist=exists)
         if (.not. exists) return
         call read_text_file_alloc(context%source_root// &
                                   '/.fo-cmake/native-context.json', text, ierr)
@@ -92,7 +92,7 @@ contains
         key = ''
         schema = .false.
         deallocate (context%extra_args, context%build_targets)
-       allocate (character(len=4096) :: context%extra_args(0), context%build_targets(0))
+        allocate (character(len=4096) :: context%extra_args(0), context%build_targets(0))
         do
             call json_parser_next(parser, event)
             select case (event%event_type)
