@@ -2,7 +2,7 @@ program test_project_scan_reuse
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_long_long
     use, intrinsic :: iso_fortran_env, only: error_unit
     use fx_string, only: string_t
-    use fo_scan, only: scan_file_parse_count
+    use fo_scan, only: scan_file_parse_count, scan_dir, scan_unit_t
     use fo_project_model, only: project_model_t, model_unit_t, model_init
     use fo_project_load, only: project_model_units
     use fo_test_harness, only: make_scratch, join_path, make_directory, &
@@ -21,9 +21,11 @@ program test_project_scan_reuse
 
     type(project_model_t) :: model
     type(model_unit_t), allocatable :: units(:)
+    type(scan_unit_t), allocatable :: scanned(:)
     type(string_t) :: paths(2), broken(1)
     character(len=:), allocatable :: root, first, second, text_a, text_b
-    integer :: status, before, cold, i, failures
+    integer :: status, before, cold, i, failures, n_scanned, ierr
+    character(len=:), allocatable :: third
     integer(c_long_long) :: mtime, bytes
     logical :: ok
 
@@ -85,6 +87,20 @@ program test_project_scan_reuse
     call project_model_units(model, broken, units, second, second)
     call check(scan_file_parse_count() == before + 1 .and. size(units) == 1, &
         'repair invalidates the failed scan')
+    third = join_path(root, 'third')
+    call make_directory(third)
+    call write_text(join_path(third, 'alpha.f90'), text_a)
+    call write_text(join_path(third, 'beta.f90'), text_b)
+    call scan_dir(third, scanned, n_scanned, ierr)
+    call check(ierr == 0 .and. n_scanned == 2, 'directory scan finds both sources')
+    before = scan_file_parse_count()
+    call write_text(join_path(third, 'alpha.f90'), &
+        'module alpha'//new_line('a')//'use another_dep'//new_line('a')// &
+        'end module alpha'//new_line('a'))
+    call scan_dir(third, scanned, n_scanned, ierr)
+    call check(ierr == 0 .and. n_scanned == 2, 'edited directory rescans both sources')
+    call check(scan_file_parse_count() == before + 1, &
+        'an edit in a directory reparses only the edited source')
     call remove_tree(root)
     call finish_assertions()
     if (failures /= 0) stop 1
