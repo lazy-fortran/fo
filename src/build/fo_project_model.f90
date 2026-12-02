@@ -1933,7 +1933,7 @@ contains
         type(project_model_t), intent(in) :: model
         type(model_unit_t), intent(in) :: units(:)
         integer, intent(in) :: ci
-        integer :: q, p, r, t, u, m, e, head, tail, n_case
+        integer :: q, p, r, t, u, m, e, head, tail, n_case, n_command
         logical :: narrowed
 
         narrowed = .false.
@@ -1944,6 +1944,7 @@ contains
         tail = 0
         if (model%cases(ci)%command_target > 0) &
             call push_target(model%cases(ci)%command_target)
+        n_command = tail
         if (allocated(model%cases(ci)%declared_targets)) then
             do q = 1, size(model%cases(ci)%declared_targets)
                 call push_target(model%cases(ci)%declared_targets(q))
@@ -1972,7 +1973,7 @@ contains
                     ! modules those use, not everything its executable's driver
                     ! uses; the executable's own files still count as reached
                     ! (graph_reached), so editing the driver affects every case.
-                    if (q <= n_case .and. narrowed) cycle
+                    if (q <= n_command .and. narrowed) cycle
                     g%ustamp(r) = -g%token
                 end do
             end associate
