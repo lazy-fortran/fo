@@ -50,6 +50,7 @@ program test_test_cache_cli
     call check_mcp()
     call check_cmake()
     call check_case_list()
+    call check_named_driver()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -234,6 +235,50 @@ contains
         call assert_contains(result%stdout, '"error":"unknown test: no_such_case"', &
             'an unknown case is a JSON error: '//result%stdout//result%stderr)
     end subroutine check_case_list
+
+    subroutine check_named_driver()
+        !! Cases run the fo that FO names, so a PASS recorded with one driver
+        !! there is not reused with a different one.
+        type(process_result_t) :: result
+        type(string_list_t) :: other_env
+        character(:), allocatable :: other
+        integer :: a0, b0, c0
+
+        call fo_test([character(len=16) :: ], result)
+        call fo_test([character(len=16) :: ], result)
+        call assert_contains(result%stdout, '3 reused', &
+            'before the driver change every case is reused: '//result%stdout)
+        a0 = runs('case_a')
+        b0 = runs('case_b')
+        c0 = runs('case_c')
+        other = join_path(scratch, 'other-fo')
+        call write_text(other, 'another driver'//nl)
+        other_env = env
+        call list_add(other_env, 'FO='//other)
+        call run_named(other_env, result)
+        call assert_equal_integer(result%exit_code, 0, 'run with FO elsewhere passes: '// &
+            result%stdout//result%stderr)
+        call assert_not_contains(result%stdout, 'reused', &
+            'another FO driver reuses nothing: '//result%stdout)
+        call expect_runs(a0 + 1, b0 + 1, c0 + 1, 'another FO driver runs all')
+        call run_named(other_env, result)
+        call assert_contains(result%stdout, '3 reused', &
+            'the same FO driver again reuses every case: '//result%stdout)
+        call write_text(other, 'another driver, rebuilt'//nl)
+        call run_named(other_env, result)
+        call assert_not_contains(result%stdout, 'reused', &
+            'new bytes at the same FO path reuse nothing: '//result%stdout)
+        call expect_runs(a0 + 2, b0 + 2, c0 + 2, 'rebuilt FO driver runs all')
+    end subroutine check_named_driver
+
+    subroutine run_named(environment, result)
+        type(string_list_t), intent(in) :: environment
+        type(process_result_t), intent(out) :: result
+        type(string_list_t) :: arguments
+
+        call list_add(arguments, 'test')
+        call run_fo(driver, arguments, project, cache, result, environment, 240000)
+    end subroutine run_named
 
     function listed_digests(json) result(text)
         !! 'name=digest;' for every listed case, in listing order.
