@@ -4722,7 +4722,8 @@ contains
         exitcode = 0
         if (n_objects < 1) return
         use_lld = .false.
-        if (.not. is_macos()) call select_linker('gcc', use_lld)
+        ! The gcc link driver takes -fuse-ld like gfortran; 'gcc' names no dialect.
+        if (.not. is_macos()) call select_linker('gfortran', use_lld)
 
         lib_dir = trim(project_dir)//'/build/fo/lib'
         call fs_make_dir(lib_dir)
