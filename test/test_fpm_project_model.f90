@@ -154,7 +154,8 @@ contains
         call model_plan(model, selection%cases, plan)
         call check(.not. plan%widened, 'complete model does not widen')
         call check(has_target(model, plan, 'm5_suite'), 'plan builds dispatcher')
-        call check(.not. has_target(model, plan, 'm5probe'), 'plan skips the app')
+        call check(has_target(model, plan, 'm5probe'), &
+            'plan builds the app, which a test may run')
         allocate (request%names(1))
         request%names(1)%s = 'test_m5_slow_case'
         call model_select(model, request, selection)

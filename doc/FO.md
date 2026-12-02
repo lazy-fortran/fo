@@ -317,7 +317,8 @@ fo test --cases FILE|- [--rerun] [--junit PATH]
   except with `--no-cache`, which computes none.
 - A `closure_digest` is a SHA-256 over the case name, labels and properties,
   the path and content of every inventoried project file that can affect the
-  case (the sources its executable reaches through module use and linking, its
+  case (the sources its executable reaches through module use and linking, the
+  sources of the fpm project's apps, which any test may run, its
   declared inputs, the build descriptions, and sources or other files that no
   target or case owns), every input outside the project such as dependency
   sources, the

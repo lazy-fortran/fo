@@ -4,7 +4,8 @@ module fo_fpm_model
     !! Baseline: the library, the app and test executables and the dependency
     !! packages as targets; every discovered test as a case whose command
     !! target is the executable that runs it (the dispatcher for marked
-    !! tests); the `slow` label from is_slow_test, excluded by default.
+    !! tests) and whose declared targets are the project's apps, which any
+    !! test may run; the `slow` label from is_slow_test, excluded by default.
     !! Case names are the `fo test` inventory (same eligibility, naming and
     !! dispatcher rules as the native test runner).
     !!
@@ -47,7 +48,7 @@ module fo_fpm_model
     use fo_project_model, only: project_model_t, model_attr_t, model_init, &
         model_add_target, model_add_layer, model_add_case, model_finalize, &
         model_find_target, model_find_case, &
-        TARGET_LIBRARY, TARGET_EXECUTABLE, ORIGIN_DEPENDENCY
+        TARGET_LIBRARY, TARGET_EXECUTABLE, ORIGIN_DEPENDENCY, MAP_EXACT
     implicit none
     private
 
@@ -111,7 +112,7 @@ contains
         type(scan_unit_t), allocatable :: tests(:), apps(:), lib(:)
         type(resolved_src_t), allocatable :: deps(:), devs(:)
         type(string_t), allocatable :: app_deps(:), test_deps(:), lib_deps(:)
-        type(string_t), allocatable :: labels(:)
+        type(string_t), allocatable :: labels(:), app_names(:)
         type(model_attr_t), allocatable :: attrs(:)
         type(layering_t) :: layering
         type(scan_unit_t), allocatable :: all_units(:)
@@ -201,6 +202,7 @@ contains
         app_deps = lib_deps
         test_deps = merge_names(lib_deps, dep_names(devs, n_devs))
 
+        allocate (app_names(0))
         do i = 1, n_apps
             if (.not. apps(i)%is_program) cycle
             name = trim(gfortran_app_source_name(config, apps(i)%filename))
@@ -209,6 +211,7 @@ contains
             call model_add_target(model, name, TARGET_EXECUTABLE, &
                 sources=[string_t(trim(apps(i)%filename))], link_deps=app_deps, &
                 artifact=bin_dir//'/'//name)
+            call append_name(app_names, name)
         end do
 
         has_dispatcher = scanned_dispatcher_available(config, config%test_dir, &
@@ -269,9 +272,19 @@ contains
                 trim(tests(i)%filename)), is_slow_test(name), labels, attrs)
             layer = 0
             if (config%n_layers > 0) layer = unit_layer(layering, n_lib + n_apps + i)
-            call model_add_case(model, name, command_target=target_index, &
-                labels=labels, layer=layer, attrs=attrs, &
-                explicit_only=is_dispatcher)
+            ! A test may run any app `fo test` builds, so a reused PASS must
+            ! cover the apps' sources as well as its own. A case without an
+            ! executable stays unmapped and covers everything.
+            if (target_index > 0) then
+                call model_add_case(model, name, command_target=target_index, &
+                    labels=labels, layer=layer, attrs=attrs, &
+                    declared_targets=app_names, mapping=MAP_EXACT, &
+                    explicit_only=is_dispatcher)
+            else
+                call model_add_case(model, name, command_target=target_index, &
+                    labels=labels, layer=layer, attrs=attrs, &
+                    explicit_only=is_dispatcher)
+            end if
         end do
 
         if (config%default_exclude_seen) then
@@ -373,6 +386,21 @@ contains
             end do
         end do
     end subroutine case_labels
+
+    subroutine append_name(names, name)
+        !! Grown by copy: GCC 13 loses deferred-length contents in a
+        !! self-referential derived-type array constructor.
+        type(string_t), allocatable, intent(inout) :: names(:)
+        character(len=*), intent(in) :: name
+        type(string_t), allocatable :: grown(:)
+        integer :: k
+
+        k = size(names)
+        allocate (grown(k + 1))
+        grown(1:k) = names
+        grown(k + 1)%s = name
+        call move_alloc(grown, names)
+    end subroutine append_name
 
     logical function has_name(names, name) result(found)
         type(string_t), intent(in) :: names(:)
