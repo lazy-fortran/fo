@@ -37,6 +37,13 @@ module fo_external_inputs
 
     integer, parameter :: MAX_INCLUDE_FILES = 4096
 
+    ! Every -l<name> of a project needs the compiler's library search list,
+    ! which depends only on the compiler and LIBRARY_PATH.
+    character(len=:), allocatable, save :: search_dirs_key
+    logical, save :: search_dirs_known = .false.
+    character(len=16384), save :: search_dirs_output = ''
+    integer, save :: search_dirs_status = 0
+
 contains
 
     subroutine external_requests_add(requests, config, root)
@@ -298,7 +305,7 @@ contains
             call search_directory(trim(requests%search(i)), name, path)
             if (len_trim(path) > 0) return
         end do
-        call command_run(compiler, '-print-search-dirs', output, exitcode)
+        call compiler_search_dirs(compiler, output, exitcode)
         if (exitcode == 0) then
             marker = index(output, 'libraries: =')
             if (marker > 0) then
@@ -334,6 +341,32 @@ contains
         end if
         call search_directory('/usr/local/lib', name, path)
     end subroutine linker_search
+
+    subroutine compiler_search_dirs(compiler, output, exitcode)
+        character(len=*), intent(in) :: compiler
+        character(len=*), intent(out) :: output
+        integer, intent(out) :: exitcode
+        character(len=:), allocatable :: key
+        character(len=8192) :: library_path
+        integer :: status
+
+        call get_environment_variable('LIBRARY_PATH', library_path, status=status)
+        if (status > 0) library_path = ''
+        key = compiler//new_line('a')//trim(library_path)
+        !$omp critical (fo_compiler_search_dirs)
+        if (search_dirs_known) then
+            if (search_dirs_key /= key) search_dirs_known = .false.
+        end if
+        if (.not. search_dirs_known) then
+            search_dirs_key = key
+            search_dirs_known = .true.
+            call command_run(compiler, '-print-search-dirs', search_dirs_output, &
+                search_dirs_status)
+        end if
+        output = search_dirs_output
+        exitcode = search_dirs_status
+        !$omp end critical (fo_compiler_search_dirs)
+    end subroutine compiler_search_dirs
 
     subroutine search_directory(directory, name, path)
         character(len=*), intent(in) :: directory, name
