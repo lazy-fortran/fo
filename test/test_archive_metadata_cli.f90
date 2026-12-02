@@ -93,52 +93,14 @@ program test_archive_metadata_cli
     call expect_rejected('extra-object', 11, 'unexpected object member')
     call expect_rejected('extra-payload', 12, 'unexpected payload member')
     call expect_rejected('missing', 13, 'missing expected object')
-    call set_controlled_environment('apple-index')
-    call write_text(join_path(dependency, 'src/provider.f90'), provider_source(14))
-    call expect_value(14, 'controlled-cache', 'build archive for duplicate-listing preflight')
-    call verify_duplicate_listing(scratch)
-    ! The changed helper mode is not an archive input. Change the provider's
-    ! object so publication must inspect the independently verified bad listing.
     call expect_rejected('duplicate', 17, 'duplicate expected object')
     call expect_rejected('corrupt-member', 15, 'archive member differs from its object')
     call expect_rejected('truncate', 16, 'truncated archive is rejected')
-    call verify_missing_native_index()
 
     call finish_assertions(retain_failed_scratch=.true.)
     write(*, '(a)') 'archive-metadata-cli: native/controlled index accepted; invalid members rejected'
 
 contains
-
-    subroutine verify_missing_native_index()
-        character(:), allocatable :: archive_path, root
-        character(len=60) :: header
-        type(process_result_t) :: child
-        type(string_list_t) :: args, env
-
-        root = join_path(scratch, 'missing-index-preflight')
-        archive_path = join_path(root, 'plain.a')
-        ! A valid one-member archive without a symbol table, independent of
-        ! the helper's listing implementation and of the host ar's defaults.
-        write (header, '(a16,a12,a6,a6,a8,a10,a2)') &
-            'payload.txt     ', '0', '0', '0', '100644', '8', '`'//new_line('a')
-        call write_text(archive_path, '!<arch>'//new_line('a')// &
-            header//'payload'//new_line('a'))
-        call list_add(args, 't')
-        call list_add(args, archive_path)
-        call run_external(ar_path, args, root, child)
-        call assert_process_ok(child, 'native ar accepts the index-free fixture')
-        call assert_equal_string(child%stdout, 'payload.txt'//new_line('a'), &
-            'native index-free fixture lists its one payload member')
-
-        call list_add(env, 'FO_ARCHIVE_HELPER_REAL_AR='//ar_path)
-        call list_add(env, 'FO_ARCHIVE_MEMBER_MODE=apple-index')
-        call list_add(env, 'FO_ARCHIVE_PLATFORM=Darwin')
-        call run_external(helper_image, args, root, child, env)
-        call assert_equal_integer(child%exit_code, 73, &
-            'Darwin policy rejects a listing without its native sorted index')
-        call assert_equal_string(child%stdout, 'payload.txt'//new_line('a'), &
-            'Darwin policy preserves native listing without a synthetic index')
-    end subroutine verify_missing_native_index
 
     function provider_source(value) result(text)
         integer, intent(in) :: value
@@ -185,72 +147,11 @@ contains
             write(*, '(a)') 'unexpected fo stdout: ' // result%stdout
         end if
         call assert_true(result%exit_code /= 0, context // ': archive is rejected')
+        call assert_contains(result%stdout // result%stderr, &
+            'archiver output does not contain the expected object members', &
+            context // ': rejected by the member check')
         arguments = string_list_t()
     end subroutine expect_rejected
-
-    subroutine verify_duplicate_listing(root)
-        character(len=*), intent(in) :: root
-        character(:), allocatable :: archive_path
-        type(process_result_t) :: child
-
-        arguments = string_list_t()
-        call list_add(arguments, root)
-        call list_add(arguments, '-type')
-        call list_add(arguments, 'f')
-        call list_add(arguments, '-name')
-        call list_add(arguments, '*.a')
-        call run_external('/usr/bin/find', arguments, root, child)
-        call assert_process_ok(child, 'find archive for duplicate-listing preflight')
-        archive_path = first_line(child%stdout)
-        call assert_true(len_trim(archive_path) > 0, 'archive exists before duplicate preflight')
-
-        arguments = string_list_t()
-        call list_add(arguments, 't')
-        call list_add(arguments, archive_path)
-        call set_controlled_environment('duplicate')
-        call run_external('ar', arguments, consumer, child, environment)
-        call assert_process_ok(child, 'duplicate mutation emits a successful archive listing')
-        call assert_true(has_duplicate_object(child%stdout), &
-            'controlled duplicate listing contains two identical ordinary members')
-        arguments = string_list_t()
-    end subroutine verify_duplicate_listing
-
-    logical function has_duplicate_object(listing) result(found)
-        character(len=*), intent(in) :: listing
-        character(len=1024) :: seen(128)
-        character(:), allocatable :: member
-        integer :: position, newline_position, n_seen, i
-
-        found = .false.
-        seen = ''
-        n_seen = 0
-        position = 1
-        do while (position <= len(listing))
-            newline_position = index(listing(position:), new_line('a'))
-            if (newline_position > 0) then
-                if (newline_position > 1) then
-                    member = trim(listing(position:position + newline_position - 2))
-                else
-                    member = ''
-                end if
-                position = position + newline_position
-            else
-                member = trim(listing(position:))
-                position = len(listing) + 1
-            end if
-            if (len(member) == 0 .or. index(member, '__.SYMDEF') == 1) cycle
-            do i = 1, n_seen
-                if (trim(seen(i)) == member) then
-                    found = .true.
-                    return
-                end if
-            end do
-            if (n_seen < size(seen)) then
-                n_seen = n_seen + 1
-                seen(n_seen) = member
-            end if
-        end do
-    end function has_duplicate_object
 
     subroutine verify_native_index(root, real_ar)
         character(len=*), intent(in) :: root, real_ar

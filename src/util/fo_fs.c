@@ -860,3 +860,127 @@ int fo_c_dir_trim_lru(const char *dir, long long max_bytes, int period) {
     free(entries);
     return removed;
 }
+
+/* Archive check without spawning `ar t` and `ar x`: walk the members of a
+   System V/GNU or BSD archive and compare each member's bytes with the
+   object it must come from. Returns 1 when the members are exactly the
+   objects (as a multiset of basenames with equal bytes), 0 when they are
+   not, -1 when the archive cannot be read. */
+static const char *fo_ar_basename(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static int fo_ar_is_index(const char *name) {
+    return strcmp(name, "/") == 0 || strcmp(name, "/SYM64/") == 0 ||
+        strcmp(name, "__.SYMDEF") == 0 || strcmp(name, "__.SYMDEF SORTED") == 0 ||
+        strcmp(name, "__.SYMDEF_64") == 0 ||
+        strcmp(name, "__.SYMDEF_64 SORTED") == 0;
+}
+
+static int fo_ar_same_bytes(FILE *archive, long long size, const char *path) {
+    char a[65536], b[65536];
+    FILE *object = fopen(path, "rb");
+    struct stat st;
+    int same = 0;
+    if (object == NULL) return 0;
+    if (fstat(fileno(object), &st) != 0 || (long long)st.st_size != size) goto done;
+    while (size > 0) {
+        size_t want = size > (long long)sizeof(a) ? sizeof(a) : (size_t)size;
+        if (fread(a, 1, want, archive) != want || fread(b, 1, want, object) != want)
+            goto done;
+        if (memcmp(a, b, want) != 0) goto done;
+        size -= (long long)want;
+    }
+    same = fgetc(object) == EOF;
+done:
+    fclose(object);
+    return same;
+}
+
+int fo_c_archive_matches(const char *archive_path, const char *objects, int n) {
+    FILE *archive = NULL;
+    const char **paths = NULL;
+    char *matched = NULL, *names = NULL;
+    long long names_size = 0;
+    char header[60], magic[8], name[PATH_MAX];
+    int result = -1, left = n;
+    if (n < 1) return 0;
+    paths = calloc((size_t)n, sizeof(*paths));
+    matched = calloc((size_t)n, 1);
+    if (paths == NULL || matched == NULL) goto done;
+    for (int i = 0; i < n; ++i) {
+        paths[i] = objects;
+        objects += strlen(objects) + 1;
+    }
+    archive = fopen(archive_path, "rb");
+    if (archive == NULL) goto done;
+    if (fread(magic, 1, 8, archive) != 8) goto done;
+    result = 0;
+    if (memcmp(magic, "!<arch>\n", 8) != 0) goto done;
+    for (;;) {
+        size_t got = fread(header, 1, 60, archive);
+        long long size, content;
+        char field[11];
+        int len = 16, k;
+        if (got == 0 && feof(archive)) break;
+        if (got != 60 || header[58] != '`' || header[59] != '\n') goto done;
+        memcpy(field, header + 48, 10);
+        field[10] = '\0';
+        size = strtoll(field, NULL, 10);
+        if (size < 0) goto done;
+        content = size;
+        while (len > 0 && header[len - 1] == ' ') --len;
+        memcpy(name, header, (size_t)len);
+        name[len] = '\0';
+        if (strcmp(name, "//") == 0) {
+            free(names);
+            names = malloc((size_t)size + 1);
+            if (names == NULL || fread(names, 1, (size_t)size, archive) != (size_t)size)
+                goto done;
+            names[size] = '\0';
+            names_size = size;
+            content = 0;
+        } else if (strncmp(name, "#1/", 3) == 0) {
+            long long name_len = strtoll(name + 3, NULL, 10);
+            if (name_len <= 0 || name_len >= (long long)sizeof(name) || name_len > size)
+                goto done;
+            if (fread(name, 1, (size_t)name_len, archive) != (size_t)name_len) goto done;
+            name[name_len] = '\0';
+            content = size - name_len;
+        } else if (name[0] == '/' && name[1] >= '0' && name[1] <= '9') {
+            long long offset = strtoll(name + 1, NULL, 10);
+            long long end = offset;
+            if (names == NULL || offset >= names_size) goto done;
+            while (end < names_size && names[end] != '\n') ++end;
+            if (end > offset && names[end - 1] == '/') --end;
+            if (end - offset >= (long long)sizeof(name)) goto done;
+            memcpy(name, names + offset, (size_t)(end - offset));
+            name[end - offset] = '\0';
+        } else if (!fo_ar_is_index(name) && len > 1 && name[len - 1] == '/') {
+            name[len - 1] = '\0';
+        }
+        if (strcmp(name, "//") != 0 && !fo_ar_is_index(name)) {
+            long start = ftell(archive);
+            int found = 0;
+            for (k = 0; k < n && !found; ++k) {
+                if (matched[k] || strcmp(fo_ar_basename(paths[k]), name) != 0) continue;
+                if (fseek(archive, start, SEEK_SET) != 0) goto done;
+                found = fo_ar_same_bytes(archive, content, paths[k]);
+                if (found) { matched[k] = 1; --left; }
+            }
+            if (!found) goto done;
+            if (fseek(archive, start + content, SEEK_SET) != 0) goto done;
+        } else if (fseek(archive, content, SEEK_CUR) != 0) {
+            goto done;
+        }
+        if ((size & 1) && fseek(archive, 1, SEEK_CUR) != 0) goto done;
+    }
+    result = left == 0;
+done:
+    if (archive != NULL) fclose(archive);
+    free(names);
+    free(paths);
+    free(matched);
+    return result;
+}

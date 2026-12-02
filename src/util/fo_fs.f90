@@ -14,7 +14,7 @@ module fo_fs
     public :: fs_copy_exec, fs_copy_mode, fs_rename, fs_stat, fs_identity
     public :: fs_tree_fingerprint, fs_touch_if_older, fs_dir_trim_lru
     public :: fs_realpath, fs_find_executable, fs_canonical_path
-    public :: fs_collect_git_checkouts
+    public :: fs_collect_git_checkouts, fs_archive_matches
     public :: fs_is_windows, fs_native_path, fs_path_root_len
     public :: fs_path_is_absolute, fs_path_has_drive, fs_parent_path
 
@@ -76,6 +76,13 @@ module fo_fs
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: src(*), dst(*)
         end function fo_c_copy_mode
+
+        integer(c_int) function fo_c_archive_matches(archive, objects, n) &
+                bind(C, name='fo_c_archive_matches')
+            import :: c_char, c_int
+            character(kind=c_char), intent(in) :: archive(*), objects(*)
+            integer(c_int), value :: n
+        end function fo_c_archive_matches
 
         integer(c_int) function fo_c_rename_path(src, dst) &
                 bind(C, name='fo_c_rename_path')
@@ -462,6 +469,20 @@ contains
 
         rc = int(fo_c_copy_mode(trim(src)//c_null_char, trim(dst)//c_null_char))
     end function fs_copy_mode
+
+    logical function fs_archive_matches(archive, objects) result(matches)
+        !! The archive's members are exactly these objects, by basename and bytes.
+        character(len=*), intent(in) :: archive, objects(:)
+        character(len=:), allocatable :: packed
+        integer :: i
+
+        packed = ''
+        do i = 1, size(objects)
+            packed = packed//trim(objects(i))//c_null_char
+        end do
+        matches = fo_c_archive_matches(trim(archive)//c_null_char, &
+            packed//c_null_char, int(size(objects), c_int)) == 1_c_int
+    end function fs_archive_matches
 
     integer function fs_rename(src, dst) result(rc)
         !! Atomic rename src to dst. 0 on success.

@@ -47,7 +47,7 @@ module fo_gfortran_build
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_append_file, &
         fs_delete_suffix, fs_collect_files, fs_collect_mod_dirs, fs_copy_exec, &
         fs_find_executable, fs_rename, fs_mkdir_excl, fs_identity, fs_path_is_absolute, &
-        fs_is_windows, fs_realpath
+        fs_is_windows, fs_realpath, fs_archive_matches
     use fo_progress, only: progress_begin, progress_step, progress_end, &
         progress_note
     use fo_compiler_dialect, only: compiler_dialect, compiler_dialect_t, &
@@ -4985,8 +4985,8 @@ contains
                         call cache_binary_matches(archive_cache, archive_action, &
                             final_path, members_ok)
                     else
-                        call archive_has_expected_members(project_dir, final_path, &
-                            objects, n_objects, members_ok)
+                        members_ok = fs_archive_matches(final_path, &
+                            objects(:n_objects))
                     end if
                     if (members_ok) then
                         archive_path = final_path
@@ -5029,8 +5029,7 @@ contains
             archive_path = ''
             return
         end if
-        call archive_has_expected_members(project_dir, stage_archive, objects, &
-            n_objects, members_ok)
+        members_ok = fs_archive_matches(stage_archive, objects(:n_objects))
         if (.not. members_ok) then
             call append_artifact_error(log_file, &
                 'fo: archiver output does not contain the expected object members')
@@ -5078,142 +5077,6 @@ contains
             archive_path = ready_archive
         end if
     end subroutine archive_objects
-
-    subroutine archive_has_expected_members(project_dir, archive_path, objects, &
-            n_objects, valid)
-        character(len=*), intent(in) :: project_dir, archive_path
-        character(len=512), intent(in) :: objects(:)
-        integer, intent(in) :: n_objects
-        logical, intent(out) :: valid
-
-        character(len=:), allocatable :: packed
-        character(len=1024) :: listing_file, member_line
-        character(len=512) :: expected
-        logical, allocatable :: matched(:)
-        integer :: i, n_args, exitcode, u, ios, j
-        logical :: member_found
-
-        valid = .false.
-        if (n_objects < 1) return
-        call make_tmpfile('fo_archive_members', listing_file)
-        n_args = 0
-        call argv_push(packed, n_args, 'ar')
-        call argv_push(packed, n_args, 't')
-        call argv_push(packed, n_args, archive_path)
-        call process_run_argv_logged(project_dir, packed, n_args, listing_file, &
-            .false., build_timeout_seconds(), exitcode)
-        if (exitcode /= 0) then
-            call delete_tmpfile(listing_file)
-            return
-        end if
-
-        allocate (matched(n_objects))
-        matched = .false.
-        open (newunit=u, file=trim(listing_file), status='old', action='read', &
-            iostat=ios)
-        if (ios /= 0) then
-            call delete_tmpfile(listing_file)
-            return
-        end if
-        valid = .true.
-        do
-            read (u, '(a)', iostat=ios) member_line
-            if (ios /= 0) exit
-            if (len_trim(member_line) == 0) cycle
-            if (archive_member_is_metadata(member_line)) cycle
-            member_found = .false.
-            do i = 1, n_objects
-                if (matched(i)) cycle
-                call archive_member_name(objects(i), expected)
-                if (trim(member_line) == trim(expected)) then
-                    matched(i) = .true.
-                    member_found = .true.
-                    exit
-                end if
-            end do
-            if (.not. member_found) then
-                valid = .false.
-                exit
-            end if
-        end do
-        close (u)
-        if (valid) then
-            do j = 1, n_objects
-                if (.not. matched(j)) then
-                    valid = .false.
-                    exit
-                end if
-            end do
-        end if
-        call delete_tmpfile(listing_file)
-        if (.not. valid) return
-        call archive_contents_match(archive_path, objects, n_objects, valid)
-    end subroutine archive_has_expected_members
-
-    logical function archive_member_is_metadata(member)
-        character(len=*), intent(in) :: member
-
-        ! BSD/Apple ar may expose its symbol table as an ordinary-looking
-        ! member in `ar -t`. These exact names are archive indexes, not object
-        ! inputs. Keep this list narrow: unknown members must still fail the
-        ! exact expected-object check above.
-        select case (trim(member))
-        case ('__.SYMDEF', '__.SYMDEF SORTED', '__.SYMDEF_64', &
-                '__.SYMDEF_64 SORTED')
-            archive_member_is_metadata = .true.
-        case default
-            archive_member_is_metadata = .false.
-        end select
-    end function archive_member_is_metadata
-
-    subroutine archive_contents_match(archive_path, objects, n_objects, matches)
-        !! Extract once into owned scratch, then check every member's bytes.
-        !! Starting a contained ar process for each object makes cold installs
-        !! pay hundreds of process ownership/capture round trips.
-        character(len=*), intent(in) :: archive_path
-        character(len=512), intent(in) :: objects(:)
-        integer, intent(in) :: n_objects
-        logical, intent(out) :: matches
-
-        character(len=:), allocatable :: packed
-        character(len=1024) :: stage_dir, log_file
-        character(len=512) :: member_name
-        character(len=HASH_LEN) :: object_digest, member_digest
-        integer :: n_args, exitcode, attempt, j, cleanup_rc
-
-        matches = .false.
-        do attempt = 1, 100
-            call make_tmpfile('fo_archive_extract', stage_dir)
-            exitcode = fs_mkdir_excl(trim(stage_dir))
-            if (exitcode == 0) exit
-        end do
-        if (exitcode /= 0) return
-        log_file = trim(stage_dir)//'/extract.log'
-        n_args = 0
-        call argv_push(packed, n_args, 'ar')
-        call argv_push(packed, n_args, 'x')
-        call argv_push(packed, n_args, archive_path)
-        call process_run_argv_logged(stage_dir, packed, n_args, log_file, &
-            .false., build_timeout_seconds(), exitcode)
-        matches = exitcode == 0
-        if (matches) then
-            do j = 1, n_objects
-                call archive_member_name(objects(j), member_name)
-                call cache_file_digest(objects(j), object_digest)
-                call cache_file_digest(trim(stage_dir)//'/'//trim(member_name), &
-                    member_digest)
-                matches = len_trim(object_digest) > 0 .and. &
-                    object_digest == member_digest
-                if (.not. matches) exit
-            end do
-        end if
-        call fs_remove_tree(trim(stage_dir), cleanup_rc)
-        if (cleanup_rc /= 0) then
-            write (error_unit, '(a)') 'fo: archive scratch cleanup failed: '// &
-                trim(stage_dir)
-            matches = .false.
-        end if
-    end subroutine archive_contents_match
 
     subroutine archive_member_name(path, member)
         character(len=*), intent(in) :: path
