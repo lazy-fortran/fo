@@ -1779,7 +1779,7 @@ contains
         do
             read (u, '(a)', iostat=ios) line
             if (ios /= 0) exit
-            if (index(line, marker) == 1) then
+            if (line(:len(marker)) == marker) then
                 has = .true.
                 exit
             end if
@@ -3016,6 +3016,8 @@ contains
             call lowercase_inplace(lower)
             comment_pos = index(lower, '!')
             if (comment_pos > 0) lower(comment_pos:) = ''
+            ! Every source is read on each build; most lines name no module.
+            if (index(lower(:max(1, len_trim(lower))), 'module') == 0) cycle
             if (starts_with_submodule(lower)) then
                 n_submodules = n_submodules + 1
                 open_pos = index(lower, '(')
