@@ -1,9 +1,11 @@
-! The tools/ar symlink re-enters the test executable in this mode. Fortran
-! owns listing mutations; the shared harness captures the real native archiver.
+! The tools/ar symlink re-enters the test executable in this mode. After the
+! real archiver writes an archive, the fixture damages that archive as the
+! selected mode asks, so fo's member check sees a real bad archive.
 module fo_test_archive_fixture
-    use, intrinsic :: iso_fortran_env, only: iostat_end, output_unit, error_unit
-    use fo_process, only: process_getpid, process_exit
-    use fo_test_harness, only: string_list_t, process_result_t, list_add, run_process, write_text
+    use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
+    use fo_process, only: process_exit
+    use fo_test_harness, only: string_list_t, process_result_t, list_add, run_process, &
+        write_text, remove_tree
     implicit none
     private
 
@@ -15,68 +17,44 @@ contains
 
     integer function archive_fixture_main(real_ar) result(exit_code)
         character(len=*), intent(in) :: real_ar
-        character(len=MAX_LINE) :: archive_path, operation, mode, platform
-        character(len=32) :: pid_text
-        character(:), allocatable :: listing_path
-        character(len=MAX_LINE) :: listing(512)
-        integer :: argument_count, argument_status, argument_index, line_count
-        integer :: io_status
+        character(len=MAX_LINE) :: archive_path, object_path, operation, mode, platform
+        integer :: argument_status
 
         exit_code = 64
-        argument_count = command_argument_count()
-        if (argument_count < 1) return
+        if (command_argument_count() < 1) return
         call get_command_argument(1, operation, status=argument_status)
         if (argument_status /= 0) return
+        exit_code = run_native_ar(real_ar)
+        if (exit_code /= 0 .or. trim(operation) /= 'rcs') return
         mode = ''
         platform = ''
         call get_environment_variable('FO_ARCHIVE_MEMBER_MODE', mode)
         call get_environment_variable('FO_ARCHIVE_PLATFORM', platform)
-
-        if (trim(operation) /= 't') then
-            exit_code = run_native_ar(real_ar)
-            if (exit_code /= 0) return
-            ! Cover member-content mismatch and archive-header truncation apart.
-            if (trim(operation) == 'rcs' .and. &
-                (trim(mode) == 'truncate' .or. trim(mode) == 'corrupt-member')) then
-                argument_index = 2
-                if (trim(mode) == 'corrupt-member') argument_index = 3
-                if (argument_count < argument_index) then
-                    exit_code = 64
-                    return
-                end if
-                call get_command_argument(argument_index, archive_path, &
-                    status=argument_status)
-                if (argument_status /= 0) then
-                    exit_code = 64
-                    return
-                end if
-                if (trim(mode) == 'truncate') then
-                    call truncate_archive(trim(archive_path), io_status)
-                else
-                    call corrupt_object(trim(archive_path), io_status)
-                end if
-                exit_code = io_status
-            end if
-            return
-        end if
-
-        if (argument_count < 2) return
+        exit_code = 64
+        if (command_argument_count() < 3) return
         call get_command_argument(2, archive_path, status=argument_status)
         if (argument_status /= 0) return
-        write(pid_text, '(i0)') process_getpid()
-        listing_path = trim(archive_path)//'.fo-fixture-listing.'//trim(pid_text)
-        exit_code = run_native_ar(real_ar, listing_path)
-        if (exit_code /= 0) then
-            call delete_file(listing_path)
-            return
-        end if
-        call read_listing(listing_path, listing, line_count, io_status)
-        call delete_file(listing_path)
-        if (io_status /= 0) then
-            exit_code = io_status
-            return
-        end if
-        call emit_listing(listing, line_count, trim(mode), trim(platform), exit_code)
+        call get_command_argument(3, object_path, status=argument_status)
+        if (argument_status /= 0) return
+        exit_code = 0
+        select case (trim(mode))
+        case ('truncate')
+            call truncate_archive(trim(archive_path), exit_code)
+        case ('corrupt-member')
+            call corrupt_object(trim(object_path), exit_code)
+        case ('extra-object')
+            exit_code = append_member(real_ar, trim(archive_path), 'injected-extra.o')
+        case ('extra-payload')
+            exit_code = append_member(real_ar, trim(archive_path), 'injected-payload.dat')
+        case ('apple-index')
+            ! Apple ar writes this index member itself; elsewhere add one.
+            if (trim(platform) /= 'Darwin') exit_code = append_member(real_ar, &
+                trim(archive_path), '__.SYMDEF SORTED')
+        case ('missing')
+            exit_code = run_ar(real_ar, 'd', trim(archive_path), base_name(object_path))
+        case ('duplicate')
+            exit_code = run_ar(real_ar, 'q', trim(archive_path), trim(object_path))
+        end select
     end function archive_fixture_main
 
     subroutine archive_fixture_exit(exit_code)
@@ -86,12 +64,10 @@ contains
         call process_exit(exit_code)
     end subroutine archive_fixture_exit
 
-    integer function run_native_ar(real_ar, output_path) result(exit_code)
+    integer function run_native_ar(real_ar) result(exit_code)
         character(len=*), intent(in) :: real_ar
-        character(len=*), optional, intent(in) :: output_path
         character(:), allocatable :: argument
         type(string_list_t) :: command
-        type(process_result_t) :: result
         integer :: i, length, status
 
         exit_code = 125
@@ -105,120 +81,52 @@ contains
             call list_add(command, argument)
             deallocate(argument)
         end do
+        exit_code = run_command(command)
+    end function run_native_ar
+
+    integer function run_ar(real_ar, operation, archive_path, member) result(exit_code)
+        character(len=*), intent(in) :: real_ar, operation, archive_path, member
+        type(string_list_t) :: command
+
+        call list_add(command, real_ar)
+        call list_add(command, operation)
+        call list_add(command, archive_path)
+        call list_add(command, member)
+        exit_code = run_command(command)
+    end function run_ar
+
+    integer function run_command(command) result(exit_code)
+        type(string_list_t), intent(in) :: command
+        type(process_result_t) :: result
+
+        exit_code = 125
         call run_process(command, '.', result)
         if (result%runner_failed .or. .not. result%reaped) return
-        if (present(output_path)) then
-            call write_text(output_path, result%stdout)
-        else
-            write(output_unit, '(a)', advance='no') result%stdout
-        end if
+        write(output_unit, '(a)', advance='no') result%stdout
         write(error_unit, '(a)', advance='no') result%stderr
         if (result%term_signal > 0) then
             exit_code = 128 + result%term_signal
         else
             exit_code = result%exit_code
         end if
-    end function run_native_ar
+    end function run_command
 
-    subroutine read_listing(path, lines, line_count, status)
+    integer function append_member(real_ar, archive_path, name) result(exit_code)
+        character(len=*), intent(in) :: real_ar, archive_path, name
+        character(:), allocatable :: directory
+
+        directory = archive_path//'.fixture-member'
+        call write_text(directory//'/'//name, 'not an object'//new_line('a'))
+        exit_code = run_ar(real_ar, 'q', archive_path, directory//'/'//name)
+        call remove_tree(directory)
+    end function append_member
+
+    function base_name(path) result(name)
         character(len=*), intent(in) :: path
-        character(len=MAX_LINE), intent(out) :: lines(:)
-        integer, intent(out) :: line_count, status
-        character(len=MAX_LINE) :: line
-        integer :: unit, io_status
+        character(:), allocatable :: name
 
-        lines = ''
-        line_count = 0
-        status = 125
-        open (newunit=unit, file=trim(path), status='old', action='read', &
-            iostat=io_status)
-        if (io_status /= 0) return
-        do
-            read (unit, '(a)', iostat=io_status) line
-            if (io_status == iostat_end) exit
-            if (io_status /= 0 .or. line_count == size(lines)) then
-                close (unit)
-                return
-            end if
-            line_count = line_count + 1
-            lines(line_count) = line
-        end do
-        close (unit, iostat=io_status)
-        if (io_status == 0) status = 0
-    end subroutine read_listing
-
-    subroutine emit_listing(lines, line_count, mode, platform, exit_code)
-        character(len=MAX_LINE), intent(inout) :: lines(:)
-        integer, intent(inout) :: line_count
-        character(len=*), intent(in) :: mode, platform
-        integer, intent(out) :: exit_code
-        integer :: i, duplicate_index, io_status
-        logical :: has_sorted_index, missing_native_index
-
-        exit_code = 0
-        missing_native_index = .false.
-        select case (mode)
-        case ('missing')
-            line_count = 0
-        case ('duplicate')
-            duplicate_index = 0
-            do i = 1, line_count
-                if (len_trim(lines(i)) == 0) cycle
-                if (index(trim(lines(i)), '__.SYMDEF') == 1) cycle
-                duplicate_index = i
-                exit
-            end do
-            if (duplicate_index == 0 .or. line_count == size(lines)) then
-                exit_code = 74
-                return
-            end if
-            line_count = line_count + 1
-            lines(line_count) = lines(duplicate_index)
-        case ('apple-index')
-            has_sorted_index = .false.
-            do i = 1, line_count
-                if (trim(lines(i)) == '__.SYMDEF SORTED') then
-                    has_sorted_index = .true.
-                    exit
-                end if
-            end do
-            if (trim(platform) == 'Darwin') then
-                if (.not. has_sorted_index) then
-                    missing_native_index = .true.
-                end if
-            else if (.not. has_sorted_index) then
-                if (line_count == size(lines)) then
-                    exit_code = 75
-                    return
-                end if
-                line_count = line_count + 1
-                lines(line_count) = '__.SYMDEF SORTED'
-            end if
-        case ('extra-object')
-            if (line_count == size(lines)) then
-                exit_code = 75
-                return
-            end if
-            line_count = line_count + 1
-            lines(line_count) = 'injected-extra.o'
-        case ('extra-payload')
-            if (line_count == size(lines)) then
-                exit_code = 75
-                return
-            end if
-            line_count = line_count + 1
-            lines(line_count) = 'injected-payload.dat'
-        end select
-
-        do i = 1, line_count
-            write (output_unit, '(a)', iostat=io_status) trim(lines(i))
-            if (io_status /= 0) then
-                exit_code = 125
-                return
-            end if
-        end do
-        if (missing_native_index) exit_code = 73
-    end subroutine emit_listing
+        name = trim(path(index(trim(path), '/', back=.true.) + 1:))
+    end function base_name
 
     subroutine truncate_archive(path, status)
         character(len=*), intent(in) :: path
@@ -255,17 +163,5 @@ contains
         close (unit, iostat=status)
         if (io_status /= 0) status = 125
     end subroutine corrupt_object
-
-    subroutine delete_file(path)
-        character(len=*), intent(in) :: path
-        integer :: unit, io_status
-        logical :: exists
-
-        inquire (file=trim(path), exist=exists)
-        if (.not. exists) return
-        open (newunit=unit, file=trim(path), status='old', iostat=io_status)
-        if (io_status /= 0) return
-        close (unit, status='delete', iostat=io_status)
-    end subroutine delete_file
 
 end module fo_test_archive_fixture
