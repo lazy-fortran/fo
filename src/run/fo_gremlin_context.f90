@@ -19,7 +19,8 @@ module fo_gremlin_context
     use fo_gremlin_state, only: gremlin_generation_register_lease_at, gremlin_lease_t
     use fo_change_watch, only: change_watch_t, change_watch_add_context, change_watch_add_root
     use fo_process, only: argv_push, process_cancel_pid, process_poll_pid, &
-        process_start_argv_logged
+        process_start_argv_logged, process_self_executable
+    use fx_hash, only: sha256_file
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
     use fo_fs, only: fs_find_executable, fs_sleep_ms, fs_tree_fingerprint, fs_rename, &
         fs_path_is_absolute
@@ -518,6 +519,9 @@ contains
         call append_environment_value(context%environment, 'COMPILER_PATH')
         call append_environment_value(context%environment, 'GCC_EXEC_PREFIX')
         call append_environment_value(context%environment, 'MACOSX_DEPLOYMENT_TARGET')
+        ! Tests run the fo these name, which need not be the running driver.
+        call append_driver_value(context%environment, 'FO')
+        call append_driver_value(context%environment, 'FO_BIN')
     end subroutine capture_toolchain
 
     subroutine capture_context(project_dir, context, ierr, message)
@@ -609,6 +613,29 @@ contains
         if (len_trim(environment) > 0) environment = trim(environment)//';'
         environment = trim(environment)//trim(name)//'='//value(:min(length, len(value)))
     end subroutine append_environment_value
+
+    subroutine append_driver_value(environment, name)
+        !! A driver path set in the environment, by its content.
+        character(len=:), allocatable, intent(inout) :: environment
+        character(len=*), intent(in) :: name
+        character(len=4096) :: value, self
+        character(len=64) :: digest
+        integer :: length, status, ierr
+        logical :: found
+
+        call get_environment_variable(name, value, length, status)
+        if (status /= 0 .or. length <= 0) return
+        call process_self_executable(self, found)
+        if (found .and. trim(value) == trim(self)) then
+            ! The driver digest already keys the running image.
+            digest = 'self'
+        else
+            call sha256_file(trim(value), digest, ierr)
+            if (ierr /= 0) digest = 'unreadable'
+        end if
+        if (len_trim(environment) > 0) environment = trim(environment)//';'
+        environment = trim(environment)//trim(name)//'='//trim(value)//'@'//trim(digest)
+    end subroutine append_driver_value
 
     subroutine context_cancel_owned_process(pid, ierr)
         integer, intent(in) :: pid

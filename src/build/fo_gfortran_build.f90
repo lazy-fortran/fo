@@ -2996,27 +2996,46 @@ contains
         logical, intent(out) :: cacheable
         character(len=512) :: line, lower, ancestor
         character(len=2 * MAX_NAME + 1) :: current_module, child, swap
-        integer :: u, ios, open_pos, close_pos, colon_pos, comment_pos
-        integer :: n_modules, n_submodules, i, j
+        character(len=:), allocatable :: text, folded
+        integer :: ios, open_pos, close_pos, colon_pos, comment_pos
+        integer :: n_modules, n_submodules, i, j, at, hit, line_start, line_end
 
         allocate (names(0))
         current_module = ''
         cacheable = .true.
         n_modules = 0
         n_submodules = 0
-        open (newunit=u, file=trim(path), status='old', iostat=ios)
+        call read_text_file_alloc(trim(path), text, ios)
         if (ios /= 0) then
             cacheable = .false.
             return
         end if
-        do
-            read (u, '(a)', iostat=ios) line
-            if (ios /= 0) exit
+        ! Every source is read on each build, and most lines name no module:
+        ! jump from one line containing `module` to the next.
+        folded = text
+        call lowercase_inplace(folded)
+        at = 1
+        do while (at <= len(text))
+            hit = index(folded(at:), 'module')
+            if (hit == 0) exit
+            hit = at + hit - 1
+            line_start = index(text(:hit), achar(10), back=.true.) + 1
+            line_end = index(text(hit:), achar(10))
+            if (line_end == 0) then
+                line_end = len(text)
+            else
+                line_end = hit + line_end - 2
+            end if
+            at = line_end + 2
+            if (line_end >= line_start) then
+                if (text(line_end:line_end) == achar(13)) line_end = line_end - 1
+            end if
+            ! A formatted read keeps the first 512 characters of a line.
+            line = text(line_start:line_end)
             lower = adjustl(line)
             call lowercase_inplace(lower)
             comment_pos = index(lower, '!')
             if (comment_pos > 0) lower(comment_pos:) = ''
-            ! Every source is read on each build; most lines name no module.
             if (index(lower(:max(1, len_trim(lower))), 'module') == 0) cycle
             if (starts_with_submodule(lower)) then
                 n_submodules = n_submodules + 1
@@ -3065,7 +3084,6 @@ contains
                     call append_smod_name(names, current_module)
             end if
         end do
-        close (u)
         if (n_submodules > 1) cacheable = .false.
         if (n_submodules > 0 .and. n_modules > 0) cacheable = .false.
         do i = 2, size(names)
@@ -4695,14 +4713,16 @@ contains
         character(len=4096) :: shared_keys(7)
         character(len=512) :: compiler
         character(len=HASH_LEN) :: shared_key, shared_action
-        character(len=1024) :: final_path, owner_dir, stage_so
+        character(len=1024) :: final_path, owner_dir, stage_so, lld_log
         type(cache_t) :: shared_cache
         integer :: i, n_args, reserve_rc, rename_rc, cache_rc, store_rc
-        logical :: exists, valid
+        logical :: exists, valid, use_lld
 
         so_path = ''
         exitcode = 0
         if (n_objects < 1) return
+        use_lld = .false.
+        if (.not. is_macos()) call select_linker('gcc', use_lld)
 
         lib_dir = trim(project_dir)//'/build/fo/lib'
         call fs_make_dir(lib_dir)
@@ -4722,7 +4742,7 @@ contains
                     shared_keys(5) = 'darwin-dylib-v1'
                     shared_key = cache_digest(shared_keys, 5)
                 end if
-                shared_keys(1) = 'fo-shared-1'
+                shared_keys(1) = 'fo-shared-2:'//trim(merge('lld', 'ld ', use_lld))
                 shared_keys(2) = shared_key
                 shared_keys(3) = fc_executable_command()
                 shared_keys(4) = flags
@@ -4789,20 +4809,21 @@ contains
                 stage_so, trim(flags)//' -dynamiclib', .false., packed, n_args, &
                 install_name)
         else
-            call argv_push(packed, n_args, 'gcc')
-            call argv_push(packed, n_args, '-shared')
-            call argv_push(packed, n_args, '-Wl,--whole-archive')
-            do i = 1, n_objects
-                call argv_push(packed, n_args, objects(i))
-            end do
-            call argv_push(packed, n_args, '-Wl,--no-whole-archive')
-            call argv_push(packed, n_args, '-o')
-            call argv_push(packed, n_args, stage_so)
-            call argv_push_split(packed, n_args, &
-                cxx_runtime_flags(objects(:n_objects), dep_objs(:n_dep_objs)))
+            ! lld links the whole library several times faster than ld.bfd;
+            ! a failed lld link falls back to the default linker.
+            exitcode = 1
+            if (use_lld) then
+                call shared_link_argv(.true.)
+                call make_tmpfile('fo_lld_shared', lld_log)
+                call process_run_argv_logged(project_dir, packed, n_args, lld_log, &
+                    .true., build_timeout_seconds(), exitcode)
+                call delete_tmpfile(lld_log)
+                if (exitcode /= 0) call fs_remove_file(trim(stage_so))
+            end if
+            if (exitcode /= 0) call shared_link_argv(.false.)
         end if
-        call process_run_argv_logged(project_dir, packed, n_args, log_file, &
-            .true., build_timeout_seconds(), exitcode)
+        if (exitcode /= 0 .or. is_macos()) call process_run_argv_logged(project_dir, &
+            packed, n_args, log_file, .true., build_timeout_seconds(), exitcode)
         if (exitcode /= 0) then
             call remove_ephemeral_link_artifact(stage_so)
             so_path = ''
@@ -4838,6 +4859,28 @@ contains
             ! its links and runs finish.
             so_path = stage_so
         end if
+
+    contains
+
+        subroutine shared_link_argv(with_lld)
+            logical, intent(in) :: with_lld
+            integer :: k
+
+            n_args = 0
+            packed = ''
+            call argv_push(packed, n_args, 'gcc')
+            call argv_push(packed, n_args, '-shared')
+            if (with_lld) call argv_push(packed, n_args, '-fuse-ld=lld')
+            call argv_push(packed, n_args, '-Wl,--whole-archive')
+            do k = 1, n_objects
+                call argv_push(packed, n_args, objects(k))
+            end do
+            call argv_push(packed, n_args, '-Wl,--no-whole-archive')
+            call argv_push(packed, n_args, '-o')
+            call argv_push(packed, n_args, stage_so)
+            call argv_push_split(packed, n_args, &
+                cxx_runtime_flags(objects(:n_objects), dep_objs(:n_dep_objs)))
+        end subroutine shared_link_argv
     end subroutine shared_library
 
     subroutine native_image_valid(path, valid)

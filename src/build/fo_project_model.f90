@@ -1733,6 +1733,7 @@ contains
         character(len=64), allocatable, intent(out) :: digests(:)
         type(affect_graph_t) :: g
         type(builder_t) :: b
+        type(string_t), allocatable :: file_fields(:)
         integer, allocatable :: kinds(:), file_unit(:), file_source(:)
         logical, allocatable :: any_input(:), covered(:)
         integer :: f, k, c, j
@@ -1745,8 +1746,12 @@ contains
         allocate(kinds(size(files)), file_unit(size(files)), &
             file_source(size(files)), any_input(size(files)), covered(size(files)))
         any_input = .false.
+        ! Every case appends the same file and content fields; encode them once.
+        allocate(file_fields(size(files)))
         do f = 1, size(files)
             call graph_classify(g, files(f)%s, kinds(f), file_unit(f), file_source(f))
+            file_fields(f)%s = int_text(len(files(f)%s))//':'//files(f)%s// &
+                int_text(len(contents(f)%s))//':'//contents(f)%s
         end do
         do c = 1, model%n_cases
             if (.not. has_inputs(model%cases(c))) cycle
@@ -1804,8 +1809,7 @@ contains
                 end select
                 if (.not. mapped .and. any_input(f)) covered(f) = .true.
                 if (.not. covered(f)) cycle
-                call field(b, files(f)%s)
-                call field(b, contents(f)%s)
+                call builder_append(b, file_fields(f)%s)
             end do
             digests(k) = sha256_string(builder_to_string(b))
         end do
