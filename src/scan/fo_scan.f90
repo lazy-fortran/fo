@@ -181,19 +181,22 @@ contains
         unit_info%filename = filename
     end subroutine scan_file_preprocessed
 
-    subroutine scan_file_cached(filename, unit_info, ierr, allow_regex_fallback)
+    subroutine scan_file_cached(filename, unit_info, ierr, allow_regex_fallback, &
+            diagnostic)
         !! Reuse facts only for exact bytes and parser policy. Preprocessed
         !! callers run the compiler first; paths and classification stay local.
         character(len=*), intent(in) :: filename
         type(scan_unit_t), intent(out) :: unit_info
         integer, intent(out) :: ierr
         logical, intent(in), optional :: allow_regex_fallback
+        character(len=*), intent(out), optional :: diagnostic
         character(len=64) :: digest, after
         character(len=:), allocatable :: key
         type(scan_unit_t), allocatable :: cached(:)
         logical :: hit
         integer :: status, dot
 
+        if (present(diagnostic)) diagnostic = ''
         call sha256_file(filename, digest, status)
         key = ''
         if (status == 0) then
@@ -215,7 +218,7 @@ contains
                 return
             end if
         end if
-        call scan_file(filename, unit_info, ierr, allow_regex_fallback)
+        call scan_file(filename, unit_info, ierr, allow_regex_fallback, diagnostic)
         if (len(key) > 0) then
             call sha256_file(filename, after, status)
             if (status == 0 .and. after == digest) then
@@ -619,7 +622,9 @@ contains
                 call scan_file_regex(trim(paths(i)), units(n_units), sub_ierr)
                 cycle
             end if
-            call scan_file(trim(paths(i)), units(n_units), sub_ierr, &
+            ! One edited file invalidates the directory record; the
+            ! content-keyed record keeps every unchanged file from a reparse.
+            call scan_file_cached(trim(paths(i)), units(n_units), sub_ierr, &
                 allow_regex_fallback=allow_regex_fallback, diagnostic=diagnostic)
             if (sub_ierr /= 0) then
                 ! A front-end parse failure must never silently remove a
