@@ -1204,6 +1204,7 @@ contains
             logical :: only_changed, include_all, verbose, use_json, skip_next, registered_only
             logical :: json_full, quiet
             logical :: end_options, flags_seen, list_mode, filtered, no_build
+            logical :: run_built
             logical :: strict_flaky
             integer :: retries, durations
             type(string_t), allocatable :: widen_reasons(:)
@@ -1547,12 +1548,14 @@ contains
                         selection%unknown(i)%s
                 end do
             end if
+            run_built = .false.
             if (.not. only_changed .and. random_count == 0 .and. &
                 selection%status /= SELECT_EMPTY) then
                 ! Executables that list their cases are selected, cached and run
                 ! as cases; --list shows the cases of the executables already built.
                 call project_list_expand(b, all_flags, request, model, selection, &
-                    ierr, message, build=.not. list_mode .and. .not. no_build)
+                    ierr, message, build=.not. list_mode .and. .not. no_build, &
+                    built=run_built)
                 if (ierr /= 0) then
                     write (error_unit, '(a)') 'fo: '//message
                     stop 1
@@ -1652,11 +1655,13 @@ contains
                 if (i > 0) write (output_unit, '(a)') &
                     text(i:i + index(text(i:), new_line('a')) - 2)
             end if
+            ! The expansion has just built every selected executable.
+            run_built = run_built .or. no_build
             if (no_cache) then
-                call project_run_cases(b, model, selection%cases, all_flags, no_build, &
+                call project_run_cases(b, model, selection%cases, all_flags, run_built, &
                     test_log, exitcode, selection)
             else
-                call test_cache_run(b, model, selection%cases, all_flags, no_build, &
+                call test_cache_run(b, model, selection%cases, all_flags, run_built, &
                     test_log, exitcode, rerun .or. random_count > 0, selection, digests)
             end if
             if (size(changed) > 0 .and. use_json) exitcode = 1

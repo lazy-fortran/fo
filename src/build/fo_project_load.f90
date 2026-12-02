@@ -1641,13 +1641,14 @@ contains
     end subroutine filtered_names
 
     subroutine project_list_expand(b, flags, request, model, selection, ierr, &
-            message, build)
+            message, build, built)
         !! Split the selected executables that list their cases (built ones
         !! only: the listing runs the executable) into their cases and select
         !! again, so `exe::case` names and globs resolve on the cases and each
         !! case has its own digest and verdict. build: build the selected
         !! cases first (`fo test`); a failing build leaves the selection as is
-        !! for the run to report.
+        !! for the run to report. built: that build succeeded, so a run of the
+        !! expanded selection needs no second build.
         type(backend_t), intent(inout) :: b
         character(len=*), intent(in) :: flags
         type(model_request_t), intent(in) :: request
@@ -1656,11 +1657,13 @@ contains
         integer, intent(out) :: ierr
         character(len=:), allocatable, intent(out) :: message
         logical, intent(in), optional :: build
+        logical, intent(out), optional :: built
         character(len=1024) :: log_file
         integer :: n, code
 
         ierr = 0
         message = ''
+        if (present(built)) built = .false.
         if (present(build)) then
             if (build) then
                 call make_tmpfile('fo-expand-build', log_file)
@@ -1668,6 +1671,7 @@ contains
                     trim(log_file), code)
                 call delete_tmpfile(trim(log_file))
                 if (code /= 0) return
+                if (present(built)) built = .true.
             end if
         end if
         call expand_listed(b, flags, model, selection%cases, n, ierr, message)
