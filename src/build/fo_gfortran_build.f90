@@ -3036,7 +3036,11 @@ contains
                 current_module = ''
                 cycle
             end if
-            if (index(lower, 'submodule') == 1) cacheable = .false.
+            ! A continuation line may start with an identifier such as
+            ! `submodule_node`; only the keyword makes the scan unsure.
+            if (index(lower, 'submodule') == 1 .and. &
+                verify(lower(10:10), 'abcdefghijklmnopqrstuvwxyz0123456789_') /= 0) &
+                cacheable = .false.
             if (index(lower, 'end module') == 1 .or. &
                 index(lower, 'endmodule') == 1) current_module = ''
             if (index(lower, 'module ') == 1 .and. &
@@ -4300,10 +4304,19 @@ contains
             end if
             helper_flags(i) = merged_flags
         end do
+        test_includes = ''
+        test_includes(1) = trim(mod_dir)
+        n_test_includes = 1
+        do i = 1, min(n_dep_includes, MAX_DEP_DIRS - 1)
+            n_test_includes = n_test_includes + 1
+            test_includes(i + 1) = dep_includes(i)
+        end do
         call compile_test_helpers(project_dir, obj_dir, tunits(:n_tests), &
             dag, filenames, is_prog, &
             topo_order, n_order, run_nodes, n_run, incl_flag, log_file, &
-            helper_objs, n_helper_objs, exitcode, helper_flags)
+            helper_objs, n_helper_objs, exitcode, helper_flags, &
+            compile_cache, compile_cache_ierr, compiler, mod_dir, &
+            dep_includes(:n_dep_includes), test_includes, n_test_includes)
         if (exitcode /= 0) return
 
         test_dep_objs = dep_objs
@@ -4332,14 +4345,6 @@ contains
             n_all_lib = n_all_lib + 1
             all_lib_objs(n_all_lib) = helper_objs(i)
         end do
-        test_includes = ''
-        test_includes(1) = trim(mod_dir)
-        n_test_includes = 1
-        do i = 1, min(n_dep_includes, MAX_DEP_DIRS - 1)
-            n_test_includes = n_test_includes + 1
-            test_includes(i + 1) = dep_includes(i)
-        end do
-
         ! A test's pass/fail depends on the IMPLEMENTATION of the whole library
         ! it links, not just the interfaces it uses. The .mod (interface) hashes
         ! from add_external_dep_keys miss private-body changes, so a cached pass
@@ -5276,11 +5281,16 @@ contains
     subroutine compile_test_helpers(project_dir, obj_dir, units, dag, &
             filenames, is_prog, &
             topo_order, n_order, run_nodes, n_run, incl_flag, log_file, &
-            helper_objs, n_helper_objs, exitcode, source_flags)
+            helper_objs, n_helper_objs, exitcode, source_flags, &
+            compile_cache, compile_cache_ierr, compiler, mod_dir, dep_includes, &
+            module_dirs, n_module_dirs)
         !! USE edges identify module helpers. External procedures and block data
         !! have no USE edge from their callers, so retain them conservatively,
         !! including mixed module/external files and their module dependencies.
         !! Unrelated pure module helpers stay outside the selected closure.
+        !! A dispatcher pulls in hundreds of helpers on every `fo test`, so
+        !! each is a cached action keyed like a test program and the
+        !! independent helpers of one dependency level compile in parallel.
         character(len=*), intent(in) :: project_dir, obj_dir, log_file
         type(scan_unit_t), intent(in) :: units(:)
         type(dag_t), intent(in) :: dag
@@ -5292,10 +5302,27 @@ contains
         character(len=512), intent(out) :: helper_objs(:)
         integer, intent(out) :: n_helper_objs
         integer, intent(out) :: exitcode
+        type(cache_t), intent(in) :: compile_cache
+        integer, intent(in) :: compile_cache_ierr
+        character(len=*), intent(in) :: compiler, mod_dir
+        character(len=512), intent(in) :: dep_includes(:)
+        character(len=512), intent(in) :: module_dirs(MAX_DEP_DIRS)
+        integer, intent(in) :: n_module_dirs
 
-        integer :: i, node_id
+        integer :: i, j, k, node_id, n_levels, lvl, n_level, n_dep, team_size
+        integer :: cache_ierr
         character(len=512) :: obj_path
+        character(len=HASH_LEN) :: module_files, output_key
+        character(len=HASH_LEN), allocatable :: dep_keys(:)
+        character(len=:), allocatable :: key_text
         logical, allocatable :: needed(:)
+        integer, allocatable :: levels(:), level_nodes(:), level_exits(:)
+        character(len=HASH_LEN), allocatable :: level_keys(:)
+        character(len=512), allocatable :: level_logs(:)
+        logical, allocatable :: level_hit(:), smod_ok(:)
+        type(source_interfaces_t), allocatable :: interfaces(:)
+        type(include_closure_t) :: closure
+        type(key_inputs_memo_t) :: key_memo
 
         n_helper_objs = 0
         exitcode = 0
@@ -5317,22 +5344,105 @@ contains
             needed(node_id) = .true.
             call mark_reachable(dag, node_id, needed)
         end do
-
         do i = 1, n_order
             node_id = topo_order(i)
-            if (len_trim(filenames(node_id)) == 0) cycle
-            if (is_prog(node_id)) cycle
-            if (.not. needed(node_id)) cycle
+            if (len_trim(filenames(node_id)) == 0) needed(node_id) = .false.
+            if (is_prog(node_id)) needed(node_id) = .false.
             ! A module beside a test program shares that program's object, which
             ! defines main; the program links it directly, never as a helper.
-            if (file_defines_program(filenames(node_id))) cycle
-            call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
-            call compile_f90(project_dir, filenames(node_id), obj_path, &
-                source_flags(node_id), log_file, exitcode)
+            if (needed(node_id)) then
+                if (file_defines_program(filenames(node_id))) needed(node_id) = .false.
+            end if
+        end do
+
+        allocate (levels(max(1, n_order)))
+        call dag_levels(dag, topo_order, n_order, levels, n_levels)
+        allocate (level_nodes(n_order), level_exits(n_order), level_keys(n_order))
+        allocate (level_logs(n_order), level_hit(n_order), smod_ok(n_order))
+        allocate (interfaces(n_order))
+        do lvl = 0, n_levels - 1
+            n_level = 0
+            ! Keys need the interfaces of the previous levels' helpers, and
+            ! the key text helpers are not safe inside a parallel region.
+            do i = 1, n_order
+                node_id = topo_order(i)
+                if (levels(i) /= lvl .or. .not. needed(node_id)) cycle
+                n_level = n_level + 1
+                level_nodes(n_level) = node_id
+                level_keys(n_level) = ''
+                level_hit(n_level) = .false.
+                level_exits(n_level) = 0
+                call make_tmpfile('fo_helper_compile', level_logs(n_level))
+                call source_module_names(units, size(units), filenames(node_id), &
+                    interfaces(n_level)%modules)
+                call source_smod_names(filenames(node_id), &
+                    interfaces(n_level)%submodules, smod_ok(n_level))
+                if (compile_cache_ierr /= 0 .or. .not. smod_ok(n_level)) cycle
+                call source_key_inputs(project_dir, trim(filenames(node_id)), &
+                    dep_includes, trim(source_flags(node_id)), key_memo, closure, &
+                    module_files)
+                if (closure%unresolved) cycle
+                n_dep = 0
+                call add_external_dep_keys(units, size(units), filenames(node_id), &
+                    module_dirs, n_module_dirs, dep_keys, n_dep)
+                key_text = compile_key_flags(trim(source_flags(node_id)))// &
+                    new_line('a')//'source-context:'//source_compile_context( &
+                    filenames(node_id), project_dir, trim(source_flags(node_id)))// &
+                    key_inputs_text(closure, module_files, .false.)
+                level_keys(n_level) = cache_key_for(filenames(node_id), compiler, &
+                    key_text, dep_keys, n_dep, include_dirs=dep_includes)
+            end do
+            if (n_level == 0) cycle
+
+            team_size = max(1, min(n_level, native_jobs()))
+            !$omp parallel do if(n_level > 1) num_threads(team_size) &
+            !$omp schedule(dynamic, 1) private(node_id, obj_path, k)
+            do j = 1, n_level
+                node_id = level_nodes(j)
+                call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
+                if (len_trim(level_keys(j)) > 0) then
+                    call cache_restore_action(compile_cache, level_keys(j), &
+                        obj_path, mod_dir, level_hit(j), &
+                        required_mod_names=interfaces(j)%modules, &
+                        required_smod_names=interfaces(j)%submodules)
+                end if
+                if (.not. level_hit(j)) then
+                    do k = 1, size(interfaces(j)%submodules)
+                        call fs_remove_file(trim(mod_dir)//'/'// &
+                            trim(interfaces(j)%submodules(k))//'.smod')
+                    end do
+                    call compile_f90(project_dir, filenames(node_id), obj_path, &
+                        source_flags(node_id), level_logs(j), level_exits(j))
+                end if
+            end do
+            !$omp end parallel do
+
+            do j = 1, n_level
+                node_id = level_nodes(j)
+                call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
+                if (level_exits(j) /= 0) then
+                    ! A launch from a crowded OpenMP region can fail
+                    ! transiently; a real diagnostic fails again.
+                    call truncate_file(trim(level_logs(j)))
+                    call compile_f90(project_dir, filenames(node_id), obj_path, &
+                        source_flags(node_id), level_logs(j), level_exits(j))
+                end if
+                call append_log_file(trim(level_logs(j)), log_file)
+                call delete_tmpfile(level_logs(j))
+                if (level_exits(j) /= 0) then
+                    if (exitcode == 0) exitcode = level_exits(j)
+                    cycle
+                end if
+                if (.not. level_hit(j) .and. len_trim(level_keys(j)) > 0) then
+                    call cache_store_action(compile_cache, level_keys(j), obj_path, &
+                        mod_dir, interfaces(j)%modules, output_key, cache_ierr, &
+                        smod_names=interfaces(j)%submodules)
+                end if
+                if (n_helper_objs >= size(helper_objs)) cycle
+                n_helper_objs = n_helper_objs + 1
+                helper_objs(n_helper_objs) = obj_path
+            end do
             if (exitcode /= 0) return
-            if (n_helper_objs >= size(helper_objs)) cycle
-            n_helper_objs = n_helper_objs + 1
-            helper_objs(n_helper_objs) = obj_path
         end do
 
     contains
