@@ -1,6 +1,7 @@
-# One fast job: build fo with fpm and run a few smoke tests. The merge gate is
-# the named focused fo tests on the development machine, so nothing slow runs
-# here. GNU Fortran 16 comes from the gcc:16 image.
+# One fast job: build fo with fpm, check its formatting with itself and run a
+# few smoke tests. The merge gate is the named focused fo tests on the
+# development machine, so nothing slow runs here. GNU Fortran 16 comes from the
+# gcc:16 image.
 name: ci
 on:
   pull_request:
@@ -60,5 +61,6 @@ jobs:
           # shellcheck disable=SC2016
           exec setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh -euc '
             "$FPM" build
+            "$FPM" run fo -- fmt --check
             "$FPM" test test_dag test_fpm_config test_fpm_project_model \
               test_cache test_fmt test_lint test_check'

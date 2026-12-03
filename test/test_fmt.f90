@@ -30,6 +30,9 @@ program test_fmt
     call test_then_suffix_in_name()
     call test_derived_type_forms()
     call test_continuation_offsets()
+    call test_block_head_continuations()
+    call test_statement_labels()
+    call test_inline_comment_gap()
 
     write (output_unit, '(a,i0,a,i0,a)') 'fmt: ', n_pass, ' pass, ', n_fail, ' fail'
     if (n_fail > 0) stop 1
@@ -230,6 +233,69 @@ contains
         call assert(trim(out(3)) == '        f(1, &', &
             'a continuation line is at least one level deeper than its statement')
     end subroutine test_continuation_offsets
+
+    subroutine test_block_head_continuations()
+        character(len=48), parameter :: expected(13) = [character(len=48) :: &
+            'module head_probe', &
+            'contains', &
+            '    integer function f(a) &', &
+            '        bind(C, name="f")', &
+            '        if (a > 0) then', &
+            '        else if (a < 0 .and. &', &
+            '            a > -9) then', &
+            '        end if', &
+            '        select case (a)', &
+            '        case (1, 2, &', &
+            '              3)', &
+            '        end select', &
+            '    end function f']
+        character(len=MAX_LINE_LEN) :: out(size(expected))
+        integer :: n_out
+
+        call fmt(expected, size(expected), out, n_out)
+        call assert(all(out(:n_out) == expected), &
+            'block heads continue one level deeper, like other statements')
+    end subroutine test_block_head_continuations
+
+    subroutine test_statement_labels()
+        character(len=48), parameter :: expected(9) = [character(len=48) :: &
+            'subroutine label_probe(x)', &
+            '    if (x > 0) go to 800', &
+            '    do', &
+            '800     call g(x, &', &
+            '            x)', &
+            '    end do', &
+            '20  if (x > 1) then', &
+            '        x = 1', &
+            '    end if']
+        character(len=MAX_LINE_LEN) :: inp(size(expected)), out(size(expected))
+        integer :: n_out
+
+        call fmt(expected, size(expected), out, n_out)
+        call assert(all(out(:n_out) == expected), &
+            'labels stay in column 1 and labelled statements keep their indent')
+        inp = expected
+        inp(4) = '        800     call g(x, &'
+        inp(5) = '                    x)'
+        inp(7) = '    20 if (x > 1) then'
+        call fmt(inp, size(inp), out, n_out)
+        call assert(all(out(:n_out) == expected), &
+            'indented labels move to column 1 with their continuations')
+    end subroutine test_statement_labels
+
+    subroutine test_inline_comment_gap()
+        character(len=48), parameter :: expected(4) = [character(len=48) :: &
+            'type :: comment_probe', &
+            '    integer :: jobs = 0  !! aligned', &
+            '    integer :: n = 0 ! single', &
+            'end type comment_probe']
+        character(len=MAX_LINE_LEN) :: out(size(expected))
+        integer :: n_out
+
+        call fmt(expected, size(expected), out, n_out)
+        call assert(all(out(:n_out) == expected), &
+            'the blanks before an inline comment are kept')
+    end subroutine test_inline_comment_gap
 
     subroutine assert(cond, msg)
         logical, intent(in) :: cond

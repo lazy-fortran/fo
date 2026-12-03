@@ -94,7 +94,7 @@ contains
             if (index(key, 'CMAKE_') == 1) then
                 if (key /= 'CMAKE_BUILD_TYPE' .and. &
                     index(key, 'CMAKE_Fortran_FLAGS') /= 1) then
-                   plan%error = 'native CMake: unsupported configuration variable '//key
+                    plan%error = 'native CMake: unsupported configuration variable '//key
                     return
                 end if
             end if
@@ -249,7 +249,7 @@ contains
                     if (words(i)%text == 'Fortran') plan%fortran_enabled = .true.
                     i = i + 1
                 case default
-               plan%error = 'native CMake: unsupported project argument '//words(i)%text
+                    plan%error = 'native CMake: unsupported project argument '//words(i)%text
                     return
                 end select
             end do
@@ -262,7 +262,7 @@ contains
                     plan%fortran_enabled = .true.
                     cycle
                 end if
-               plan%error = 'native CMake: unsupported enabled language '//words(i)%text
+                plan%error = 'native CMake: unsupported enabled language '//words(i)%text
             end do
         case ('set')
             if (count < 2) then
@@ -271,7 +271,7 @@ contains
             end if
             if (index(words(1)%text, '_OUTPUT_DIRECTORY') > 0 .or. &
                 words(1)%text == 'CMAKE_TOOLCHAIN_FILE') then
-         plan%error = 'native CMake: unsupported configuration variable '//words(1)%text
+                plan%error = 'native CMake: unsupported configuration variable '//words(1)%text
                 return
             end if
             if (index(words(1)%text, 'CMAKE_') == 1) then
@@ -347,7 +347,7 @@ contains
             if (command == 'add_library') then
                 target%kind = words(2)%text
                 if (target%kind /= 'STATIC') then
-                   plan%error = 'native CMake: only explicit STATIC libraries supported'
+                    plan%error = 'native CMake: only explicit STATIC libraries supported'
                     return
                 end if
                 first = 3
@@ -531,7 +531,7 @@ contains
         call cm_add(plan%inputs, directory//'/CMakeLists.txt')
         call read_text_file_alloc(directory//'/CMakeLists.txt', text, ierr)
         if (ierr /= 0) then
-           plan%error = 'native CMake: source configuration is unavailable: '//directory
+            plan%error = 'native CMake: source configuration is unavailable: '//directory
             return
         end if
         cursor = 1

@@ -997,7 +997,7 @@ contains
         if (now_ms >= started_ms .and. started_ms >= 0) result%elapsed_ms = now_ms - started_ms
         return
 
-        700     continue
+700     continue
         result%runner_failed = .true.
         call stop_owned_process(child, result%reaped, monitor_mode)
         call close_open_descriptors(input_pipe, output_pipe, error_pipe, &
@@ -1008,7 +1008,7 @@ contains
         if (now_ms >= started_ms .and. started_ms >= 0) result%elapsed_ms = now_ms - started_ms
         return
 
-        800     continue
+800     continue
         call close_open_descriptors(input_pipe, output_pipe, error_pipe, &
             input_descriptor, output_descriptor, error_descriptor, rc)
         result%stdout = ''

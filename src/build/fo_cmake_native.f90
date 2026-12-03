@@ -54,7 +54,7 @@ contains
             if (len(plan%targets(i)%module_dir) == 0) cycle
             if (module_dir /= plan%build .and. &
                 module_dir /= plan%targets(i)%module_dir) then
-             plan%error = 'native CMake: multiple module output directories unsupported'
+                plan%error = 'native CMake: multiple module output directories unsupported'
                 exit
             end if
             module_dir = plan%targets(i)%module_dir
@@ -174,7 +174,7 @@ contains
                 count = count + 1
             end do
             if (count /= 1) then
-      plan%error = 'native CMake: unknown or ambiguous registered test '//trim(names(i))
+                plan%error = 'native CMake: unknown or ambiguous registered test '//trim(names(i))
                 if (failed(plan, log_file)) return
             end if
         end do
@@ -389,7 +389,7 @@ contains
         error = len(plan%error) > 0
         if (.not. error) return
         write (error_unit, '(a)') plan%error
-    open (newunit=unit, file=log_file, status='unknown', position='append', iostat=ierr)
+        open (newunit=unit, file=log_file, status='unknown', position='append', iostat=ierr)
         if (ierr /= 0) return
         write (unit, '(a)') plan%error
         close (unit)

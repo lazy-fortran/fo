@@ -14,7 +14,7 @@ program test_fmt_generated_cli
     character(len=*), parameter :: nl = new_line('a')
     character(len=*), parameter :: body = &
         'module probe'//nl//'    implicit none'//nl//'contains'//nl// &
-        '    function f(x) &'//nl//'        result(y)'//nl// &
+        '    function f(x) &'//nl//'      result(y)'//nl// &
         '        real, intent(in) :: x'//nl//'        real :: y'//nl// &
         '        y = x'//nl//'    end function f'//nl//'end module probe'//nl
     character(:), allocatable :: driver, scratch, project, generated_source, plain_source

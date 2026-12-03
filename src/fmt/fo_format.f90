@@ -49,7 +49,7 @@ contains
         character(len=:), allocatable :: prev_content, stmt_head
         character(len=1) :: quote_state, quote_before
         integer :: i, indent_level, opens, closes, is_both, width, wl
-        integer :: head_lead, head_indent
+        integer :: head_lead, head_indent, label_len
         logical :: in_continuation
 
         n_output = n_input
@@ -67,6 +67,7 @@ contains
             wl = len_trim(lines(i)%text) + 1
             block
                 character(len=:), allocatable :: content, comment, masked, out_line
+                character(len=5) :: label
 
                 allocate (character(len=wl) :: content, comment, masked)
                 allocate (character(len=wl + MAX_INDENT_SPACES + 1) :: out_line)
@@ -96,13 +97,21 @@ contains
                     cycle
                 end if
 
+                ! Detect continuation: previous (non-empty) content ended with &
+                in_continuation = continuation_pending(prev_content)
+
+                ! A statement label is not part of the statement it labels.
+                label_len = 0
+                if (.not. in_continuation) label_len = statement_label_length(content)
+                if (label_len > 0) then
+                    label = content(1:label_len)
+                    content = adjustl(content(label_len + 1:))
+                end if
+
                 call mask_strings(content, masked, quote_before)
 
                 ! Classify this line using the masked content.
                 call classify_line(masked, opens, closes, is_both)
-
-                ! Detect continuation: previous (non-empty) content ended with &
-                in_continuation = continuation_pending(prev_content)
 
                 ! Decrease indent before emitting close keywords.
                 if (closes > 0 .and. .not. in_continuation) then
@@ -113,13 +122,22 @@ contains
                 ! offset from its statement head, so hanging and nested
                 ! continuation indentation survives re-indenting.
                 if (in_continuation) then
-                    call apply_indent(content, comment, 1, max((indent_level + 1)* &
-                        width, head_indent + leading_blanks(lines(i)%text) - head_lead), &
-                        out_line)
+                    call apply_indent(content, comment, 1, head_indent + max(width, &
+                        leading_blanks(lines(i)%text) - head_lead), out_line)
                 else
+                    ! Column of the statement itself, after any label.
                     head_lead = leading_blanks(lines(i)%text)
+                    if (label_len > 0) head_lead = head_lead + label_len + &
+                        leading_blanks(lines(i)%text(head_lead + label_len + 1:))
                     head_indent = indent_level*width
                     call apply_indent(content, comment, indent_level, width, out_line)
+                    if (label_len > 0) then
+                        ! The label goes to column 1, the statement stays at
+                        ! its block's indent.
+                        out_line = label(1:label_len)// &
+                            repeat(' ', max(1, head_indent - label_len))// &
+                            out_line(head_indent + 1:)
+                    end if
                 end if
                 output(i)%text = trim(out_line)
 
@@ -283,7 +301,8 @@ contains
                 cycle
             end if
             if (ch == '!') then
-                comment = line(i:n)
+                ! Keep the blanks before the comment, which may align it.
+                comment = line(len_trim(line(1:i - 1)) + 1:n)
                 content = adjustl(line(1:i - 1))
                 call rstrip(content)
                 quote_state = ' '
@@ -609,11 +628,28 @@ contains
             ! comment-only line: indent the comment
             out_line = spaces(1:nsp)//trim(comment)
         else if (len_trim(content) > 0 .and. len_trim(comment) > 0) then
-            out_line = spaces(1:nsp)//trim(content)//' '//trim(comment)
+            if (comment(1:1) == ' ') then
+                out_line = spaces(1:nsp)//trim(content)//trim(comment)
+            else
+                out_line = spaces(1:nsp)//trim(content)//' '//trim(comment)
+            end if
         else
             out_line = spaces(1:nsp)//trim(content)
         end if
     end subroutine apply_indent
+
+    ! Length of the statement label that starts content (1 to 5 digits
+    ! followed by a blank), or 0.
+    pure integer function statement_label_length(content) result(n)
+        character(len=*), intent(in) :: content
+
+        n = verify(content, '0123456789') - 1
+        if (n < 1 .or. n > 5) then
+            n = 0
+        else if (content(n + 1:n + 1) /= ' ') then
+            n = 0
+        end if
+    end function statement_label_length
 
     ! Number of leading blanks of a raw source line; a tab counts as one.
     pure integer function leading_blanks(text) result(n)

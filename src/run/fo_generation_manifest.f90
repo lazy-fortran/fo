@@ -1212,7 +1212,7 @@ contains
         end select
         ierr = 0
         return
-        900     message = 'generation manifest contains an invalid input entry'
+900     message = 'generation manifest contains an invalid input entry'
     end subroutine decode_loaded_entry
 
     subroutine decode_loaded_declaration(fields, declaration, ierr, message)
@@ -1256,7 +1256,7 @@ contains
         declaration%writable_at_execution = logical_value == 1
         ierr = 0
         return
-        900     message = 'generation manifest contains an invalid declaration'
+900     message = 'generation manifest contains an invalid declaration'
     end subroutine decode_loaded_declaration
 
     subroutine inventory_source_path(inventory, entry, root_index, path, ierr, &
