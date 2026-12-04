@@ -1,4 +1,4 @@
-# fpm compatibility and CMake projects
+title: fpm compatibility and CMake projects
 
 ## fpm projects
 
@@ -52,7 +52,7 @@ is not supported.
 
 Settings that fpm does not know live under `[extra.fo]`, which fpm ignores.
 See [testing.md](testing.md) for test budgets, retries and arguments, and
-[FO.md](FO.md#fpm-contract) for input fixtures, library tiers and test groups.
+[architecture](../developer/architecture.md#fpm-contract) for input fixtures, library tiers and test groups.
 
 ## CMake projects
 

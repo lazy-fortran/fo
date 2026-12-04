@@ -57,6 +57,7 @@ module fo_cli_entry
     use fx_json_build, only: json_escape_string
     use fo_junit, only: junit_write
     use fo_case_filter, only: partition_parse, partition_keep
+    use fo_doc, only: doc_cli, doc_print_usage
     implicit none
 
     private
@@ -144,6 +145,8 @@ contains
             call cmd_new()
         case ('init')
             call cmd_init()
+        case ('doc')
+            call doc_cli()
         case ('version', '--version')
             write (output_unit, '(a)') 'fo '//FO_VERSION
         case ('help', '--help', '-h')
@@ -391,6 +394,7 @@ contains
             write (output_unit, '(a)') &
                 '  install    install release app executables into prefix/bin'
             write (output_unit, '(a)') '  lock       write fo.lock for current compiler, flags, and deps'
+            write (output_unit, '(a)') '  doc        run doc examples, then fdoc into build/doc'
             write (output_unit, '(a)') '  info       backend, file count, module count'
             write (output_unit, '(a)') '  info --capabilities  compiler and tooling limits'
             write (output_unit, '(a)') ''
@@ -500,6 +504,8 @@ contains
                     'usage: fo check [--json=compact|--json=full]'
             case ('gremlin')
                 call print_gremlin_usage(output_unit, 'help')
+            case ('doc')
+                call doc_print_usage(output_unit)
             case ('fmt')
                 write (output_unit, '(a)') 'usage: fo fmt [--changed] [--check] [paths...]'
                 write (output_unit, '(a)') '  -h, --help  show this help without formatting files'

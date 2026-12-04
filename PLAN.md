@@ -42,7 +42,7 @@ generation command and independently runs the copied application;
 - With `FO_CACHE_RELOCATABLE=1`, gfortran compiles the library and program
   sources of an fpm project with arguments relative to the project root, and
   their key covers these arguments instead of the project directory
-  ([doc/cache.md](doc/cache.md#relocatable-results)). A copy of a project at
+  ([doc/user/cache.md](doc/user/cache.md#relocatable-results)). A copy of a project at
   another path then takes its library and program objects from the cache, as
   CMake projects already did; test programs are compiled in each checkout.
 - `test_relocatable_fpm_cache_cli` fails with the unchanged driver and passes

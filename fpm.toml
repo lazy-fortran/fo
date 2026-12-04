@@ -331,6 +331,16 @@ name = "test_gremlin_process_boundary_slow"
 source-dir = "test"
 main = "test_gremlin_process_boundary_slow.f90"
 
+[extra.fdoc]
+project = "fo"
+summary = "Fortran build and test driver"
+project_github = "https://github.com/lazy-fortran/fo"
+src_dir = ["./src"]
+page_dir = "./doc"
+front_page_file = "README.md"
+display = ["public"]
+search = true
+
 [extra.fo]
 # Gremlin integration fixtures queue for the host's two heavy work slots while
 # the suite runs in parallel. The CPU budget still bounds each test's own work;
@@ -435,3 +445,8 @@ slow = { tests = ["test_hook_precommit", "test_build_timeout_default_slow"] }
 name = "test_self_refresh_profile"
 source-dir = "test"
 main = "test_self_refresh_profile.f90"
+
+[[test]]
+name = "test_doc_cli"
+source-dir = "test"
+main = "test_doc_cli.f90"
