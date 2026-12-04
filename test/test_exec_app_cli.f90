@@ -29,6 +29,8 @@ program test_exec_app_cli
         'example/main.f90', 'main', .true.)
     call exercise_fixture('nested_example', 'name = "nested_package"' // new_line('a'), &
         'example/demo/demo.f90', 'demo', .true.)
+    call exercise_fixture('deep_example', 'name = "deep_package"' // new_line('a'), &
+        'example/fortran/plots/plots.f90', 'plots', .true.)
     call exercise_fixture('explicit_test', &
         'name = "explicit_test"' // new_line('a') // '[[test]]' // new_line('a') // &
         'name = "smoke"' // new_line('a') // 'source-dir = "test"' // new_line('a') // &

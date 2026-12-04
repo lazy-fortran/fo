@@ -4039,6 +4039,7 @@ contains
         is_example = index(trim(object_name), trim(config%example_dir)//'_') == 1
         if (is_example) then
             call app_prog_stem(obj_path, config%example_dir, name)
+            call example_file_stem(config, object_name, name)
             manifest_name = manifest_example_name(config, config%example_dir, name)
             if (len_trim(manifest_name) > 0) name = trim(manifest_name)
         else
@@ -4051,6 +4052,35 @@ contains
             end if
         end if
     end function app_binary_name
+
+    subroutine example_file_stem(config, object_name, stem)
+        !! fpm names an automatic example after its file, however deeply it
+        !! is nested: example/fortran/plots/plots.f90 is plots. The object
+        !! name flattens the path, so find the source it came from.
+        type(fpm_config_t), intent(in) :: config
+        character(len=*), intent(in) :: object_name
+        character(len=*), intent(inout) :: stem
+        character(len=MAX_PATH), allocatable :: files(:)
+        character(len=MAX_PATH) :: relative
+        integer :: n_files, i, j, slash, dot, ierr
+
+        allocate (files(4096))
+        call fs_collect_files(trim(config%project_dir)//'/'//trim(config%example_dir), &
+            '', '', '', files, n_files, ierr=ierr)
+        if (ierr /= 0) return
+        do i = 1, n_files
+            relative = files(i)(len_trim(config%project_dir) + 2:)
+            do j = 1, len_trim(relative)
+                if (relative(j:j) == '/') relative(j:j) = '_'
+            end do
+            if (trim(relative) /= trim(object_name)) cycle
+            slash = index(trim(files(i)), '/', back=.true.)
+            relative = files(i)(slash + 1:)
+            dot = index(trim(relative), '.', back=.true.)
+            if (dot > 1) stem = relative(:dot - 1)
+            return
+        end do
+    end subroutine example_file_stem
 
     subroutine app_prog_stem(obj_path, app_dir, stem)
         !! Source stem of an app program from its object path. Object names
