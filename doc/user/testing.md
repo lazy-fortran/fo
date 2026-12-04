@@ -1,9 +1,9 @@
-# Testing with fo
+title: Testing with fo
 
 This page describes how `fo test` runs tests: time budgets, per-case execution,
 retries and builds with non-default flags. Test selection (names, labels,
 partitions, `--only-changed`) and the test report format are described in
-[FO.md](FO.md#test-selection).
+[architecture](../developer/architecture.md#test-selection).
 
 ## Time budgets
 

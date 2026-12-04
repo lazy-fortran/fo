@@ -1,4 +1,4 @@
-# fo architecture
+title: fo architecture
 
 ## Product boundary
 

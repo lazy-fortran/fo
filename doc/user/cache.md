@@ -1,4 +1,4 @@
-# Cache, parallelism and linking
+title: Cache, parallelism and linking
 
 ## Cache keys
 
