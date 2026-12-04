@@ -59,6 +59,7 @@ program test_exec_app_cli
     call exercise_source(broken, 'test/shared.f90', 'shared')
 
     call exercise_custom_targets()
+    call exercise_declared_example_dir()
     call exercise_flavours(flavours)
     call exercise_format_check(unformatted)
     call setup_project('broken_test', 'name = "broken_test"' // new_line('a'), &
@@ -191,6 +192,40 @@ contains
         call assert_contains(child%stderr, 'fo exec: build failed', &
             'unknown target preserves the combined-build fallback')
     end subroutine exercise_selected_test
+
+    subroutine exercise_declared_example_dir()
+        !! A declared example in its own directory builds alone, as fpm does,
+        !! and sees the dev-dependencies.
+        character(:), allocatable :: project
+        character(len=1), parameter :: nl = new_line('a')
+        type(string_list_t) :: command
+        type(process_result_t) :: child
+
+        project = join_path(scratch, 'declared-example-dir')
+        call write_text(project//'/fpm.toml', &
+            'name = "declared_example_dir"'//nl//'[build]'//nl// &
+            'auto-examples = false'//nl//'[dev-dependencies]'//nl// &
+            'devdep = { path = "devdep" }'//nl//'[[example]]'//nl// &
+            'name = "demo"'//nl//'source-dir = "example/doc"'//nl// &
+            'main = "demo.f90"'//nl)
+        call write_text(project//'/devdep/fpm.toml', 'name = "devdep"'//nl)
+        call write_text(project//'/devdep/src/devmod.f90', &
+            'module devmod'//nl//'implicit none'//nl//'contains'//nl// &
+            'subroutine dev()'//nl//"print '(a)', 'from devdep'"//nl// &
+            'end subroutine dev'//nl//'end module devmod'//nl)
+        call write_text(project//'/example/doc/demo.f90', &
+            'program demo'//nl//'use devmod, only: dev'//nl//'implicit none'//nl// &
+            'call dev()'//nl//'end program demo'//nl)
+        call write_text(project//'/example/broken.f90', &
+            'program broken'//nl//'this is not fortran'//nl//'end program broken'//nl)
+        call list_add(command, 'exec')
+        call list_add(command, 'demo')
+        call invoke(project, command, child)
+        call assert_equal_integer(child%exit_code, 0, &
+            'declared example in its own directory builds: '//child%stderr)
+        call assert_contains(child%stdout, 'from devdep', &
+            'declared example links its dev-dependency')
+    end subroutine exercise_declared_example_dir
 
     subroutine exercise_custom_targets()
         character(:), allocatable :: project, prefix

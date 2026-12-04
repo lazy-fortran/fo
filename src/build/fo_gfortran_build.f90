@@ -2478,8 +2478,13 @@ contains
                 nb = 0
             end if
             nc = 0
-            if (include_examples) &
-                call scan_dir(trim(project_dir)//'/'//trim(example_dir), units_c, nc, ierr)
+            if (include_examples) then
+                call scan_project_example_units(project_dir, config, units_c, nc, ierr)
+                if (ierr /= 0) then
+                    exitcode = ierr
+                    return
+                end if
+            end if
 
             n_all = na
             call move_alloc(units_a, all_units)
@@ -2489,6 +2494,8 @@ contains
             ! Fold path dependencies and any missing external-dependency module
             ! providers into the same source-ordered native DAG.
             call add_dep_sources(project_dir, all_units, n_all, deps, n_deps_resolved)
+            ! fpm builds examples against the dev-dependencies as well.
+            if (nc > 0 .and. include_apps) call add_dev_dep_sources(project_dir, all_units, n_all)
         end if
 
         call validate_module_naming(config, all_units(:n_all), deps, &
@@ -3184,6 +3191,31 @@ contains
             call move_alloc(grown, all_units)
         end do
     end subroutine add_dep_sources
+
+    subroutine add_dev_dep_sources(project_dir, all_units, n_all)
+        character(len=*), intent(in) :: project_dir
+        type(scan_unit_t), allocatable, intent(inout) :: all_units(:)
+        integer, intent(inout) :: n_all
+        type(resolved_src_t) :: devs(MAX_RESOLVED)
+        type(scan_unit_t), allocatable :: found(:), modules(:)
+        integer :: n_devs, d, j, n_found, n_modules, ierr
+
+        call resolve_dev_dep_srcs(project_dir, devs, n_devs, ierr)
+        if (ierr /= 0) return
+        do d = 1, n_devs
+            call scan_dir(trim(devs(d)%src_dir), found, n_found, ierr)
+            if (ierr /= 0) cycle
+            allocate (modules(n_found))
+            n_modules = 0
+            do j = 1, n_found
+                if (found(j)%is_program) cycle
+                n_modules = n_modules + 1
+                modules(n_modules) = found(j)
+            end do
+            call append_unique_source_units(all_units, n_all, modules, n_modules)
+            deallocate (modules)
+        end do
+    end subroutine add_dev_dep_sources
 
     subroutine validate_module_naming(root_config, units, deps, n_deps, exitcode)
         type(fpm_config_t), intent(in) :: root_config
@@ -3899,6 +3931,43 @@ contains
         end do
     end subroutine scan_project_app_units
 
+    subroutine scan_project_example_units(project_dir, config, units, n_units, ierr)
+        !! The automatic example directory, if enabled, and each declared
+        !! example's own source directory, as fpm compiles them.
+        character(len=*), intent(in) :: project_dir
+        type(fpm_config_t), intent(in) :: config
+        type(scan_unit_t), allocatable, intent(out) :: units(:)
+        integer, intent(out) :: n_units, ierr
+        type(scan_unit_t), allocatable :: found(:)
+        character(len=MAX_PATH) :: root
+        integer :: d, j, n_found
+        logical :: exists
+
+        allocate (units(0))
+        n_units = 0
+        ierr = 0
+        do d = 0, config%n_examples
+            if (d == 0) then
+                if (.not. config%auto_examples) cycle
+                root = config%example_dir
+            else
+                root = config%examples(d)%source_dir
+                do j = 1, d - 1
+                    if (trim(config%examples(j)%source_dir) == trim(root)) exit
+                end do
+                if (j < d) cycle
+                if (config%auto_examples .and. &
+                    source_is_in_dir(trim(project_dir)//'/'//trim(root), project_dir, &
+                    config%example_dir)) cycle
+            end if
+            inquire (file=trim(project_dir)//'/'//trim(root), exist=exists)
+            if (.not. exists) cycle
+            call scan_dir(trim(project_dir)//'/'//trim(root), found, n_found, ierr)
+            if (ierr /= 0) return
+            call append_unique_source_units(units, n_units, found, n_found)
+        end do
+    end subroutine scan_project_example_units
+
     subroutine append_unique_source_units(units, n_units, found, n_found)
         type(scan_unit_t), allocatable, intent(inout) :: units(:)
         integer, intent(inout) :: n_units
@@ -4034,6 +4103,15 @@ contains
             call file_basename(trim(declared_object), object_stem)
             if (object_stem /= object_name) cycle
             name = config%exes(i)%name
+            return
+        end do
+        do i = 1, config%n_examples
+            call join_path(config%project_dir, trim(config%examples(i)%source_dir)// &
+                '/'//trim(config%examples(i)%main), declared)
+            call make_obj_path(trim(declared), config%project_dir, '', declared_object)
+            call file_basename(trim(declared_object), object_stem)
+            if (object_stem /= object_name) cycle
+            name = config%examples(i)%name
             return
         end do
         is_example = index(trim(object_name), trim(config%example_dir)//'_') == 1
