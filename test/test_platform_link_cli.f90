@@ -76,6 +76,35 @@ program test_platform_link_cli
         end do
     end do
 
+    ! A rebuilt external archive is a changed build input: the next build
+    ! relinks although no project source changed. The program stops when
+    ! the archive's value is not 42, so both directions are observable.
+    do mode_index = 1, 2
+        if (mode_index == 1) then
+            mode = 'static'
+        else
+            mode = 'shared'
+        end if
+        manifest = 'name = "platform_link_probe"' // new_line('a') // '[dependencies]' // &
+            new_line('a') // 'depstate = { git = "file://' // dependency // &
+            '", branch = "main" }' // new_line('a') // '[build]' // new_line('a') // &
+            'link = ["platform_probe"]' // new_line('a') // '[extra.fo]' // new_line('a') // &
+            'link = "' // mode // '"' // new_line('a') // 'pic = "true"' // new_line('a')
+        call write_text(join_path(consumer, 'fpm.toml'), manifest)
+        call rebuild_archive('43')
+        arguments = words([character(len=32) :: 'exec', 'probe'])
+        call run_fo(driver, arguments, consumer, join_path(scratch, '.fo-cache'), result, &
+            environment)
+        call assert_true(result%exit_code /= 0 .and. index(result%stderr, 'STOP 1') > 0, &
+            mode // ' app relinks against the changed archive')
+        call rebuild_archive('42')
+        call run_fo(driver, arguments, consumer, join_path(scratch, '.fo-cache'), result, &
+            environment)
+        call assert_process_ok(result, mode // ' app relinks against the restored archive')
+        call assert_equal_string(result%stdout, '42' // new_line('a'), &
+            mode // ' restored archive value')
+    end do
+
     call run_external('uname', words([character(len=16) :: '-s']), consumer, tool_result)
     call assert_process_ok(tool_result, 'read host operating system')
     platform = trim(tool_result%stdout)
@@ -95,6 +124,17 @@ contains
             call list_add(list, trim(items(i)))
         end do
     end function words
+
+    subroutine rebuild_archive(value)
+        character(len=*), intent(in) :: value
+
+        call write_text(join_path(external, 'probe.c'), 'int probe_value(void) { return ' // &
+            value // '; }' // new_line('a'))
+        call run_tool('cc', words([character(len=64) :: '-fPIC', '-c', 'probe.c', '-o', &
+            'probe.o']), external)
+        call run_tool('ar', words([character(len=64) :: 'rcs', 'libplatform_probe.a', &
+            'probe.o']), external)
+    end subroutine rebuild_archive
 
     subroutine run_tool(executable, command, directory)
         character(len=*), intent(in) :: executable, directory

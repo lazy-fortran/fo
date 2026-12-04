@@ -253,7 +253,8 @@ contains
             if (len_trim(cache_root) == 0) return
             cache_root = trim(cache_root)//'/.cache/fo'
         end if
-        directory = trim(cache_root)//'/build-state/v1'
+        ! v2: stamps also fingerprint the external libraries link entries name.
+        directory = trim(cache_root)//'/build-state/v2'
         call fs_make_dir(directory)
         hash = fnv1a_string(trim(project_dir))
         write (key, '(z16.16)') hash
