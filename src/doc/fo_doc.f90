@@ -19,7 +19,7 @@ module fo_doc
     public :: FDOC_URL, FDOC_COMMIT
 
     character(len=*), parameter :: FDOC_URL = 'https://github.com/lazy-fortran/fdoc.git'
-    character(len=*), parameter :: FDOC_COMMIT = '60a00eef9c01ef88b1f48d7c2e12be7c9b606066'
+    character(len=*), parameter :: FDOC_COMMIT = 'd5a2bae0f92e338cbb1ae8fbd3b1064eaa3564a4'
     character(len=*), parameter :: MEDIA_DIR = 'build/doc-media'
     character(len=*), parameter :: OUTPUT_DIR = 'build/doc'
     integer, parameter :: MAX_EXAMPLES = 128
