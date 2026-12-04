@@ -1400,6 +1400,42 @@ contains
             n_names, include_slow, lf, exitcode)
     end subroutine gfortran_run_tests
 
+    subroutine append_link_library_roots(project_dir, roots, n_roots, ok)
+        !! The external libraries that link entries resolve to (liric.a found
+        !! through LIBRARY_PATH, say) are build inputs: a rebuilt library must
+        !! invalidate the build stamp, or the executables are not relinked.
+        character(len=*), intent(in) :: project_dir
+        character(len=*), intent(inout) :: roots(:)
+        integer, intent(inout) :: n_roots
+        logical, intent(inout) :: ok
+        type(fpm_config_t), allocatable :: config
+        character(len=512) :: dirs(2*MAX_DEP_DIRS)
+        character(len=1024) :: token
+        integer :: n_dirs, n_env, i, ierr
+        logical :: exists
+
+        call fpm_config_allocate(config)
+        call fpm_config_parse(project_dir, config, ierr)
+        if (ierr /= 0) then
+            ok = .false.
+            return
+        end if
+        call merge_dep_link_libs(project_dir, config)
+        call build_lib_search_dirs(dirs, n_dirs, n_env)
+        do i = 1, config%n_link_libs
+            call resolve_link_token(project_dir, trim(config%link_libs(i)), dirs, &
+                n_dirs, n_env, token)
+            inquire (file=trim(token), exist=exists)
+            if (.not. exists) cycle
+            if (n_roots >= size(roots)) then
+                ok = .false.
+                return
+            end if
+            n_roots = n_roots + 1
+            roots(n_roots) = trim(token)
+        end do
+    end subroutine append_link_library_roots
+
     subroutine collect_stamp_roots(project_dir, roots, n_roots, ok)
         character(len=*), intent(in) :: project_dir
         character(len=*), intent(out) :: roots(:)
@@ -1478,6 +1514,7 @@ contains
             n_roots = n_roots + 1
             roots(n_roots) = trim(registry_config)
         end do
+        call append_link_library_roots(project_dir, roots, n_roots, ok)
     end subroutine collect_stamp_roots
 
     subroutine refresh_build_stamp(project_dir, flags, request_flags, tests_ready, &
