@@ -3,6 +3,7 @@ program test_gremlin_campaign_history_slow
     use, intrinsic :: iso_fortran_env, only: error_unit, int64, output_unit
     use fo_util, only: make_tmpfile, temporary_root
     use fo_fs, only: fs_make_dir, fs_remove_tree
+    use fo_test_cli, only: built_fo => resolve_driver
     use fo_test_harness, only: string_list_t, list_add, add_words, run_list
     implicit none
 
@@ -334,12 +335,10 @@ contains
 
     subroutine resolve_driver(path)
         character(len=*), intent(out) :: path
-        integer :: length, env_status
+        character(:), allocatable :: found
 
-        path = ''
-        call get_environment_variable('FO', value=path, length=length, &
-            status=env_status)
-        if (env_status /= 0 .or. length < 1 .or. length > len(path)) path = 'fo'
+        call built_fo(found)
+        path = found
     end subroutine resolve_driver
 
     subroutine make_directory(path)

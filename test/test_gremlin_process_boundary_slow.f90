@@ -2,12 +2,13 @@ program test_gremlin_process_boundary_slow
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: real64
     use fo_fs, only: fs_make_dir, fs_sleep_ms
+    use fo_test_cli, only: resolve_driver
     use fo_util, only: wall_time_seconds
     use fo_process, only: process_getpid
     use fo_gremlin_state, only: gremlin_session_read
     use fo_test_harness, only: string_list_t, process_result_t, list_add, &
         list_with_first, run_process, make_scratch, join_path, make_directory, &
-        current_directory, write_text, read_text, file_exists, environment_value, &
+        current_directory, write_text, read_text, file_exists, &
         assert_true, assert_contains, assert_equal_integer, finish_assertions, &
         start_sentinel, stop_sentinel, process_alive
     use fo_test_json, only: json_value_t, json_parse, json_member, json_string_value
@@ -50,8 +51,7 @@ program test_gremlin_process_boundary_slow
     logical :: markers_ready, driver_ok
 
     call current_directory(root)
-    driver = environment_value('FO_BIN')
-    if (len_trim(driver) == 0) driver = environment_value('FO')
+    call resolve_driver(driver)
     driver_ok = .false.
     if (len_trim(driver) > 0) driver_ok = file_exists(driver)
     call assert_true(driver_ok, &
