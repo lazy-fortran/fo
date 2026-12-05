@@ -7,7 +7,8 @@ module fo_gfortran_build
         scan_dir_cached, &
         source_defines_module, is_slow_test, &
         MAX_NAME, MAX_PATH
-    use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider
+    use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider, &
+        dag_cycle_path
     use fo_dep_update, only: dep_acquire_sources
     use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, &
         resolve_dev_dep_srcs, MAX_RESOLVED, join_path, normalize_path, &
@@ -2541,8 +2542,9 @@ contains
 
         call build_dag_from_units(all_units, n_all, dag, filenames, is_test_arr, is_prog)
         call dag_topo_sort(dag, topo_order, n_order, has_cycle)
-        if (present(declared_units) .and. has_cycle) then
-            write(error_unit, '(a)') 'native CMake: cyclic Fortran module dependency'
+        if (has_cycle) then
+            write(error_unit, '(a)') 'fo: cyclic Fortran module dependency: '// &
+                dag_cycle_path(dag, topo_order, n_order)
             exitcode = 1
             return
         end if
@@ -4389,6 +4391,12 @@ contains
 
         call build_dag_from_units(tunits, n_tests, dag, filenames, is_test_arr, is_prog)
         call dag_topo_sort(dag, topo_order, n_order, has_cycle)
+        if (has_cycle) then
+            write(error_unit, '(a)') 'fo: cyclic Fortran module dependency: '// &
+                dag_cycle_path(dag, topo_order, n_order)
+            exitcode = 1
+            return
+        end if
         call make_includes_flag(mod_dir, dep_includes, n_dep_includes, incl_flag)
         helper_includes = incl_flag
         if (len_trim(test_flags) > 0) then
