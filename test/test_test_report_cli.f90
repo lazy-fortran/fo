@@ -136,6 +136,8 @@ contains
         call assert_true(result%exit_code /= 0, 'a failed build fails fo test')
         call assert_contains(result%stderr, 'fo: build failed: ', &
             'a failed build is reported as a build failure: '//result%stderr)
+        call assert_contains(result%stderr, 'Error:', &
+            'a failed build names the compiler error: '//result%stderr)
         call assert_not_contains(result%stderr, 'fo: test failed', &
             'a failed build is not reported as a failed test')
         call assert_not_contains(result%stderr, 'faster', &
