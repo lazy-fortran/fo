@@ -15,6 +15,7 @@ program test_fmt
     call test_select_case_indent()
     call test_contains_dual()
     call test_one_line_if()
+    call test_semicolon_blocks()
     call test_continuation_line()
     call test_multiline_if_then()
     call test_comment_only_line()
@@ -441,6 +442,25 @@ contains
         call assert(trim(out(2)) == '    if (x > 0) y = 1', 'one-line if: indented, no extra indent')
         call assert(trim(out(3)) == 'end do', 'one-line if: end do at 0')
     end subroutine test_one_line_if
+
+    subroutine test_semicolon_blocks()
+        character(len=MAX_LINE_LEN) :: out(6)
+        integer :: n_out
+        character(len=64) :: inp(6)
+        inp(1) = 'module m'
+        inp(2) = 'interface s; module procedure f; end interface'
+        inp(3) = 'contains'
+        inp(4) = 'do i = 1, n; x = i'
+        inp(5) = 'end do; y = 1'
+        inp(6) = 'end module m'
+        call fmt(inp, 6, out, n_out)
+        call assert(trim(out(2)) == '    interface s; module procedure f; end interface', &
+            'semicolon: one-line interface indented once')
+        call assert(trim(out(3)) == 'contains', 'semicolon: interface closed on its line')
+        call assert(trim(out(4)) == '    do i = 1, n; x = i', 'semicolon: do opens after line')
+        call assert(trim(out(5)) == '    end do; y = 1', 'semicolon: end do closes before line')
+        call assert(trim(out(6)) == 'end module m', 'semicolon: end module at 0')
+    end subroutine test_semicolon_blocks
 
     subroutine test_continuation_line()
         character(len=MAX_LINE_LEN) :: out(6)

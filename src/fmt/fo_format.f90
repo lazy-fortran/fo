@@ -48,7 +48,7 @@ contains
 
         character(len=:), allocatable :: prev_content, stmt_head
         character(len=1) :: quote_state, quote_before
-        integer :: i, indent_level, opens, closes, is_both, width, wl
+        integer :: i, indent_level, opens, closes, width, wl
         integer :: head_lead, head_indent, label_len
         logical :: in_continuation
 
@@ -111,7 +111,7 @@ contains
                 call mask_strings(content, masked, quote_before)
 
                 ! Classify this line using the masked content.
-                call classify_line(masked, opens, closes, is_both)
+                call classify_statements(masked, opens, closes)
 
                 ! Decrease indent before emitting close keywords.
                 if (closes > 0 .and. .not. in_continuation) then
@@ -142,8 +142,8 @@ contains
                 output(i)%text = trim(out_line)
 
                 ! Increase indent after emitting open keywords.
-                if (opens > 0 .and. .not. in_continuation) then
-                    indent_level = indent_level + opens
+                if (opens /= 0 .and. .not. in_continuation) then
+                    indent_level = max(0, indent_level + opens)
                 end if
 
                 ! A block-if whose `then` is pushed onto a continuation line: the
@@ -363,6 +363,37 @@ contains
             end if
         end do
     end subroutine mask_strings
+
+    ! A line may hold several statements separated by ';', as in
+    ! 'interface f; module procedure g; end interface'. closes are the levels
+    ! the first statement closes before the line, opens the net change after.
+    subroutine classify_statements(masked, opens, closes)
+        character(len=*), intent(in) :: masked
+        integer, intent(out) :: opens, closes
+
+        integer :: start, sep, o, c, b, net
+        logical :: first
+
+        start = 1
+        net = 0
+        closes = 0
+        first = .true.
+        do
+            sep = index(masked(start:), ';')
+            if (sep == 0) then
+                sep = len(masked) + 1
+            else
+                sep = start + sep - 1
+            end if
+            call classify_line(adjustl(masked(start:sep - 1)), o, c, b)
+            if (first) closes = c
+            if (len_trim(masked(start:sep - 1)) > 0) first = .false.
+            net = net + o - c
+            if (sep > len(masked)) exit
+            start = sep + 1
+        end do
+        opens = net + closes
+    end subroutine classify_statements
 
     ! Classify the (lowercased, masked) content line:
     !   opens  — net number of indent levels opened after this line
