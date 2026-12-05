@@ -2,7 +2,8 @@ module fo_build_backend
     use, intrinsic :: iso_fortran_env, only: error_unit
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_mkdir_excl, fs_sleep_ms, &
         fs_lock_stale, fs_native_path, fs_is_windows, fs_realpath, &
-        fs_canonical_path, fs_path_is_absolute, fs_parent_path, fs_find_executable
+        fs_canonical_path, fs_path_is_absolute, fs_parent_path, fs_find_executable, &
+        fs_write_text
     use fo_process, only: process_detect_nproc, process_getpid, &
         process_getcwd, process_run_argv_logged, argv_push, process_setenv_default
     use fo_gfortran_build, only: gfortran_build, gfortran_test, &
@@ -28,6 +29,8 @@ module fo_build_backend
         cmake_diagnostic_finish
     implicit none
     private
+    !> The configure arguments fo last ran in a CMake build tree.
+    character(len=*), parameter :: CONFIGURE_RECORD = '.fo-native-cmake/configure.args'
     public :: backend_t, detect_backend, detect_nproc, detect_jobs
     public :: cmake_configured_build_dir
     public :: backend_build, backend_test, backend_test_names
@@ -824,7 +827,8 @@ contains
         character(len=32) :: reuse_config
         character(len=4096) :: captured_generator
         character(len=4096) :: header_message
-        integer :: n_args, i, line_end
+        character(len=:), allocatable :: record
+        integer :: n_args, i, line_end, auto_generator
 
         call cmake_inputs_revalidate(context%source_root, exitcode, header_message)
         if (exitcode /= 0) then
@@ -922,11 +926,9 @@ contains
                 return
             end if
         end if
-        if (len_trim(context%configure_preset) == 0 .or. &
-            context%build_root_hint) &
-            call cmake_context_query(context)
         cache_file = cmake_context_build_path(context)//'/CMakeCache.txt'
         inquire (file=cache_file, exist=has_cache)
+        auto_generator = 0
 
         n_args = 0
         call argv_push(packed, n_args, 'cmake')
@@ -946,6 +948,8 @@ contains
                 if (ninja_found) then
                     call argv_push(packed, n_args, '-G')
                     call argv_push(packed, n_args, 'Ninja')
+                    ! The next configure finds the cache and omits it.
+                    auto_generator = len_trim(packed)
                 end if
             end if
         end if
@@ -986,6 +990,20 @@ contains
         selected_preload = ''
         if (has_frozen_context) selected_preload = context%source_root// &
             '/.fo-cmake/cache.cmake'
+        record = trim(packed)
+        if (auto_generator > 0) record = record(:auto_generator - 9)// &
+            record(auto_generator + 1:)
+        record = record//new_line('a')//cmake_fortran_environment()
+        if (has_cache .and. .not. has_frozen_context .and. &
+            len_trim(context%configure_preset) == 0) then
+            if (configure_current(context, record, log_file)) then
+                exitcode = 0
+                return
+            end if
+        end if
+        if (len_trim(context%configure_preset) == 0 .or. &
+            context%build_root_hint) &
+            call cmake_context_query(context)
         call cmake_diagnostic_begin(diagnostic, context%source_root, &
             cmake_context_build_path(context), packed, n_args, log_file, selected_preload)
         call process_run_argv_logged(context%source_root, packed, n_args, &
@@ -1026,10 +1044,59 @@ contains
             end if
         else
             call cmake_context_read_reply(context)
+            if (.not. has_frozen_context) then
+                call fs_make_dir(cmake_context_build_path(context)//'/.fo-native-cmake')
+                call fs_write_text(cmake_context_build_path(context)//'/'// &
+                    CONFIGURE_RECORD, record)
+            end if
         end if
         call cmake_diagnostic_finish(diagnostic, 0, log_file)
 
     end subroutine cmake_configure
+
+    logical function configure_current(context, record, log_file) result(current)
+        !! A configure with the same arguments as the last one fo ran is left
+        !! to Ninja's own regeneration rule, which reruns CMake only when an
+        !! input changed. An unconditional configure regenerates the build
+        !! files (and CMake's Fortran dependency records) every time, after
+        !! which Ninja repeats its dependency scans and relinks.
+        type(cmake_context_t), intent(inout) :: context
+        character(len=*), intent(in) :: record, log_file
+        character(len=:), allocatable :: build, previous, packed
+        character(len=4096) :: ninja
+        integer :: n_args, exitcode, ierr
+        logical :: found
+
+        current = .false.
+        if (allocated(context%capture_preload)) then
+            if (len_trim(context%capture_preload) > 0) return
+        end if
+        build = cmake_context_build_path(context)
+        inquire (file=build//'/build.ninja', exist=found)
+        if (.not. found) return
+        call read_text_file_alloc(build//'/'//CONFIGURE_RECORD, previous, ierr)
+        if (ierr /= 0) return
+        if (len(previous) > 0) then
+            if (previous(len(previous):) == new_line('a')) &
+                previous = previous(:len(previous) - 1)
+        end if
+        if (previous /= record) return
+        call fs_find_executable('ninja', ninja, found)
+        if (.not. found) return
+        n_args = 0
+        call argv_push(packed, n_args, trim(ninja))
+        call argv_push(packed, n_args, '-C')
+        call argv_push(packed, n_args, build)
+        call argv_push(packed, n_args, 'build.ninja')
+        call process_run_argv_logged(context%source_root, packed, n_args, &
+            log_file, .false., environment_timeout('FO_BUILD_TIMEOUT', 3600), &
+            exitcode, env_extra=cmake_fortran_environment())
+        if (exitcode /= 0) return
+        call cmake_context_adopt_query(context)
+        call cmake_context_read_reply(context)
+        current = context%request_seen .and. context%has_codemodel .and. &
+            context%has_cache .and. context%has_toolchains
+    end function configure_current
 
     function cmake_fortran_environment() result(env)
         !! CMake's own search takes flang, ifx and others before gfortran, and
