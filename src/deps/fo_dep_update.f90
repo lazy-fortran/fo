@@ -277,23 +277,29 @@ contains
                 else
                     call validate_git_checkout(dep, package_dir, destination, &
                         output, valid)
-                    if (.not. valid) then
+                    if (.not. valid .and. .not. checkout_clean(destination)) then
                         write (error_unit, '(a)') 'fo: existing Git dependency '// &
                             trim(dep%name)//' does not match its declared origin, '// &
                             'revision or clean tracked contents; run fo update'
                         ierr = 1
                         return
                     end if
-                    call fs_make_dir(trim(identity_dir))
-                    call fs_write_text(trim(identity_path), &
-                        trim(selector)//new_line('a')//trim(output))
-                    call read_text_file(trim(identity_path), previous)
-                    if (.not. git_identity_matches(selector, previous)) then
-                        write (error_unit, '(a)') 'fo: cannot record Git identity for '// &
-                            trim(dep%name)
-                        ierr = 1
+                    if (valid) then
+                        call fs_make_dir(trim(identity_dir))
+                        call fs_write_text(trim(identity_path), &
+                            trim(selector)//new_line('a')//trim(output))
+                        call read_text_file(trim(identity_path), previous)
+                        if (.not. git_identity_matches(selector, previous)) then
+                            write (error_unit, '(a)') 'fo: cannot record Git '// &
+                                'identity for '//trim(dep%name)
+                            ierr = 1
+                        end if
+                        return
                     end if
-                    return
+                    ! A clean checkout of another revision or origin has
+                    ! nothing to lose: it is replaced like a stale recorded one.
+                    write (error_unit, '(a)') 'fo: refreshing Git dependency '// &
+                        trim(dep%name)//': its checkout is not the declared pin'
                 end if
             else
                 write (error_unit, '(a)') &
@@ -507,6 +513,18 @@ contains
             '--quiet', 'HEAD', '--'], changes, status)
         valid = status == 0
     end subroutine validate_git_checkout
+
+    logical function checkout_clean(destination) result(clean)
+        !! A Git work tree whose tracked files equal its HEAD; nothing a
+        !! replacement would lose except untracked files.
+        character(len=*), intent(in) :: destination
+        character(len=4096) :: changes
+        integer :: status
+
+        call local_git_text(destination, [character(len=64) :: 'diff', &
+            '--quiet', 'HEAD', '--'], changes, status)
+        clean = status == 0
+    end function checkout_clean
 
     subroutine fetched_checkout_matches(dep, destination, valid)
         type(fpm_dep_t), intent(in) :: dep

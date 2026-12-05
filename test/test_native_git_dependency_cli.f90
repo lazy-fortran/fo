@@ -236,6 +236,35 @@ program test_native_git_dependency_cli
     call assert_equal_string(result%stdout, '41' // new_line('a'), &
         'valid pin recovers after missing revision failure')
 
+    ! An unrecorded clean checkout of another revision (a cache copied into a
+    ! fresh worktree) is refreshed; one with local edits is kept and refused.
+    call remove_path(join_path(consumer, 'build/dependencies/.fo-git-identities/'// &
+        'git_provider'))
+    call git_command([character(len=64) :: 'checkout', '-q', '--detach', &
+        latest_commit], checkout)
+    call run_build()
+    call assert_contains(result%stderr, 'refreshing Git dependency git_provider', &
+        'a stale unrecorded checkout is refreshed')
+    call assert_checkout_commit(commit)
+    call run_probe()
+    call assert_equal_string(result%stdout, '41' // new_line('a'), &
+        'the refreshed checkout is the declared pin')
+    call remove_path(join_path(consumer, 'build/dependencies/.fo-git-identities/'// &
+        'git_provider'))
+    call git_command([character(len=64) :: 'checkout', '-q', '--detach', &
+        latest_commit], checkout)
+    call write_text(join_path(checkout, 'src/provider.f90'), 'local edit'//new_line('a'))
+    args = string_list_t()
+    call list_add(args, 'build')
+    call run_fo(driver, args, consumer, join_path(scratch, 'cache'), result, &
+        environment)
+    call assert_true(result%exit_code /= 0, 'a stale checkout with local edits is refused')
+    call assert_file_equals(join_path(checkout, 'src/provider.f90'), &
+        'local edit'//new_line('a'), 'the local edit is kept')
+    call git_command([character(len=64) :: 'checkout', '-q', '--', '.'], checkout)
+    call run_build()
+    call assert_checkout_commit(commit)
+
     path_dependency = join_path(scratch, 'path_dependency')
     nested_consumer = join_path(scratch, 'nested_consumer')
     call write_text(join_path(path_dependency, 'fpm.toml'), &

@@ -71,8 +71,8 @@ program test_dev_dependency_git_cli
 contains
 
     subroutine fpm_checkout()
-        character(len=:), allocatable :: root, checkout, revision, fetched, marker, self
-        type(string_list_t) :: settings
+        character(len=:), allocatable :: root, checkout, revision, marker, self
+        type(string_list_t) :: settings, refresh
         logical :: found
 
         root = join_path(scratch, "fpm-consumer")
@@ -98,7 +98,6 @@ contains
         call assert_equal_integer(code, 0, "fetch pinned object as fpm does")
         call run_git(checkout, [character(len=32) :: "checkout", "-qf", "FETCH_HEAD"], code)
         call assert_equal_integer(code, 0, "checkout FETCH_HEAD as fpm does")
-        fetched = read_text(checkout//"/.git/FETCH_HEAD")
         call write_text(scratch//"/mirror-config", &
             '[url "file://'//provider//'/.git"]'//nl// &
             "    insteadOf = https://example.invalid/provider.git"//nl)
@@ -111,12 +110,6 @@ contains
         call list_add(args, "--tests")
         call list_add(args, "--case")
         call list_add(args, "test_value")
-        call write_text(checkout//"/.git/FETCH_HEAD", revision//achar(9)//achar(9)// &
-            "'"//revision//"' of https://example.invalid/wrong"//nl)
-        call run_fo(driver, args, root, scratch//"/fpm-cache", result, settings)
-        call assert_true(result%exit_code /= 0, "wrong fetched URL is rejected")
-        call assert_true(.not. file_exists(marker), "wrong URL is not blessed")
-        call write_text(checkout//"/.git/FETCH_HEAD", fetched)
         call write_text(checkout//"/src/provider.f90", &
             read_text(provider//"/src/provider.f90")//"! dirty tracked source"//nl)
         call run_fo(driver, args, root, scratch//"/fpm-cache", result, settings)
@@ -124,45 +117,81 @@ contains
         call assert_true(.not. file_exists(marker), "dirty fpm checkout is not blessed")
         call write_text(checkout//"/src/provider.f90", &
             read_text(provider//"/src/provider.f90"))
-        block
-            type(string_list_t) :: words
-            character(len=:), allocatable :: later
-
-            call run_git(provider, [character(len=32) :: "commit", "--allow-empty", &
-                "-qm", "Later provider"], code)
-            call assert_equal_integer(code, 0, "create different provider commit")
-            call list_add(words, "rev-parse")
-            call list_add(words, "HEAD")
-            call run_external("git", words, provider, result, environment)
-            later = result%stdout(:index(result%stdout, nl) - 1)
-            call run_git(checkout, [character(len=2048) :: "fetch", "--depth=1", &
-                "file://"//provider//"/.git", later], code)
-            call assert_equal_integer(code, 0, "fetch another provider commit")
-            call run_git(checkout, [character(len=128) :: "checkout", "-qf", later], code)
-            call assert_equal_integer(code, 0, "select wrong provider HEAD")
-            call write_text(checkout//"/.git/FETCH_HEAD", fetched)
-            call run_fo(driver, args, root, scratch//"/fpm-cache", result, settings)
-            call assert_true(result%exit_code /= 0, "wrong fetched HEAD is rejected")
-            call assert_true(.not. file_exists(marker), "wrong fetched HEAD is not blessed")
-            call run_git(checkout, [character(len=128) :: "checkout", "-qf", revision], code)
-            call assert_equal_integer(code, 0, "restore pinned provider HEAD")
-        end block
         call run_fo(driver, args, root, scratch//"/fpm-cache", result, settings)
         call assert_equal_integer(result%exit_code, 0, &
             "prepare tests from pinned fpm checkout: "//result%stderr)
         call assert_true(file_exists(marker), "pinned fetched checkout gains identity")
+        call assert_true(file_exists(checkout//"/.git/FETCH_HEAD"), &
+            "the pinned fpm checkout is adopted, not fetched again")
         call remove_tree(marker)
         call resolve_test_executable(self, found)
         call assert_true(found, "resolve relative acquisition probe")
         args = string_list_t()
         call list_add(args, "--relative-acquire")
+        refresh = settings
         call list_add(settings, "GIT_DIR="//provider//"/.git")
         call list_add(settings, "GIT_WORK_TREE="//provider)
         call run_external(self, args, root, result, settings)
         call assert_equal_integer(result%exit_code, 0, &
             "relative checkout ignores ambient Git repository: "//result%stdout//result%stderr)
         call assert_true(file_exists(marker), "relative acquisition records identity")
+
+        ! A fresh tree whose cached checkout is clean but fetched from another
+        ! URL, or of another revision, gets the declared pin instead.
+        call stale_tree("stale-url", .false., root, revision, refresh)
+        call stale_tree("stale-revision", .true., root, revision, refresh)
+
     end subroutine fpm_checkout
+
+
+    subroutine stale_tree(name, other_revision, root, revision, refresh)
+        !! A fresh tree whose cached checkout is clean but not the pin.
+        character(len=*), intent(in) :: name, root, revision
+        logical, intent(in) :: other_revision
+        type(string_list_t), intent(in) :: refresh
+        character(len=:), allocatable :: tree, stale, later
+        type(string_list_t) :: words
+
+        tree = join_path(scratch, name)
+        stale = tree//"/build/dependencies/dev_provider"
+        call write_text(tree//"/fpm.toml", read_text(root//"/fpm.toml"))
+        call write_text(tree//"/test/test_value.f90", &
+            read_text(consumer//"/test/test_value.f90"))
+        call make_directory(stale)
+        call run_git(stale, [character(len=32) :: "init", "-q"], code)
+        later = revision
+        if (other_revision) then
+            call run_git(provider, [character(len=32) :: "commit", &
+                "--allow-empty", "-qm", "Later provider"], code)
+            call list_add(words, "rev-parse")
+            call list_add(words, "HEAD")
+            call run_external("git", words, provider, result, environment)
+            later = result%stdout(:index(result%stdout, nl) - 1)
+        end if
+        call run_git(stale, [character(len=2048) :: "fetch", "--depth=1", &
+            "file://"//provider//"/.git", later], code)
+        call run_git(stale, [character(len=128) :: "checkout", "-qf", later], code)
+        call assert_equal_integer(code, 0, "prepare the stale checkout "//name)
+        if (.not. other_revision) call write_text(stale//"/.git/FETCH_HEAD", &
+            revision//achar(9)//achar(9)//"'"//revision// &
+            "' of https://example.invalid/wrong"//nl)
+        args = string_list_t()
+        call list_add(args, "build")
+        call list_add(args, "--tests")
+        call list_add(args, "--case")
+        call list_add(args, "test_value")
+        call run_fo(driver, args, tree, scratch//"/fpm-cache", result, refresh)
+        call assert_equal_integer(result%exit_code, 0, &
+            "a clean stale checkout is refreshed ("//name//"): "//result%stderr)
+        call assert_contains(result%stderr, "refreshing Git dependency dev_provider", &
+            "the refresh is reported ("//name//")")
+        words = string_list_t()
+        call list_add(words, "rev-parse")
+        call list_add(words, "HEAD")
+        call run_external("git", words, stale, result, environment)
+        call assert_contains(result%stdout, revision, &
+            "the refreshed checkout is the declared revision ("//name//")")
+    end subroutine stale_tree
 
     subroutine shared_checkout()
         !! A Git package pins a provider and another Git package that pins the
