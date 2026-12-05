@@ -3,12 +3,14 @@ program test_change_watch_lifecycle
     use fo_change_watch, only: change_watch_t, change_watch_init, change_watch_close
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_write_text, fs_sleep_ms
     use fo_util, only: make_tmpfile
+    use fo_test_cli, only: resolve_driver
     use fo_test_json, only: json_value_t, json_parse, json_member, json_string_value
     use fo_test_harness, only: string_list_t, list_add, add_words, run_list
     implicit none
 
     type(change_watch_t) :: watch
     character(len=4096) :: scratch, fixture, executable, message
+    character(:), allocatable :: driver
     character(len=65536) :: output
     character(len=32) :: platform
     character(len=128) :: session_id
@@ -16,12 +18,11 @@ program test_change_watch_lifecycle
     type(string_list_t) :: lifecycle_environment
     character(len=:), allocatable :: parse_message
     type(json_value_t) :: response_document
-    integer :: status, ios, attempt
+    integer :: status, attempt
     logical :: valid_json
 
-    call get_environment_variable('FO', executable, status=ios)
-    if (ios /= 0 .or. len_trim(executable) == 0) &
-        error stop 'FO must identify the exact worktree CLI under test'
+    call resolve_driver(driver)
+    executable = driver
     call make_tmpfile('fo-change-lifecycle', scratch)
     fixture = trim(scratch)//'/project'
     call fs_make_dir(trim(fixture)//'/test')
