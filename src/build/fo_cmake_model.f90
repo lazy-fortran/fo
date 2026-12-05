@@ -484,6 +484,7 @@ contains
         integer, intent(out) :: ierr
         character(len=:), allocatable, intent(out) :: message
         character(len=:), allocatable :: text
+        integer :: k
         logical :: has_preset
 
         ierr = 1
@@ -505,8 +506,53 @@ contains
         end if
         if (model%n_cases > 0) call scan_testfile( &
             cmake_context_build_path(context)//'/CTestTestfile.cmake', model)
+        do k = 1, model%n_cases
+            if (allocated(model%cases(k)%command)) &
+                call map_command_artifacts(model, k, model%cases(k)%command)
+        end do
         ierr = 0
     end subroutine cmake_model_load_cases
+
+    subroutine map_command_artifacts(model, k, words)
+        !! Every target artifact a case's command names, as a word or as the
+        !! value of a `NAME=value` word (`cmake -DAPP=<exe> -P check.cmake`):
+        !! the first is the command target, the others are declared targets.
+        type(project_model_t), intent(inout) :: model
+        integer, intent(in) :: k
+        type(string_t), intent(in) :: words(:)
+        integer :: w, t, equals
+
+        do w = 1, size(words)
+            t = model_find_artifact(model, words(w)%s)
+            equals = index(words(w)%s, '=')
+            if (t == 0 .and. equals > 0) &
+                t = model_find_artifact(model, words(w)%s(equals + 1:))
+            if (t == 0) cycle
+            associate (c => model%cases(k))
+                if (c%command_target == 0) then
+                    c%command_target = t
+                    c%mapping = MAP_EXACT
+                else if (t /= c%command_target) then
+                    if (.not. allocated(c%declared_target_names)) &
+                        allocate (c%declared_target_names(0))
+                    if (any_name(c%declared_target_names, model%targets(t)%name)) cycle
+                    c%declared_target_names = [c%declared_target_names, &
+                        string_t(model%targets(t)%name)]
+                end if
+            end associate
+        end do
+    contains
+        logical function any_name(names, name) result(found)
+            type(string_t), intent(in) :: names(:)
+            character(len=*), intent(in) :: name
+            integer :: i
+
+            found = .false.
+            do i = 1, size(names)
+                if (names(i)%s == name) found = .true.
+            end do
+        end function any_name
+    end subroutine map_command_artifacts
 
     recursive subroutine scan_testfile(path, model, registration_dir)
         !! Walk one CTestTestfile.cmake: add_test maps a case listed without a
@@ -519,7 +565,7 @@ contains
         type(project_model_t), intent(inout) :: model
         character(len=:), allocatable :: text, command, dir, registration
         type(string_t), allocatable :: args(:)
-        integer :: pos, n_args, k, slash, t, target_index
+        integer :: pos, n_args, k, slash, t
 
         call cmake_context_read_file(path, text)
         if (.not. allocated(text)) return
@@ -538,13 +584,7 @@ contains
                 k = declared_case(model, args(1)%s, registration)
                 if (k == 0) cycle
                 if (model%cases(k)%command_target /= 0) cycle
-                do t = 2, n_args
-                    target_index = model_find_artifact(model, args(t)%s)
-                    if (target_index == 0) cycle
-                    model%cases(k)%command_target = target_index
-                    model%cases(k)%mapping = MAP_EXACT
-                    exit
-                end do
+                call map_command_artifacts(model, k, args(2:n_args))
             case ('set_tests_properties')
                 call apply_runner_properties(model, args(1:n_args), registration)
             case ('subdirs')

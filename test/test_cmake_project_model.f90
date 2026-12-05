@@ -95,7 +95,10 @@ contains
             'add_test(NAME script COMMAND ${CMAKE_COMMAND} -P '// &
             '${CMAKE_CURRENT_SOURCE_DIR}/check.cmake)'//nl// &
             'set_tests_properties(script PROPERTIES FIXTURES_SETUP fx '// &
-            'FIXTURES_REQUIRED "a;b")'//nl)
+            'FIXTURES_REQUIRED "a;b")'//nl// &
+            'add_test(NAME driven COMMAND ${CMAKE_COMMAND} '// &
+            '-DAPP=$<TARGET_FILE:exe> -DLIB=$<TARGET_FILE:model> '// &
+            '-P ${CMAKE_CURRENT_SOURCE_DIR}/check.cmake)'//nl)
         call write_lines(join_path(project, 'check.cmake'), &
             [character(len=40) :: 'message(STATUS ok)'])
         preset = '{"version":3,"configurePresets":[{"name":"c",'// &
@@ -208,9 +211,9 @@ contains
     end subroutine check_layers
 
     subroutine check_cases()
-        integer :: unit_case, crunch, script, exe
+        integer :: unit_case, crunch, script, exe, driven
 
-        call assert_equal_integer(model%n_cases, 3, 'three cases')
+        call assert_equal_integer(model%n_cases, 4, 'four cases')
         call assert_equal_integer(size(model%default_exclude), 1, 'slow excluded')
         unit_case = model_find_case(model, 'unit')
         crunch = model_find_case(model, 'crunch')
@@ -226,6 +229,18 @@ contains
             'script command has no target')
         call assert_equal_integer(model%cases(script)%mapping, MAP_UNKNOWN, &
             'script mapping unknown')
+        driven = model_find_case(model, 'driven')
+        call assert_true(driven > 0, 'driven case found')
+        if (driven < 1) return
+        call assert_equal_integer(model%cases(driven)%command_target, exe, &
+            'a -DAPP=<artifact> word maps the case to its executable')
+        call assert_equal_integer(model%cases(driven)%mapping, MAP_EXACT, &
+            'driven mapping exact')
+        call assert_true(size(model%cases(driven)%declared_targets) == 1, &
+            'a second named artifact is a declared target')
+        if (size(model%cases(driven)%declared_targets) == 1) &
+            call assert_equal_integer(model%cases(driven)%declared_targets(1), &
+            model_find_target(model, 'model'), 'the library is the declared target')
         call assert_equal_integer(size(model%cases(crunch)%labels), 2, 'two labels')
         call assert_equal_string(model%cases(crunch)%labels(1)%s, 'perf', 'label 1')
         call assert_equal_string(model%cases(crunch)%labels(2)%s, 'slow', 'label 2')
@@ -246,7 +261,7 @@ contains
         call configure()
         call cmake_model_load(context, model, ierr, message)
         call assert_equal_integer(ierr, 0, 'preset load ok: '//message)
-        call assert_equal_integer(model%n_cases, 3, 'preset: three cases')
+        call assert_equal_integer(model%n_cases, 4, 'preset: four cases')
         call assert_equal_integer(size(model%default_exclude), 0, &
             'preset replaces the slow rule')
         crunch = model_find_case(model, 'crunch')
