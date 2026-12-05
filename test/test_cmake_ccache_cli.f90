@@ -2,7 +2,8 @@ program test_cmake_ccache_cli
     !! In a delegated CMake build (CMake's generator compiles, as in the
     !! pre-commit hook) C and C++ go through ccache when it is installed: the
     !! second build of the same sources in a fresh tree hits the cache, and
-    !! FO_CCACHE=0 leaves the launcher out. Skipped without ccache.
+    !! FO_CCACHE=0 leaves the launcher out. A ccache that cannot write its
+    !! cache is bypassed instead of failing the compile. Skipped without ccache.
     !! Runs the driver named by FO.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, read_text
@@ -48,6 +49,16 @@ program test_cmake_ccache_cli
     call run_external('ccache', stats, project, result, stats_env)
     call assert_true(index(result%stdout, 'direct_cache_hit'//achar(9)//'1') > 0, &
         'the rebuild in a fresh tree hits the cache: '//result%stdout)
+
+    call execute_command_line('chmod -R a-w '//cache_dir, exitstat=probe)
+    call write_text(join_path(project, 'hello.cpp'), &
+        '#include <cstdio>'//nl//'int main() { std::puts("ro"); return 0; }'//nl)
+    call run_fo(driver, arguments, project, join_path(scratch, 'cache'), result, env, 240000)
+    call execute_command_line('chmod -R u+w '//cache_dir, exitstat=probe)
+    call assert_equal_integer(result%exit_code, 0, &
+        'a build with a read-only ccache directory: '//result%stderr)
+    call assert_contains(result%stderr, 'compiling without its cache', &
+        'the read-only ccache directory is noted')
 
     call remove_tree(join_path(project, 'build'))
     call list_add(env, 'FO_CCACHE=0')
