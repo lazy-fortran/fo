@@ -57,9 +57,19 @@ See [testing.md](testing.md) for test budgets, retries and arguments, and
 ## CMake projects
 
 If no `fpm.toml` is found, fo searches parent directories for
-`CMakeLists.txt`. It configures with Ninja, builds with `cmake --build -j` and
-runs tests with CTest. `FO_CMAKE_ARGS` passes extra configure arguments and
-`FO_JOBS` sets build and test parallelism.
+`CMakeLists.txt`. It configures with Ninja and runs tests with CTest.
+`FO_CMAKE_ARGS` passes extra configure arguments and `FO_JOBS` sets build and
+test parallelism.
+
+fo configures again only when its configure arguments change. Otherwise
+Ninja's regeneration rule reruns CMake when a CMake input has changed. fo
+compiles the sources of plain executable and static-library targets itself,
+through its cache, into `build/.fo-native-cmake/obj`. It then writes these
+targets' libraries and executables where CMake puts them. Other targets go to
+`cmake --build`. Ninja does not know fo's objects, so a direct `ninja` in the
+same tree compiles its own objects and relinks these targets. The next `fo
+build` writes them again. `FO_CMAKE_DELEGATE_BUILD=1` leaves the whole build to
+CMake.
 
 Configure arguments that a checkout always needs, such as a compiler or Python
 interpreter path, persist in its Git configuration, which its linked worktrees

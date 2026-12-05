@@ -1,10 +1,10 @@
 program test_cmake_cache_configure_cli
     !! The one-shot PASS cache computes its case digests from the configure the
     !! run already made: an unchanged second `fo test` on CMake invokes CMake
-    !! configure as often with the cache as without it.
+    !! configure as often with the cache as without it, namely not at all.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, make_directory, write_text
-    use fo_test_harness, only: read_text, remove_path, remove_tree, environment_value
+    use fo_test_harness, only: read_text, remove_tree, environment_value
     use fo_test_harness, only: assert_equal_integer, assert_true, assert_contains
     use fo_test_harness, only: finish_assertions
     use fo_test_harness, only: spawn_process, poll_process, sleep_ms
@@ -17,7 +17,7 @@ program test_cmake_cache_configure_cli
     character(len=*), parameter :: nl = new_line('a')
     character(:), allocatable :: driver, scratch, project, shadow, log, path_value
     character(len=4096) :: found
-    integer :: with_cache, without_cache
+    integer :: with_cache, without_cache, first_run
     logical :: located
     type(process_result_t) :: result
     type(string_list_t) :: environment
@@ -43,14 +43,15 @@ program test_cmake_cache_configure_cli
     call list_add(environment, 'TMPDIR='//join_path(scratch, 'tmp'))
     call make_directory(join_path(scratch, 'tmp'))
 
-    call fo_test('cache', 'first run', with_cache, .false.)
+    call fo_test('cache', 'first run', first_run, .true.)
+    call assert_true(first_run > 0, 'the first run configures')
     call fo_test('cache', 'unchanged second run', with_cache, .true.)
     call assert_contains(result%stdout, 'reused', 'the second run reuses the PASS: '//result%stdout//result%stderr)
     call fo_test('nocache', 'first run', without_cache, .false.)
     call fo_test('nocache', 'unchanged second run', without_cache, .true.)
     call assert_equal_integer(with_cache, without_cache, &
         'the PASS cache adds no CMake configure to an unchanged run')
-    call assert_true(with_cache > 0, 'the run configures at least once')
+    call assert_equal_integer(with_cache, 0, 'an unchanged run does not configure again')
 
     ! A built tree is immutable during --no-build selection. In particular,
     ! Gremlin runs parallel children against the same File API reply tree.
@@ -130,7 +131,7 @@ contains
         logical, intent(in) :: count_it
         type(string_list_t) :: arguments
 
-        call remove_path(log)
+        call write_text(log, '')
         call list_add(arguments, 'test')
         if (mode == 'nocache') call list_add(arguments, '--no-cache')
         call run_fo(driver, arguments, project, join_path(scratch, 'cache-'//mode), &
