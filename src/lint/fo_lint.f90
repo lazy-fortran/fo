@@ -1264,7 +1264,7 @@ contains
         character(len=1024), allocatable :: lines(:)
         logical, allocatable :: drop(:), handled(:)
         character(len=MAX_SYM_LEN) :: flagged(MAX_SYMS)
-        integer :: n_lines, u, iostat, i, k, nflag, removed_here, target_line
+        integer :: n_lines, u, iostat, i, k, nflag, removed_here, target_line, got
         character(len=:), allocatable :: newline
         logical :: delete_line, changed
 
@@ -1279,10 +1279,25 @@ contains
             return
         end if
         do
-            if (n_lines >= size(lines)) exit
-            read (u, '(a)', iostat=iostat) lines(n_lines + 1)
-            if (iostat /= 0) exit
+            if (n_lines >= size(lines)) call grow_fix_buffers(lines, drop, handled)
+            got = 0
+            read (u, '(a)', advance='no', size=got, iostat=iostat) lines(n_lines + 1)
+            if (is_iostat_end(iostat) .and. got == 0) exit
+            if (iostat == 0) then
+                ! The record did not end within the buffer: rewriting would cut it.
+                close (u)
+                write (error_unit, '(a,i0,a)') 'fo lint --fix: '//trim(filename)// &
+                    ': line longer than ', len(lines), ' characters, file left unchanged'
+                deallocate (lines, drop, handled)
+                return
+            end if
+            if (.not. (is_iostat_eor(iostat) .or. is_iostat_end(iostat))) then
+                close (u)
+                deallocate (lines, drop, handled)
+                return
+            end if
             n_lines = n_lines + 1
+            if (is_iostat_end(iostat)) exit
         end do
         close (u)
 
@@ -1327,6 +1342,27 @@ contains
         end if
         deallocate (lines, drop, handled)
     end subroutine fix_one_file
+
+    subroutine grow_fix_buffers(lines, drop, handled)
+        character(len=1024), allocatable, intent(inout) :: lines(:)
+        logical, allocatable, intent(inout) :: drop(:), handled(:)
+        character(len=1024), allocatable :: more_lines(:)
+        logical, allocatable :: more_flags(:)
+        integer :: n
+
+        n = size(lines)
+        allocate (more_lines(2*n))
+        more_lines(1:n) = lines
+        call move_alloc(more_lines, lines)
+        allocate (more_flags(2*n))
+        more_flags = .false.
+        more_flags(1:n) = drop
+        call move_alloc(more_flags, drop)
+        allocate (more_flags(2*n))
+        more_flags = .false.
+        more_flags(1:n) = handled
+        call move_alloc(more_flags, handled)
+    end subroutine grow_fix_buffers
 
     subroutine rewrite_use_line(orig, flagged, nflag, newline, delete_line, &
             n_removed)
