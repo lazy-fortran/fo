@@ -2,7 +2,8 @@ program test_test_report_cli
     !! Report artifacts of `fo test`: the verdict names the wall clock whenever
     !! fo measured it (also on the delegated CTest route), each failing run
     !! keeps its own full log under the project build tree, and the JUnit
-    !! report fails a flaky case under --strict-flaky.
+    !! report fails a flaky case under --strict-flaky. A build that fails
+    !! before any test ran is reported as a build failure.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree
     use fo_test_harness, only: make_directory, remove_path, read_text, file_exists
@@ -28,6 +29,7 @@ program test_test_report_cli
 
     call check_wall_label_on_delegated_ctest()
     call check_failure_logs_and_junit()
+    call check_build_failure_report()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -120,6 +122,25 @@ contains
         call assert_contains(xml, '<failure message="flaky', &
             '--strict-flaky renders the flaky case as a failure')
     end subroutine check_failure_logs_and_junit
+
+    subroutine check_build_failure_report()
+        character(len=*), parameter :: nl = new_line('a')
+        character(:), allocatable :: dir
+
+        dir = join_path(scratch, 'broken')
+        call make_directory(join_path(dir, 'test'))
+        call write_text(join_path(dir, 'fpm.toml'), 'name = "broken_probe"'//nl)
+        call write_text(join_path(dir, 'test/test_broken.f90'), &
+            'program test_broken'//nl//'call (('//nl//'end program test_broken'//nl)
+        call run_fo(dir, [character(len=16) :: '--rerun'])
+        call assert_true(result%exit_code /= 0, 'a failed build fails fo test')
+        call assert_contains(result%stderr, 'fo: build failed: ', &
+            'a failed build is reported as a build failure: '//result%stderr)
+        call assert_not_contains(result%stderr, 'fo: test failed', &
+            'a failed build is not reported as a failed test')
+        call assert_not_contains(result%stderr, 'faster', &
+            'a failed build gets no timing hint')
+    end subroutine check_build_failure_report
 
     function log_handle(output) result(path)
         !! The path after the `log: ` line of a failing run's report.

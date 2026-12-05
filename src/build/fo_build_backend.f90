@@ -10,6 +10,7 @@ module fo_build_backend
     use fo_util, only: read_text_file, read_text_file_alloc, make_tmpfile, &
         delete_tmpfile
     use fo_ctest_run, only: ctest_import_junit, ctest_log_note
+    use fo_diagnostics, only: BUILD_FAILED_LINE
     use fx_string, only: string_t
     use fo_project_model, only: project_model_t, model_find_case
     use fo_test_budget, only: ctest_default_timeout_seconds
@@ -455,6 +456,7 @@ contains
                 call cmake_build(self%cmake, flag_text, log_path, exitcode)
             end select
             call release_project_lock(lock_dir)
+            if (exitcode /= 0) call note_build_failure(log_path)
         end if
         if (exitcode == 0) then
             select case (self%kind)
@@ -534,7 +536,10 @@ contains
                 call cmake_build(self%cmake, flag_text, log_path, exitcode)
             end select
             call release_project_lock(lock_dir)
-            if (exitcode /= 0) return
+            if (exitcode /= 0) then
+                call note_build_failure(log_path)
+                return
+            end if
         end if
         if (present(build_only)) then
             if (build_only) return
@@ -555,6 +560,12 @@ contains
             end if
         end select
     end subroutine backend_test_names
+
+    subroutine note_build_failure(log_path)
+        character(len=*), intent(in) :: log_path
+
+        if (len_trim(log_path) > 0) call ctest_log_note(log_path, BUILD_FAILED_LINE)
+    end subroutine note_build_failure
 
     subroutine backend_set_build_targets(self, targets, widened)
         !! CMake build targets of a plan: the planned targets merged with any
@@ -687,6 +698,7 @@ contains
             if (exitcode /= 0) then
                 if (exitcode == 124) write (error_unit, '(a)') &
                     'fo: WARNING: build timed out (FO_BUILD_TIMEOUT exceeded)'
+                call note_build_failure(log_path)
                 return
             end if
         end if
