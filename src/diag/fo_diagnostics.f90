@@ -101,6 +101,11 @@ contains
         integer :: u, iostat, best_priority
         logical :: has_location, selected, build_failed
         character(len=128) :: failed_step
+        !! The best line apart from a test runner's exit report, which a
+        !! failed build reports in place of its compiler diagnostic.
+        type(diagnostic_t) :: compiler
+        character(len=512) :: compiler_fallback
+        integer :: compiler_priority
 
         diag%kind = kind
         diag%log_path = log_file
@@ -114,6 +119,8 @@ contains
         best_priority = 0
         build_failed = .false.
         failed_step = ''
+        compiler_fallback = ''
+        compiler_priority = 0
 
         open (newunit=u, file=log_file, status='old', iostat=iostat)
         if (iostat == 0) then
@@ -143,6 +150,14 @@ contains
                     diag%line = current_line
                     diag%column = current_column
                 end if
+                if (index(line, 'fo: test target ') > 0) cycle
+                call consider_log_line(line, compiler%message, compiler_fallback, &
+                    compiler_priority, selected)
+                if (selected .and. len_trim(current_file) > 0) then
+                    compiler%file = current_file
+                    compiler%line = current_line
+                    compiler%column = current_column
+                end if
             end do
             close (u)
         end if
@@ -154,6 +169,12 @@ contains
 
         diag%target = infer_target(diag%message)
         if (trim(kind) == 'test' .and. build_failed) then
+            if (len_trim(compiler%message) > 0) then
+                diag%message = compiler%message
+                diag%file = compiler%file
+                diag%line = compiler%line
+                diag%column = compiler%column
+            end if
             diag%kind = 'build'
             diag%hint = default_hint('build')
             diag%target = failed_step
