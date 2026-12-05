@@ -73,6 +73,7 @@ program test_backend_gfortran
         call test_gfortran_test_builds_dev_dependency()
         call test_fpm_path_with_spaces()
         call test_gfortran_rejects_compile_errors()
+        call test_gfortran_rejects_module_cycle()
         call test_gfortran_rebuilds_cached_module_without_mod()
         call test_array_temporary_warning_flag_policy()
         call test_pipe_flag_policy()
@@ -104,6 +105,9 @@ program test_backend_gfortran
         case ('process-tree-timeout')
             call test_process_tree_supervision()
             call report('backend_gfortran/process-tree-timeout')
+        case ('module-cycle')
+            call test_gfortran_rejects_module_cycle()
+            call report('backend_gfortran/module-cycle')
         case ('named-stack')
             call test_gfortran_named_tests_fit_default_stack()
             call report('backend_gfortran/named-stack')
@@ -189,6 +193,43 @@ contains
         call fs_remove_file(log_file)
         call fs_remove_file(output)
     end subroutine test_gfortran_multiple_modules
+
+    subroutine test_gfortran_rejects_module_cycle()
+        !! gfortran cannot compile modules that use each other in a cycle, so
+        !! the build must fail instead of dropping them from the graph.
+        character(len=512) :: project, log_file
+        integer :: u, code, k
+        logical :: linked
+        character(len=1), parameter :: names(3) = ['a', 'b', 'c']
+
+        call make_tmp_path('fo_module_cycle', project)
+        log_file = trim(project)//'.log'
+        call remove_tree(project)
+        call make_dir(trim(project)//'/src')
+        call make_dir(trim(project)//'/app')
+        open (newunit=u, file=trim(project)//'/fpm.toml', status='replace')
+        write (u, '(a)') 'name="module_cycle"'
+        close (u)
+        do k = 1, 3
+            open (newunit=u, file=trim(project)//'/src/m_'//names(k)//'.f90', &
+                status='replace')
+            write (u, '(a)') 'module m_'//names(k)
+            write (u, '(a)') 'use m_'//names(mod(k, 3) + 1)
+            write (u, '(a)') 'end module'
+            close (u)
+        end do
+        open (newunit=u, file=trim(project)//'/app/main.f90', status='replace')
+        write (u, '(a)') 'program main'
+        write (u, '(a)') 'use m_a'
+        write (u, '(a)') 'end program'
+        close (u)
+        call gfortran_build(project, log_file, code)
+        call assert(code /= 0, 'module use cycle fails the build')
+        inquire (file=trim(project)//'/build/fo/bin/module_cycle', exist=linked)
+        call assert(.not. linked, 'module use cycle links no executable')
+        call remove_tree(project)
+        call fs_remove_file(log_file)
+    end subroutine test_gfortran_rejects_module_cycle
 
     subroutine write_multiple_module_provider(path, value)
         character(len=*), intent(in) :: path

@@ -5,7 +5,7 @@ module fo_dag_bridge
     use fo_scan, only: scan_unit_t, MAX_PATH, scan_provides_name
     implicit none
     private
-    public :: build_dag_from_units, dag_find_source_provider
+    public :: build_dag_from_units, dag_find_source_provider, dag_cycle_path
 
 contains
 
@@ -118,5 +118,47 @@ contains
             return
         end do
     end function dag_find_source_provider
+
+    function dag_cycle_path(dag, order, n_order) result(path)
+        !! One dependency cycle among the nodes a topological sort left out,
+        !! as "a -> b -> ... -> a" where each unit uses the next. Every
+        !! leftover node has an edge to another leftover node, so walking
+        !! those edges must revisit a node.
+        type(dag_t), intent(in) :: dag
+        integer, intent(in) :: order(:), n_order
+        character(len=:), allocatable :: path
+        logical :: left(dag%n_nodes)
+        integer :: step(dag%n_nodes), seen_at(dag%n_nodes)
+        integer :: i, k, node, nxt, n
+
+        left = .true.
+        do i = 1, n_order
+            left(order(i)) = .false.
+        end do
+        path = ''
+        node = findloc(left, .true., dim=1)
+        if (node == 0) return
+        seen_at = 0
+        n = 0
+        do while (seen_at(node) == 0)
+            n = n + 1
+            step(n) = node
+            seen_at(node) = n
+            nxt = 0
+            do k = 1, dag%nodes(node)%n_edges
+                if (left(dag%nodes(node)%edges(k))) then
+                    nxt = dag%nodes(node)%edges(k)
+                    exit
+                end if
+            end do
+            if (nxt == 0) return
+            node = nxt
+        end do
+        path = dag%nodes(node)%label
+        do i = seen_at(node) + 1, n
+            path = path//' -> '//dag%nodes(step(i))%label
+        end do
+        path = path//' -> '//dag%nodes(node)%label
+    end function dag_cycle_path
 
 end module fo_dag_bridge
