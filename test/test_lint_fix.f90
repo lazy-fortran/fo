@@ -12,6 +12,7 @@ program test_lint_fix
 
     call test_fix_removes_unused_imports()
     call test_keeps_import_used_in_submodule()
+    call test_fix_keeps_long_files_whole()
 
     write (output_unit, '(a,i0,a,i0,a)') 'lint_fix: ', n_pass, ' pass, ', &
         n_fail, ' fail'
@@ -134,6 +135,84 @@ contains
 
         call fs_remove_tree(trim(dir))
     end subroutine test_keeps_import_used_in_submodule
+
+    subroutine test_fix_keeps_long_files_whole()
+        !! Rewriting must neither drop lines past a buffer capacity nor cut a
+        !! line longer than the line buffer.
+        character(len=512) :: base, dir, src
+        integer, parameter :: n_body = 25000
+        integer :: n_removed, n_remaining, u, i
+
+        call make_tmpfile('fo_lint_long', base)
+        dir = trim(base)//'_d'
+        src = trim(dir)//'/src'
+        call fs_make_dir(trim(src))
+
+        open (newunit=u, file=trim(src)//'/big.f90', status='replace')
+        write (u, '(a)') 'module big'
+        write (u, '(a)') '    use bar_mod, only: only_unused'
+        write (u, '(a)') '    implicit none'
+        write (u, '(a)') '    private'
+        write (u, '(a)') 'contains'
+        write (u, '(a)') '    subroutine s(x)'
+        write (u, '(a)') '        integer, intent(out) :: x'
+        do i = 1, n_body
+            write (u, '(a)') '        x = 1'
+        end do
+        write (u, '(a)') '    end subroutine s'
+        write (u, '(a)') 'end module big'
+        close (u)
+
+        open (newunit=u, file=trim(src)//'/wide.f90', status='replace')
+        write (u, '(a)') 'module wide'
+        write (u, '(a)') '    use bar_mod, only: only_unused'
+        write (u, '(a)') '    implicit none'
+        write (u, '(a)') '    private'
+        write (u, '(a)') '    ! '//repeat('w', 1500)
+        write (u, '(a)') 'end module wide'
+        close (u)
+
+        call lint_fix_dir(trim(dir), n_removed, n_remaining)
+
+        call assert(count_lines(trim(src)//'/big.f90') == n_body + 8, &
+            'long file keeps every line after the unused import is removed')
+        call assert(longest_line(trim(src)//'/wide.f90') == 1506 .and. n_remaining == 1, &
+            'a line wider than the buffer is not cut')
+
+        call fs_remove_tree(trim(dir))
+    end subroutine test_fix_keeps_long_files_whole
+
+    integer function count_lines(path)
+        character(len=*), intent(in) :: path
+        character(len=1) :: c
+        integer :: u, iostat
+
+        count_lines = 0
+        open (newunit=u, file=path, status='old', iostat=iostat)
+        if (iostat /= 0) return
+        do
+            read (u, '(a)', iostat=iostat) c
+            if (iostat /= 0) exit
+            count_lines = count_lines + 1
+        end do
+        close (u)
+    end function count_lines
+
+    integer function longest_line(path)
+        character(len=*), intent(in) :: path
+        character(len=4096) :: line
+        integer :: u, iostat
+
+        longest_line = 0
+        open (newunit=u, file=path, status='old', iostat=iostat)
+        if (iostat /= 0) return
+        do
+            read (u, '(a)', iostat=iostat) line
+            if (iostat /= 0) exit
+            longest_line = max(longest_line, len_trim(line))
+        end do
+        close (u)
+    end function longest_line
 
     subroutine read_whole(path, text)
         character(len=*), intent(in) :: path
