@@ -6,7 +6,7 @@ program test_check
         check_result_full_json
     use fo_commands, only: command_check
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, &
-        array_temporary_warnings_from_log
+        array_temporary_warnings_from_log, BUILD_FAILED_LINE
     use fo_exec_service, only: run_queue_t => exec_queue_t, RUN_IDLE, RUN_RUNNING, &
         RUN_RERUN_PENDING, RUN_FINISHED
     use fo_capabilities, only: capabilities_t, detect_capabilities, &
@@ -38,6 +38,7 @@ program test_check
     call test_check_result_full_json_diagnostics()
     call test_diagnostic_timeout_hint()
     call test_diagnostic_crash_hint()
+    call test_diagnostic_build_failure_in_test_log()
     call test_diagnostic_unknown_line()
     call test_array_temporary_warning_log()
     call test_run_queue_coalesces_requests()
@@ -485,6 +486,37 @@ contains
 
         call fs_remove_file(trim(log_path))
     end subroutine test_diagnostic_crash_hint
+
+    subroutine test_diagnostic_build_failure_in_test_log()
+        !! A test log whose build failed names the failed Ninja step and a
+        !! build hint; a plain test failure gets no timing hint either.
+        type(diagnostic_t) :: diag
+        character(len=512) :: log_path
+        integer :: u
+
+        call make_tmp_path('fo_build_in_test_log', log_path)
+        open (newunit=u, file=log_path, status='replace')
+        write (u, '(a)') 'FAILED: [code=1] lib/CMakeFiles/core.dir/blas.c.o '
+        write (u, '(a)') 'ccache: error: failed to create temporary file'
+        write (u, '(a)') 'ninja: build stopped: subcommand failed.'
+        write (u, '(a)') BUILD_FAILED_LINE
+        close (u)
+        call diagnostic_from_log('test', log_path, 'fo test', diag)
+        call assert(trim(diag%kind) == 'build', 'build failure in a test log is a build')
+        call assert(trim(diag%target) == 'lib/CMakeFiles/core.dir/blas.c.o', &
+            'build failure names the failed Ninja step')
+        call assert(index(diag%hint, 'faster') == 0 .and. &
+            index(diag%hint, 'slow') == 0, 'build failure gets no timing hint')
+
+        open (newunit=u, file=log_path, status='replace')
+        write (u, '(a)') 'fo: test target test_x returned exit code 1'
+        close (u)
+        call diagnostic_from_log('test', log_path, 'fo test', diag)
+        call assert(trim(diag%kind) == 'test', 'a failed test stays a test failure')
+        call assert(index(diag%hint, 'faster') == 0 .and. &
+            index(diag%hint, 'slow') == 0, 'a failed test without timeout gets no timing hint')
+        call fs_remove_file(trim(log_path))
+    end subroutine test_diagnostic_build_failure_in_test_log
 
     subroutine test_diagnostic_unknown_line()
         type(diagnostic_t) :: diag

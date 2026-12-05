@@ -2061,11 +2061,22 @@ contains
                 return
             else
                 call diagnostic_from_log('test', test_log, 'fo test', diag)
-                write (error_unit, '(a,a)') 'fo: test failed: ', trim(diag%message)
-                call collect_failed_test_names(test_log, failed_tests, n_failed_tests)
-                if (n_failed_tests > 1) call report_failed_tests(failed_tests, n_failed_tests)
-                if (len_trim(diag%target) > 0) then
-                    write (error_unit, '(a,a)') 'fo: target: ', trim(diag%target)
+                if (trim(diag%kind) == 'build') then
+                    write (error_unit, '(a,a)') 'fo: build failed: ', trim(diag%message)
+                    if (len_trim(diag%target) > 0) write (error_unit, '(a,a)') &
+                        'fo: failed step: ', trim(diag%target)
+                    if (len_trim(diag%file) > 0) then
+                        write (error_unit, '(a,a,a,i0)') 'fo: at: ', &
+                            trim(diag%file), ':', diag%line
+                    end if
+                else
+                    write (error_unit, '(a,a)') 'fo: test failed: ', trim(diag%message)
+                    call collect_failed_test_names(test_log, failed_tests, n_failed_tests)
+                    if (n_failed_tests > 1) call report_failed_tests(failed_tests, &
+                        n_failed_tests)
+                    if (len_trim(diag%target) > 0) then
+                        write (error_unit, '(a,a)') 'fo: target: ', trim(diag%target)
+                    end if
                 end if
                 if (len_trim(diag%hint) > 0) then
                     write (error_unit, '(a,a)') 'fo: hint: ', trim(diag%hint)

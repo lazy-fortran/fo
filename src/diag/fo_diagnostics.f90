@@ -15,6 +15,10 @@ module fo_diagnostics
     !> directory it names (relocatable compiles run in the project root).
     character(len=*), parameter, public :: COMPILE_DIRECTORY_LINE = &
         'fo: compile directory: '
+    !> Log line a test command writes when its build fails, so the report
+    !> names a build failure instead of a failed test.
+    character(len=*), parameter, public :: BUILD_FAILED_LINE = &
+        'fo: build failed before the tests ran'
     public :: map_fortfront_diagnostic, frontend_diagnostics_from_file
 
     ! Severity values follow FortFront's public diagnostic scale so a mapped
@@ -95,7 +99,8 @@ contains
         character(len=256) :: current_file, parsed_file
         integer :: current_line, current_column, parsed_line, parsed_column
         integer :: u, iostat, best_priority
-        logical :: has_location, selected
+        logical :: has_location, selected, build_failed
+        character(len=128) :: failed_step
 
         diag%kind = kind
         diag%log_path = log_file
@@ -107,6 +112,8 @@ contains
         current_line = 0
         current_column = 0
         best_priority = 0
+        build_failed = .false.
+        failed_step = ''
 
         open (newunit=u, file=log_file, status='old', iostat=iostat)
         if (iostat == 0) then
@@ -114,6 +121,12 @@ contains
                 read (u, '(a)', iostat=iostat) line
                 if (iostat /= 0) exit
                 if (names_compile_directory(line, directory)) cycle
+                if (trim(line) == BUILD_FAILED_LINE) then
+                    build_failed = .true.
+                    cycle
+                end if
+                if (len_trim(failed_step) == 0) &
+                    call ninja_failed_step(line, failed_step)
 
                 call parse_location_line(line, parsed_file, parsed_line, &
                     parsed_column, has_location)
@@ -140,11 +153,15 @@ contains
         end if
 
         diag%target = infer_target(diag%message)
+        if (trim(kind) == 'test' .and. build_failed) then
+            diag%kind = 'build'
+            diag%hint = default_hint('build')
+            diag%target = failed_step
+        end if
         if (is_linker_error(diag%message)) then
             diag%hint = 'check LIBRARY_PATH and link = [...] in fpm.toml'
         end if
-        if (trim(kind) == 'test') then
-            diag%hint = 'make this test faster or mark it slow'
+        if (trim(diag%kind) == 'test') then
             if (len_trim(diag%target) > 0) then
                 diag%rerun = trim(rerun)//' '//trim(diag%target)
             end if
@@ -280,11 +297,25 @@ contains
         case ('install')
             hint = 'fix the first install diagnostic, then rerun fo install'
         case ('test')
-            hint = 'rerun the failing test, then fix or mark it slow'
+            hint = 'rerun the failing test alone and read its log'
         case default
             hint = 'rerun the reported fo command after fixing the input'
         end select
     end function default_hint
+
+    subroutine ninja_failed_step(line, step)
+        !! The output a failed Ninja edge was building, from
+        !! `FAILED: [code=N] <outputs>`.
+        character(len=*), intent(in) :: line
+        character(len=*), intent(inout) :: step
+        character(len=:), allocatable :: rest
+
+        if (index(line, 'FAILED: ') /= 1) return
+        rest = adjustl(line(9:))
+        if (index(rest, '[code=') == 1 .and. index(rest, ']') > 0) &
+            rest = adjustl(rest(index(rest, ']') + 1:))
+        step = trim(rest)
+    end subroutine ninja_failed_step
 
     function infer_target(summary) result(target)
         character(len=*), intent(in) :: summary
