@@ -4,7 +4,7 @@ module fo_build_backend
         fs_lock_stale, fs_native_path, fs_is_windows, fs_realpath, &
         fs_canonical_path, fs_path_is_absolute, fs_parent_path, fs_find_executable
     use fo_process, only: process_detect_nproc, process_getpid, &
-        process_getcwd, process_run_argv_logged, argv_push
+        process_getcwd, process_run_argv_logged, argv_push, process_setenv_default
     use fo_gfortran_build, only: gfortran_build, gfortran_test, &
         gfortran_run_tests
     use fo_util, only: read_text_file, read_text_file_alloc, make_tmpfile, &
@@ -1045,24 +1045,8 @@ contains
     subroutine cmake_cache_compiler(context, compiler)
         type(cmake_context_t), intent(in) :: context
         character(:), allocatable, intent(out) :: compiler
-        character(len=4096) :: line
-        integer :: unit, ios, colon, equals
 
-        compiler = ''
-        open (newunit=unit, file=cmake_context_build_path(context)// &
-            '/CMakeCache.txt', status='old', action='read', iostat=ios)
-        if (ios /= 0) return
-        do
-            read (unit, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            colon = index(line, ':')
-            if (colon < 1) cycle
-            if (line(:colon - 1) /= 'CMAKE_Fortran_COMPILER') cycle
-            equals = index(line, '=')
-            if (equals > colon) compiler = trim(line(equals + 1:))
-            exit
-        end do
-        close (unit)
+        call cmake_cache_value(context, 'CMAKE_Fortran_COMPILER', compiler)
     end subroutine cmake_cache_compiler
 
     subroutine locate_preset_build(context, log_file, found)
@@ -1216,10 +1200,82 @@ contains
         end if
         call argv_push(packed, n_args, '-j')
         call argv_push(packed, n_args, jobs_text)
+        call bypass_unwritable_ccache(context)
         call process_run_argv_logged(context%source_root, packed, n_args, &
             log_file, .true., environment_timeout('FO_BUILD_TIMEOUT', 3600), &
             exitcode)
     end subroutine cmake_delegate_build
+
+    subroutine bypass_unwritable_ccache(context)
+        !! A ccache launcher fails every compile when it cannot write its
+        !! temporary directory (a read-only home, a sandbox). CCACHE_DISABLE=1
+        !! makes it run the compiler directly, and the command lines Ninja
+        !! records stay the same. Checked once per process.
+        type(cmake_context_t), intent(in) :: context
+        logical, save :: checked = .false.
+        character(len=:), allocatable :: ccache, packed, text
+        character(len=512) :: probe_log, directory
+        character(len=32) :: pid_text
+        integer :: n_args, exitcode, ierr, unit, ios, line_end
+
+        if (checked) return
+        call cmake_cache_value(context, 'CMAKE_C_COMPILER_LAUNCHER', ccache)
+        if (index(ccache, 'ccache') == 0) &
+            call cmake_cache_value(context, 'CMAKE_CXX_COMPILER_LAUNCHER', ccache)
+        if (index(ccache, 'ccache') == 0) return
+        checked = .true.
+        call get_environment_variable('CCACHE_DISABLE', length=n_args)
+        if (n_args > 0) return
+        call make_tmpfile('fo-ccache', probe_log)
+        n_args = 0
+        call argv_push(packed, n_args, ccache)
+        call argv_push(packed, n_args, '-k')
+        call argv_push(packed, n_args, 'temporary_dir')
+        call process_run_argv_logged(context%source_root, packed, n_args, &
+            trim(probe_log), .false., 30, exitcode)
+        call read_text_file_alloc(trim(probe_log), text, ierr)
+        call delete_tmpfile(trim(probe_log))
+        if (exitcode /= 0 .or. ierr /= 0) return
+        line_end = index(text, new_line('a'))
+        if (line_end > 0) text = text(:line_end - 1)
+        directory = adjustl(text)
+        if (len_trim(directory) == 0) return
+        write (pid_text, '(i0)') process_getpid()
+        call fs_make_dir(trim(directory), ierr)
+        open (newunit=unit, file=trim(directory)//'/fo-probe-'//trim(pid_text), &
+            status='replace', action='write', iostat=ios)
+        if (ios == 0) then
+            close (unit, status='delete')
+            return
+        end if
+        call process_setenv_default('CCACHE_DISABLE', '1')
+        write (error_unit, '(a)') 'fo: ccache cannot write '//trim(directory)// &
+            '; compiling without its cache'
+    end subroutine bypass_unwritable_ccache
+
+    subroutine cmake_cache_value(context, name, value)
+        type(cmake_context_t), intent(in) :: context
+        character(len=*), intent(in) :: name
+        character(:), allocatable, intent(out) :: value
+        character(len=4096) :: line
+        integer :: unit, ios, colon, equals
+
+        value = ''
+        open (newunit=unit, file=cmake_context_build_path(context)// &
+            '/CMakeCache.txt', status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        do
+            read (unit, '(a)', iostat=ios) line
+            if (ios /= 0) exit
+            colon = index(line, ':')
+            if (colon < 1) cycle
+            if (line(:colon - 1) /= name) cycle
+            equals = index(line, '=')
+            if (equals > colon) value = trim(line(equals + 1:))
+            exit
+        end do
+        close (unit)
+    end subroutine cmake_cache_value
 
     subroutine cmake_test(context, regex, lift_preset_filter, exclude_slow, &
             log_file, append, exitcode, test_number, local_name, reported_name)
