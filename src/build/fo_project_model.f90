@@ -1014,21 +1014,32 @@ contains
         type(model_plan_t), intent(out) :: plan
         logical, allocatable :: needed(:)
         integer, allocatable :: stack(:)
-        integer :: i, top, t, k, n
+        integer :: i, top, t, k, n, n_unknown
+        character(len=:), allocatable :: unknown
+        character(len=12) :: count_text
 
         if (.not. model%finalized) error stop 'model_plan: model not finalized'
         allocate(plan%reasons(0))
         if (.not. model%complete) &
             call append_string(plan%reasons, 'project model is incomplete')
+        n_unknown = 0
+        unknown = ''
         do i = 1, size(cases)
             if (cases(i) < 1 .or. cases(i) > model%n_cases) then
                 call append_string(plan%reasons, 'invalid case index')
                 cycle
             end if
             if (model%cases(cases(i))%mapping /= MAP_UNKNOWN) cycle
-            call append_string(plan%reasons, 'test case '// &
-                model%cases(cases(i))%name//': target mapping unknown')
+            n_unknown = n_unknown + 1
+            if (n_unknown <= 3) unknown = unknown//merge(', ', '  ', &
+                n_unknown > 1)//model%cases(cases(i))%name
         end do
+        if (n_unknown > 0) then
+            write (count_text, '(i0)') n_unknown
+            if (n_unknown > 3) unknown = unknown//', ...'
+            call append_string(plan%reasons, trim(count_text)// &
+                ' test case(s) with unknown target mapping: '//unknown(3:))
+        end if
         plan%widened = size(plan%reasons) > 0
         allocate(needed(model%n_targets), stack(max(1, model%n_targets)))
         needed = plan%widened
