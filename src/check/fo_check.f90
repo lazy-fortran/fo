@@ -91,10 +91,10 @@ contains
         integer :: i, node_id, n_dep_keys
         character(len=HASH_LEN), allocatable :: keys(:)
         character(len=HASH_LEN), allocatable :: mod_keys(:)
-        character(len=HASH_LEN) :: dep_keys(64)
+        character(len=HASH_LEN), allocatable :: dep_keys(:)
         character(len=256) :: compiler
-        character(len=MAX_NAME) :: ext_names(MAX_EXT_DEPS)
-        character(len=HASH_LEN) :: ext_keys(MAX_EXT_DEPS)
+        character(len=MAX_NAME), allocatable :: ext_names(:)
+        character(len=HASH_LEN), allocatable :: ext_keys(:)
         integer :: n_ext
         character(len=MAX_PATH), allocatable :: local_filenames(:)
         logical, allocatable :: local_is_test_arr(:)
@@ -171,8 +171,8 @@ contains
         integer, intent(in) :: n_units
         type(dag_t), intent(in) :: dag
         character(len=*), intent(in) :: project_dir
-        character(len=MAX_NAME), intent(out) :: ext_names(MAX_EXT_DEPS)
-        character(len=HASH_LEN), intent(out) :: ext_keys(MAX_EXT_DEPS)
+        character(len=MAX_NAME), allocatable, intent(out) :: ext_names(:)
+        character(len=HASH_LEN), allocatable, intent(out) :: ext_keys(:)
         integer, intent(out) :: n_ext
 
         integer :: i, j, k
@@ -181,6 +181,10 @@ contains
         logical :: found, already
 
         n_ext = 0
+        ! Every external module enters the keys: the distinct names are at
+        ! most all dependency references.
+        allocate (ext_names(max(1, sum(units(1:n_units)%n_deps))))
+        allocate (ext_keys(size(ext_names)))
 
         do i = 1, n_units
             do j = 1, units(i)%n_deps
@@ -200,11 +204,9 @@ contains
                 ! search for .mod file in build directories
                 call find_mod_file(dep_name, project_dir, modpath, found)
                 if (found) then
-                    if (n_ext < MAX_EXT_DEPS) then
-                        n_ext = n_ext + 1
-                        ext_names(n_ext) = dep_name
-                        call hash_mod_file(modpath, ext_keys(n_ext))
-                    end if
+                    n_ext = n_ext + 1
+                    ext_names(n_ext) = dep_name
+                    call hash_mod_file(modpath, ext_keys(n_ext))
                 end if
             end do
         end do
@@ -364,20 +366,20 @@ contains
         character(len=*), intent(in) :: source_path
         type(dag_t), intent(in) :: dag
         character(len=HASH_LEN), intent(in) :: mod_keys(MAX_NODES)
-        character(len=MAX_NAME), intent(in) :: ext_names(MAX_EXT_DEPS)
-        character(len=HASH_LEN), intent(in) :: ext_keys(MAX_EXT_DEPS)
-        character(len=HASH_LEN), intent(out) :: dep_keys(64)
+        character(len=MAX_NAME), intent(in) :: ext_names(:)
+        character(len=HASH_LEN), intent(in) :: ext_keys(:)
+        character(len=HASH_LEN), allocatable, intent(out) :: dep_keys(:)
         integer, intent(out) :: n_dep_keys
 
         integer :: i, j, k, dep_id
 
-        dep_keys = ''
         n_dep_keys = 0
         do i = 1, n_units
             if (trim(units(i)%filename) /= trim(source_path)) cycle
 
+            allocate (dep_keys(max(1, units(i)%n_deps)))
+            dep_keys = ''
             do j = 1, units(i)%n_deps
-                if (n_dep_keys >= 64) return
                 if (scan_provides_name(units(i), units(i)%deps(j))) cycle
                 dep_id = dag_find_source_provider(units, n_units, dag, units(i)%deps(j))
                 if (dep_id > 0) then
@@ -396,6 +398,8 @@ contains
             end do
             return
         end do
+        allocate (dep_keys(1))
+        dep_keys = ''
     end subroutine collect_dep_keys_source_order
 
     subroutine fo_check_run(dir, res)
