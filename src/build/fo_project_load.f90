@@ -5,7 +5,7 @@ module fo_project_load
     !! -> adapter (fpm manifest + scan, or CMake configure + File API + CTest)
     !! -> project_model_t -> model_select. Backends then receive exact
     !! case indices, which project_run_cases builds and runs.
-    use fx_string, only: string_t
+    use fx_string, only: string_t, to_lower
     use fx_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
         json_value_string, json_key_string, json_key_bool, &
@@ -1189,7 +1189,7 @@ contains
         integer :: k, j, status, n
         logical :: ok, exists, any_cmake
 
-        allocate(delta%paths(0), delta%tests(0), delta%targets(0))
+        allocate(delta%paths(0), delta%tests(0), delta%targets(0), delta%scripts(0))
         any_cmake = .false.
         do k = 1, size(changed)
             if (cmake_listfile(changed(k)%s)) any_cmake = .true.
@@ -1233,6 +1233,11 @@ contains
                     context(n)%s, status)
                 if (status /= 0) context(n)%s = ''
             end do
+            if (.not. included_listfile(path, context(1:n))) then
+                ! a script no configure reads: only `cmake -P` runs it
+                delta%scripts = [delta%scripts, string_t(path)]
+                cycle
+            end if
             call cmake_registration_delta(old_text, new_text, commands, tests, &
                 targets, ok, reason, context(1:n))
             if (.not. ok) cycle
@@ -1241,6 +1246,34 @@ contains
             delta%targets = [delta%targets, targets]
         end do
     end subroutine project_cmake_delta
+
+    logical function included_listfile(path, texts) result(yes)
+        !! CMakeLists.txt, or a *.cmake file whose name (with or without the
+        !! extension) appears in an include() of another listfile.
+        character(len=*), intent(in) :: path
+        type(string_t), intent(in) :: texts(:)
+        character(len=:), allocatable :: base, stem, low
+        integer :: k, at, close_at
+
+        base = path(index(path, '/', back=.true.) + 1:)
+        yes = base == 'CMakeLists.txt'
+        if (yes) return
+        stem = to_lower(base(:len(base) - 6))
+        do k = 1, size(texts)
+            low = to_lower(texts(k)%s)
+            at = index(low, 'include(')
+            do while (at > 0)
+                close_at = index(low(at:), ')')
+                if (close_at == 0) close_at = len(low) - at + 1
+                if (index(low(at:at + close_at - 1), stem) > 0) then
+                    yes = .true.
+                    return
+                end if
+                low = low(at + 8:)
+                at = index(low, 'include(')
+            end do
+        end do
+    end function included_listfile
 
     logical function cmake_listfile(path) result(yes)
         character(len=*), intent(in) :: path

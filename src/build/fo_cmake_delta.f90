@@ -27,8 +27,9 @@ module fo_cmake_delta
     type, public :: cmake_delta_t
         !! Changed build descriptions (relative to the project root) whose
         !! edits only register tests and targets, and the name templates of
-        !! the tests and targets those edits create.
-        type(string_t), allocatable :: paths(:), tests(:), targets(:)
+        !! the tests and targets those edits create. scripts: changed *.cmake
+        !! files that no listfile includes, read only by `cmake -P`.
+        type(string_t), allocatable :: paths(:), tests(:), targets(:), scripts(:)
     end type cmake_delta_t
 
     integer, parameter :: KEPT = 0, INSERTED = 1, MODIFIED = 2
