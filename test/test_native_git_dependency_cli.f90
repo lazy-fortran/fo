@@ -4,7 +4,7 @@ program test_native_git_dependency_cli
     use fo_test_harness, only: make_symlink, move_path, remove_path
     use fo_test_harness, only: write_text, remove_tree, file_exists
     use fo_test_harness, only: assert_process_ok, assert_equal_string, assert_true
-    use fo_test_harness, only: assert_contains
+    use fo_test_harness, only: assert_contains, assert_not_contains
     use fo_test_harness, only: assert_file_equals
     use fo_test_harness, only: finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, run_external
@@ -18,7 +18,7 @@ program test_native_git_dependency_cli
     character(:), allocatable :: git, compiler, assembler, linker, archiver, helper
     character(:), allocatable :: commit, moved_commit, latest_commit, checkout
     type(process_result_t) :: result
-    type(string_list_t) :: args, environment
+    type(string_list_t) :: args, environment, rewrite
 
     call resolve_driver(driver)
     call make_scratch('fo-native-git-dependency', scratch)
@@ -263,6 +263,38 @@ program test_native_git_dependency_cli
         'local edit'//new_line('a'), 'the local edit is kept')
     call git_command([character(len=64) :: 'checkout', '-q', '--', '.'], checkout)
     call run_build()
+    call assert_checkout_commit(commit)
+
+    ! fpm fetches a pinned rev without an origin remote. Under a URL rewrite to
+    ! user@host:path (url.<base>.insteadOf) Git writes host:path, without the
+    ! user, into FETCH_HEAD; that checkout is the declared pin and is kept.
+    call write_text(join_path(consumer, 'fpm.toml'), &
+        'name = "native_git_probe"' // new_line('a') // '[dependencies]' // &
+        new_line('a') // 'git_provider = { git = "file://' // dependency // &
+        '", rev = "' // commit // '" }' // new_line('a'))
+    call run_build()
+    call assert_checkout_commit(commit)
+    call remove_path(join_path(consumer, 'build/dependencies/.fo-git-identities/'// &
+        'git_provider'))
+    call git_command([character(len=64) :: 'remote', 'remove', 'origin'], checkout)
+    call write_text(join_path(checkout, '.git/FETCH_HEAD'), commit // achar(9) // &
+        achar(9) // "'" // commit // "' of example.org:provider" // new_line('a'))
+    ! a changed manifest makes the build look at its dependencies again
+    call write_text(join_path(consumer, 'fpm.toml'), &
+        'name = "native_git_probe"' // new_line('a') // '# fetched by fpm' // &
+        new_line('a') // '[dependencies]' // &
+        new_line('a') // 'git_provider = { git = "file://' // dependency // &
+        '", rev = "' // commit // '" }' // new_line('a'))
+    rewrite = environment
+    call list_add(rewrite, 'GIT_CONFIG_COUNT=1')
+    call list_add(rewrite, 'GIT_CONFIG_KEY_0=url.git@example.org:provider.insteadOf')
+    call list_add(rewrite, 'GIT_CONFIG_VALUE_0=file://' // dependency)
+    args = string_list_t()
+    call list_add(args, 'build')
+    call run_fo(driver, args, consumer, join_path(scratch, 'cache'), result, rewrite)
+    call assert_process_ok(result, 'a fetched pin under a user@host rewrite builds')
+    call assert_not_contains(result%stderr, 'refreshing Git dependency', &
+        'a fetched pin under a user@host rewrite is not refreshed')
     call assert_checkout_commit(commit)
 
     path_dependency = join_path(scratch, 'path_dependency')

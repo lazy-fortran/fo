@@ -560,12 +560,26 @@ contains
     end subroutine fetched_checkout_matches
 
     function fetch_display_url(url) result(display)
+        !! The URL as Git writes it into FETCH_HEAD: without the user part
+        !! (scheme://user@host/path -> scheme://host/path, user@host:path ->
+        !! host:path) and without a trailing .git.
         character(len=*), intent(in) :: url
         character(len=:), allocatable :: display
-        integer :: n
+        integer :: n, scheme, at, slash, colon
 
-        display = url
-        n = len_trim(display)
+        display = trim(url)
+        scheme = index(display, '://')
+        if (scheme > 0) then
+            slash = index(display(scheme + 3:), '/')
+            if (slash == 0) slash = len(display) - scheme - 1
+            at = index(display(scheme + 3:scheme + 1 + slash), '@', back=.true.)
+            if (at > 0) display = display(:scheme + 2)//display(scheme + 3 + at:)
+        else
+            colon = index(display, ':')
+            at = index(display, '@')
+            if (at > 0 .and. colon > at) display = display(at + 1:)
+        end if
+        n = len(display)
         if (n < 4) return
         if (display(n - 3:n) == '.git') display = display(:n - 4)
     end function fetch_display_url
