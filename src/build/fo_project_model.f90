@@ -1445,6 +1445,23 @@ contains
             select case (kinds(i))
             case (FILE_BUILD_DESCRIPTION)
                 if (present(delta)) then
+                    hit = .false.
+                    if (allocated(delta%scripts)) hit = any_text(delta%scripts, changed(i)%s)
+                    if (hit) then
+                        ! a CMake script no listfile includes affects the
+                        ! cases that run it (`cmake -P`), and nothing else
+                        hit = .false.
+                        do ci = 1, model%n_cases
+                            if (.not. runs_script(model%cases(ci), roots, changed(i)%s)) cycle
+                            hit = .true.
+                            if (len(cause(ci)%s) == 0) cause(ci)%s = &
+                                'affected: its script '//changed(i)%s//' changed'
+                        end do
+                        if (hit) then
+                            relevant = .true.
+                            cycle
+                        end if
+                    end if
                     if (any_text(delta%paths, changed(i)%s)) then
                         if (len(registered) == 0) registered = changed(i)%s
                         relevant = .true.
@@ -2111,6 +2128,24 @@ contains
         if (allocated(model%cases(ci)%declared_targets)) &
             mapped = mapped .or. size(model%cases(ci)%declared_targets) > 0
     end function case_mapped
+
+    logical function runs_script(c, roots, path) result(found)
+        !! The CTest command of c runs the CMake script path (`-P path`).
+        type(model_case_t), intent(in) :: c
+        type(string_t), intent(in) :: roots(:)
+        character(len=*), intent(in) :: path
+        integer :: a
+
+        found = .false.
+        if (.not. allocated(c%command)) return
+        do a = 1, size(c%command) - 1
+            if (c%command(a)%s /= '-P') cycle
+            if (graph_relative(roots, c%command(a + 1)%s) == path) then
+                found = .true.
+                return
+            end if
+        end do
+    end function runs_script
 
     logical function case_input_covers(model, ci, roots, path) result(found)
         !! path is a declared input of case ci (fpm `input`, CTest

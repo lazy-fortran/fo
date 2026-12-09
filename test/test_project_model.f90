@@ -601,6 +601,23 @@ contains
         call model_affected(m, units, roots, paths, sel, reasons)
         call assert(size(sel%cases) == 6 .and. size(reasons) == 1, &
             'without a registration delta a listfile edit widens')
+
+        ! a CMake script no listfile includes affects the cases running it
+        allocate(delta%scripts(2))
+        delta%scripts(1)%s = 'cmake/check.cmake'
+        delta%scripts(2)%s = 'cmake/unused.cmake'
+        call split_words('cmake/check.cmake', paths)
+        call run(m, '', sel)
+        call model_affected(m, units, roots, paths, sel, reasons, delta=delta)
+        call assert(size(sel%cases) == 1 .and. size(reasons) == 0, &
+            'a changed test script selects the case running it')
+        if (size(sel%cases) == 1) call assert(m%cases(sel%cases(1))%name == 'layering', &
+            'the case running the changed script is layering')
+        call split_words('cmake/unused.cmake', paths)
+        call run(m, '', sel)
+        call model_affected(m, units, roots, paths, sel, reasons, delta=delta)
+        call assert(size(sel%cases) == 6 .and. size(reasons) == 1, &
+            'a changed script no case runs still widens')
     end subroutine test_affected_registration
 
     subroutine test_affected_submodule()
