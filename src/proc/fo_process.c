@@ -1545,10 +1545,22 @@ static int run_argv(const char *cwd, char *const argv[], const char *log_file,
         spawn_error = posix_spawnattr_setpgroup(&attrs, 0);
     }
     if (spawn_error == 0) {
-        /* No monitor process per command: the per-command re-exec of fo and
-           its process-table scans cost more than the compilations they guard. */
+        /* Linux needs no monitor process per command: the child dies with fo
+           (PR_SET_PDEATHSIG) and fo adopts the group's orphans as a subreaper.
+           Darwin has neither, so its monitor keeps the lifeline. */
 #if defined(__linux__)
         spawn_error = spawn_direct(cwd, argv, log_file, append, child_env, &pid);
+#elif defined(__APPLE__)
+        char executable[PATH_MAX];
+        if (fo_c_self_executable(executable, sizeof(executable)) != 0)
+            spawn_error = ENOENT;
+        else
+            spawn_error = start_command_monitor(cwd, argv, log_file, append, 2,
+                child_env, executable, -1, -1, -1, &pid, &accounted_pid, &report_fd);
+        if (spawn_error == 0) {
+            lifeline_monitor = 1;
+            target_start = fo_sys_process_start(accounted_pid);
+        }
 #else
         spawn_error = posix_spawnp(&pid, argv[0], &actions, &attrs, argv,
                                    child_env ? child_env : environ);
