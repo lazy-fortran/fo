@@ -2553,30 +2553,17 @@ contains
         integer :: n_compdb
         type(resolved_src_t) :: deps(MAX_RESOLVED)
         integer :: n_deps_resolved
-        integer :: ii_failed, last_lib_level
+        logical, allocatable :: selected(:)
+        integer, allocatable :: n_unmet(:), rdep_ptr(:), rdep_idx(:), roots(:)
+        integer :: libs_left, failed_node, failed_exit
+        logical :: programs_selected, build_failed
 
         type(cache_t) :: c
         integer :: cache_ierr
         character(len=HASH_LEN), allocatable :: old_mod_keys(:), new_mod_keys(:)
-        integer, allocatable :: compile_nodes(:)
-        character(len=HASH_LEN), allocatable :: compile_keys(:)
-        integer, allocatable :: level_nodes(:)
-        character(len=HASH_LEN), allocatable :: level_keys(:)
-        logical, allocatable :: level_restored(:)
         logical, allocatable :: smod_cacheable(:)
         type(source_interfaces_t), allocatable :: interfaces(:)
-        integer, allocatable :: compile_exits(:)
-        character(len=512), allocatable :: per_logs(:)
-        integer :: n_compile, n_level, team_size, smod_index
         character(len=MAX_PATH) :: fname_local
-        character(len=512) :: per_log_local
-        character(len=512) :: level_obj_path
-        character(len=MAX_PATH) :: level_location
-        logical :: level_depfile_exists
-        character(len=HASH_LEN), allocatable :: level_dep_keys(:)
-        character(len=HASH_LEN) :: level_source_key
-        integer :: level_dep_count
-        logical :: level_complete, level_hit
 
         n_src_objs = 0
         is_prog_arr = .false.
@@ -2586,12 +2573,8 @@ contains
         allocate (filenames(MAX_NODES), is_prog(MAX_NODES), is_test_arr(MAX_NODES))
         allocate (topo_order(MAX_NODES), node_levels(MAX_NODES))
         allocate (old_mod_keys(MAX_NODES), new_mod_keys(MAX_NODES))
-        allocate (compile_nodes(MAX_NODES), compile_keys(MAX_NODES))
-        allocate (level_nodes(MAX_NODES), level_keys(MAX_NODES))
-        allocate (level_restored(MAX_NODES))
         allocate (smod_cacheable(MAX_NODES))
         allocate (interfaces(MAX_NODES))
-        allocate (compile_exits(MAX_NODES), per_logs(MAX_NODES))
         allocate (compdb_sources(MAX_NODES), compdb_objects(MAX_NODES))
         allocate (source_flags(MAX_NODES), compdb_flags(MAX_NODES))
         allocate (source_key_flags(MAX_NODES))
@@ -2822,197 +2805,52 @@ contains
         end do
         call progress_begin('build', total_source)
 
-        ! The library archive needs only the library units; it is built while
-        ! the levels that hold nothing but programs still compile.
-        last_lib_level = -1
+        ! Every selected unit is built as soon as the units it uses are, with no
+        ! barrier between levels (the dependency-driven schedule of fpm's
+        ! backend). The library archive starts once the last library unit is
+        ! done while programs still compile.
+        allocate (selected(MAX_NODES), n_unmet(MAX_NODES), rdep_ptr(MAX_NODES + 1))
+        selected = .false.
         do i = 1, n_order
             node_id = topo_order(i)
-            if (len_trim(filenames(node_id)) == 0 .or. is_test_arr(node_id)) cycle
-            if (.not. is_prog(node_id)) last_lib_level = max(last_lib_level, node_levels(i))
+            if (is_test_arr(node_id)) cycle
+            if (len_trim(filenames(node_id)) == 0) cycle
+            if (.not. include_apps .and. source_is_in_dir( &
+                filenames(node_id), project_dir, app_dir)) cycle
+            if (.not. include_apps .and. source_is_in_dir( &
+                filenames(node_id), project_dir, example_dir)) cycle
+            if (is_prog(node_id) .and. .not. app_program_selected( &
+                filenames(node_id), project_dir, app_dir, config)) cycle
+            selected(node_id) = .true.
         end do
+        call dependents_index(dag, selected, n_unmet, rdep_ptr, rdep_idx)
+        libs_left = count(selected(:dag%n_nodes) .and. .not. is_prog(:dag%n_nodes))
+        programs_selected = any(selected(:dag%n_nodes) .and. is_prog(:dag%n_nodes))
 
         if (cache_ierr == 0) then
-            do lvl = 0, n_levels - 1
-                if (lvl == last_lib_level + 1 .and. lvl > 0 .and. &
-                    .not. present(declared_units)) call start_library_archive()
-                n_compile = 0
-                n_level = 0
-                compile_exits = 0
-                ii_failed = 0
-
-                do i = 1, n_order
-                    node_id = topo_order(i)
-                    if (node_levels(i) /= lvl) cycle
-                    if (is_test_arr(node_id)) cycle
-                    if (len_trim(filenames(node_id)) == 0) cycle
-                    if (.not. include_apps .and. source_is_in_dir( &
-                        filenames(node_id), project_dir, app_dir)) cycle
-                    if (.not. include_apps .and. source_is_in_dir( &
-                        filenames(node_id), project_dir, example_dir)) cycle
-                    if (is_prog(node_id) .and. .not. app_program_selected( &
-                        filenames(node_id), project_dir, app_dir, config)) cycle
-
-                    n_level = n_level + 1
-                    level_nodes(n_level) = node_id
-                end do
-
-                team_size = max(1, min(n_level, native_jobs()))
-                !$omp parallel do if(n_level > 1) num_threads(team_size) &
-                !$omp schedule(static) private(node_id, level_dep_keys, &
-                !$omp level_dep_count, level_complete, level_source_key, &
-                !$omp level_obj_path, level_hit, level_depfile_exists, &
-                !$omp level_location)
-                do i = 1, n_level
-                    node_id = level_nodes(i)
-                    level_keys(i) = ''
-                    level_hit = .false.
-
-                    if (allocated(node_dirs(node_id)%d)) then
-                        if (len(node_depfile(node_id)%s) > 0) then
-                            inquire (file=node_depfile(node_id)%s, &
-                                exist=level_depfile_exists)
-                            if (.not. level_depfile_exists) then
-                                level_location = filenames(node_id)
-                                if (len(node_location(node_id)%s) > 0) &
-                                    level_location = node_location(node_id)%s
-                                call scan_header_dependencies(project_dir, &
-                                    node_compiler(node_id)%s, &
-                                    node_tokens(node_id)%s, trim(level_location), &
-                                    node_depfile(node_id)%s)
-                            end if
-                        end if
-                        call unit_cache_key(all_units, n_all, dag, &
-                            filenames(node_id), new_mod_keys, &
-                            node_dirs(node_id)%d, node_mod_dir(node_id)%s, &
-                            compiler, node_key_text(node_id)%s, &
-                            node_depfile(node_id)%s, &
-                            level_source_key, level_complete)
-                    else
-                        call unit_cache_key(all_units, n_all, dag, &
-                            filenames(node_id), new_mod_keys, &
-                            dep_includes(:n_dep_includes), mod_dir, compiler, &
-                            trim(source_key_flags(node_id)), '', &
-                            level_source_key, level_complete)
-                    end if
-                    if (.not. level_complete) then
-                        level_restored(i) = .false.
-                        cycle
-                    end if
-                    level_keys(i) = level_source_key
-
-                    call make_obj_path(filenames(node_id), project_dir, obj_dir, &
-                        level_obj_path)
-                    ! The outputs on disk are still those of this action.
-                    if (ledger_hit(level_obj_path, level_source_key, &
-                        interfaces(node_id), node_mod_dir(node_id)%s, &
-                        new_mod_keys(node_id))) then
-                        level_hit = .true.
-                        call progress_step()
-                    else if (cache_ierr == 0 .and. smod_cacheable(node_id)) then
-                        call cache_restore_action(c, level_source_key, &
-                            level_obj_path, node_mod_dir(node_id)%s, level_hit, &
-                            required_mod_names=interfaces(node_id)%modules, &
-                            required_smod_names=interfaces(node_id)%submodules)
-                        if (level_hit) then
-                            call get_interface_key(interfaces(node_id), &
-                                node_mod_dir(node_id)%s, new_mod_keys(node_id))
-                            call ledger_write(level_obj_path, level_source_key, &
-                                interfaces(node_id), node_mod_dir(node_id)%s, &
-                                new_mod_keys(node_id))
-                            call progress_step()
-                        end if
-                    end if
-                    level_restored(i) = level_hit
-                end do
-                !$omp end parallel do
-
-                do i = 1, n_level
-                    if (level_restored(i)) cycle
-                    n_compile = n_compile + 1
-                    compile_nodes(n_compile) = level_nodes(i)
-                    compile_keys(n_compile) = level_keys(i)
-                end do
-
-                do ii = 1, n_compile
-                    call make_tmpfile('fo_compile', per_logs(ii))
-                end do
-
-                team_size = max(1, min(n_compile, native_jobs()))
-                ! Ready sources vary greatly in compile time; idle workers take
-                ! the next source while dependencies still respect this level.
-                !$omp parallel do if(n_compile > 1) num_threads(team_size) &
-                !$omp schedule(dynamic, 1) &
-                !$omp private(node_id, obj_path, fname_local, per_log_local, smod_index)
-                do ii = 1, n_compile
-                    node_id = compile_nodes(ii)
-                    fname_local = filenames(node_id)
-                    per_log_local = per_logs(ii)
-                    call make_obj_path(fname_local, project_dir, obj_dir, obj_path)
-                    ! The source argument is part of the action key.
-                    if (len(node_location(node_id)%s) > 0) &
-                        fname_local = node_location(node_id)%s
-                    do smod_index = 1, size(interfaces(node_id)%submodules)
-                        call fs_remove_file(trim(node_mod_dir(node_id)%s)//'/'// &
-                            trim(interfaces(node_id)%submodules(smod_index))//'.smod')
-                    end do
-                    call compile_f90(project_dir, fname_local, obj_path, &
-                        node_tokens(node_id)%s, per_log_local, compile_exits(ii), &
-                        exact_flags=present(declared_flags), &
-                        compiler=node_compiler(node_id)%s, &
-                        relocatable=node_relocatable(node_id))
-                    ! Publishing right away overlaps it with the other compiles.
-                    if (compile_exits(ii) == 0) call publish_unit(ii)
-                    call progress_step()
-                end do
-                !$omp end parallel do
-
-                ! A compiler launch from a crowded OpenMP region can fail
-                ! transiently (for example, exec returning ENOENT despite the
-                ! compiler being present). Retry only failed actions once after
-                ! the workers have joined. A genuine compiler diagnostic fails
-                ! again and is reported normally.
-                do ii = 1, n_compile
-                    if (compile_exits(ii) == 0) cycle
-                    call truncate_file(trim(per_logs(ii)))
-                    node_id = compile_nodes(ii)
-                    call make_obj_path(filenames(node_id), project_dir, obj_dir, &
-                        obj_path)
-                    fname_local = filenames(node_id)
-                    if (len(node_location(node_id)%s) > 0) &
-                        fname_local = node_location(node_id)%s
-                    call compile_f90(project_dir, fname_local, obj_path, &
-                        node_tokens(node_id)%s, per_logs(ii), compile_exits(ii), &
-                        exact_flags=present(declared_flags), &
-                        compiler=node_compiler(node_id)%s, &
-                        relocatable=node_relocatable(node_id))
-                    if (compile_exits(ii) == 0) call publish_unit(ii)
-                end do
-
-                do ii = 1, n_compile
-                    if (node_relocatable(compile_nodes(ii))) &
-                        call append_compile_directory(trim(per_logs(ii)), &
-                        project_dir, log_file)
-                    call append_log_file(trim(per_logs(ii)), log_file)
-                end do
-                ii_failed = 0
-                do ii = 1, n_compile
-                    if (compile_exits(ii) /= 0) then
-                        call append_compile_failure_source(log_file, filenames( &
-                            compile_nodes(ii)))
-                        ii_failed = ii
-                        exit
-                    end if
-                end do
-                do ii = 1, n_compile
-                    call delete_tmpfile(per_logs(ii))
-                end do
-                if (ii_failed > 0) then
-                    call progress_end()
-                    exitcode = compile_exits(ii_failed)
-                    return
-                end if
-                n_compiled = n_compiled + n_compile
+            failed_node = 0
+            failed_exit = 0
+            build_failed = .false.
+            ! The roots are fixed before any unit runs: a running unit already
+            ! counts down n_unmet and starts the units it completes.
+            roots = pack(topo_order(:n_order), selected(topo_order(:n_order)) .and. &
+                n_unmet(topo_order(:n_order)) == 0)
+            !$omp parallel num_threads(max(1, native_jobs()))
+            !$omp single
+            do i = 1, size(roots)
+                node_id = roots(i)
+                !$omp task firstprivate(node_id)
+                call build_unit(node_id)
+                !$omp end task
             end do
+            !$omp end single
+            !$omp end parallel
+            if (failed_node > 0) then
+                call append_compile_failure_source(log_file, filenames(failed_node))
+                call progress_end()
+                exitcode = failed_exit
+                return
+            end if
             if (with_actions) then
                 call save_mod_keys(obj_dir, dag, n_order, topo_order, new_mod_keys)
             else
@@ -3134,41 +2972,164 @@ contains
             call archive_objects_start(project_dir, lib_objs, n_lib, base_digest)
         end subroutine start_library_archive
 
-        subroutine publish_unit(ii)
-            !! Interface key, cache publication and ledger of compiled unit ii;
+        subroutine publish_unit(node_id, unit_key)
+            !! Interface key, cache publication and ledger of a compiled unit;
             !! independent per unit, so workers run it concurrently.
-            integer, intent(in) :: ii
+            integer, intent(in) :: node_id
+            character(len=HASH_LEN), intent(inout) :: unit_key
             character(len=512) :: obj_path
             character(len=HASH_LEN) :: post_key
             character(len=HASH_LEN) :: output_id, object_hash
             logical :: post_complete
-            integer :: node_id, cache_ierr
+            integer :: cache_ierr
 
-            node_id = compile_nodes(ii)
             call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
             call get_interface_key(interfaces(node_id), node_mod_dir(node_id)%s, &
                 new_mod_keys(node_id))
-            if (len(node_depfile(node_id)%s) > 0 .and. &
-                len_trim(compile_keys(ii)) > 0) then
+            if (len(node_depfile(node_id)%s) > 0 .and. len_trim(unit_key) > 0) then
                 ! The compiler just wrote the headers this source includes;
                 ! the action is keyed by their content.
                 call unit_cache_key(all_units, n_all, dag, filenames(node_id), &
                     new_mod_keys, node_dirs(node_id)%d, node_mod_dir(node_id)%s, &
                     compiler, node_key_text(node_id)%s, node_depfile(node_id)%s, &
                     post_key, post_complete)
-                if (post_complete) compile_keys(ii) = post_key
+                if (post_complete) unit_key = post_key
             end if
-            if (len_trim(compile_keys(ii)) > 0 .and. smod_cacheable(node_id)) then
-                call cache_store_action(c, compile_keys(ii), obj_path, &
+            if (len_trim(unit_key) > 0 .and. smod_cacheable(node_id)) then
+                call cache_store_action(c, unit_key, obj_path, &
                     node_mod_dir(node_id)%s, interfaces(node_id)%modules, output_id, &
                     cache_ierr, smod_names=interfaces(node_id)%submodules)
             end if
-            call ledger_write(obj_path, compile_keys(ii), interfaces(node_id), &
+            call ledger_write(obj_path, unit_key, interfaces(node_id), &
                 node_mod_dir(node_id)%s, new_mod_keys(node_id))
             ! The link key hashes every library object after the last compile;
             ! hashing it here moves that work into the parallel phase.
             call hash_mod_file(obj_path, object_hash)
         end subroutine publish_unit
+
+        recursive subroutine build_unit(node_id)
+            !! Restore or compile one unit whose dependencies are built, then
+            !! start every dependent unit whose last dependency it was.
+            integer, intent(in) :: node_id
+            character(len=HASH_LEN) :: unit_key
+            character(len=512) :: obj_path, unit_log
+            character(len=:), allocatable :: location
+            integer :: unit_exit, e, k, left, smod_index
+            logical :: complete, hit, depfile_exists, stop_now
+
+            !$omp atomic read
+            stop_now = build_failed
+            if (stop_now) return
+            !$omp flush
+            unit_key = ''
+            hit = .false.
+            complete = .false.
+            location = filenames(node_id)
+            if (len(node_location(node_id)%s) > 0) location = node_location(node_id)%s
+            if (allocated(node_dirs(node_id)%d)) then
+                if (len(node_depfile(node_id)%s) > 0) then
+                    inquire (file=node_depfile(node_id)%s, exist=depfile_exists)
+                    if (.not. depfile_exists) call scan_header_dependencies(project_dir, &
+                        node_compiler(node_id)%s, node_tokens(node_id)%s, &
+                        trim(location), node_depfile(node_id)%s)
+                end if
+                call unit_cache_key(all_units, n_all, dag, filenames(node_id), &
+                    new_mod_keys, node_dirs(node_id)%d, node_mod_dir(node_id)%s, &
+                    compiler, node_key_text(node_id)%s, node_depfile(node_id)%s, &
+                    unit_key, complete)
+            else
+                call unit_cache_key(all_units, n_all, dag, filenames(node_id), &
+                    new_mod_keys, dep_includes(:n_dep_includes), mod_dir, compiler, &
+                    trim(source_key_flags(node_id)), '', unit_key, complete)
+            end if
+            if (.not. complete) unit_key = ''
+            call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
+            if (complete) then
+                ! The outputs on disk are still those of this action.
+                if (ledger_hit(obj_path, unit_key, interfaces(node_id), &
+                    node_mod_dir(node_id)%s, new_mod_keys(node_id))) then
+                    hit = .true.
+                else if (smod_cacheable(node_id)) then
+                    call cache_restore_action(c, unit_key, obj_path, &
+                        node_mod_dir(node_id)%s, hit, &
+                        required_mod_names=interfaces(node_id)%modules, &
+                        required_smod_names=interfaces(node_id)%submodules)
+                    if (hit) then
+                        call get_interface_key(interfaces(node_id), &
+                            node_mod_dir(node_id)%s, new_mod_keys(node_id))
+                        call ledger_write(obj_path, unit_key, interfaces(node_id), &
+                            node_mod_dir(node_id)%s, new_mod_keys(node_id))
+                    end if
+                end if
+            end if
+
+            if (.not. hit) then
+                !$omp critical (fo_compile_tmpfile)
+                call make_tmpfile('fo_compile', unit_log)
+                !$omp end critical (fo_compile_tmpfile)
+                do smod_index = 1, size(interfaces(node_id)%submodules)
+                    call fs_remove_file(trim(node_mod_dir(node_id)%s)//'/'// &
+                        trim(interfaces(node_id)%submodules(smod_index))//'.smod')
+                end do
+                call compile_f90(project_dir, location, obj_path, &
+                    node_tokens(node_id)%s, unit_log, unit_exit, &
+                    exact_flags=present(declared_flags), &
+                    compiler=node_compiler(node_id)%s, &
+                    relocatable=node_relocatable(node_id))
+                ! A compiler launch from a crowded process can fail transiently
+                ! (exec returning ENOENT for a present compiler): retry once. A
+                ! genuine diagnostic fails again and is reported normally.
+                if (unit_exit /= 0) then
+                    call truncate_file(trim(unit_log))
+                    call compile_f90(project_dir, location, obj_path, &
+                        node_tokens(node_id)%s, unit_log, unit_exit, &
+                        exact_flags=present(declared_flags), &
+                        compiler=node_compiler(node_id)%s, &
+                        relocatable=node_relocatable(node_id))
+                end if
+                if (unit_exit == 0) call publish_unit(node_id, unit_key)
+                !$omp critical (fo_compile_log)
+                if (node_relocatable(node_id)) &
+                    call append_compile_directory(trim(unit_log), project_dir, log_file)
+                call append_log_file(trim(unit_log), log_file)
+                if (unit_exit /= 0 .and. failed_node == 0) then
+                    failed_node = node_id
+                    failed_exit = unit_exit
+                end if
+                !$omp end critical (fo_compile_log)
+                call delete_tmpfile(unit_log)
+                if (unit_exit /= 0) then
+                    !$omp atomic write
+                    build_failed = .true.
+                    return
+                end if
+                !$omp atomic update
+                n_compiled = n_compiled + 1
+            end if
+            call progress_step()
+            !$omp flush
+
+            if (.not. is_prog(node_id)) then
+                !$omp atomic capture
+                libs_left = libs_left - 1
+                left = libs_left
+                !$omp end atomic
+                if (left == 0 .and. programs_selected .and. &
+                    .not. present(declared_units)) call start_library_archive()
+            end if
+            do e = rdep_ptr(node_id), rdep_ptr(node_id + 1) - 1
+                k = rdep_idx(e)
+                !$omp atomic capture
+                n_unmet(k) = n_unmet(k) - 1
+                left = n_unmet(k)
+                !$omp end atomic
+                if (left == 0) then
+                    !$omp task firstprivate(k)
+                    call build_unit(k)
+                    !$omp end task
+                end if
+            end do
+        end subroutine build_unit
     end subroutine compile_sources
 
     logical function app_program_selected(source, project_dir, app_dir, config) &
@@ -5425,14 +5386,14 @@ contains
         integer, intent(out) :: exitcode
         character(len=*), intent(in), optional :: content_key
         type(archive_job_t) :: job
-        character(len=:), allocatable :: key
+        character(len=:), allocatable :: key, listed
 
         key = ''
         if (present(content_key)) key = trim(content_key)
         if (pending_archive%started) then
             call move_archive_job(pending_archive, job)
-            if (job%key == key .and. len(key) > 0 .and. &
-                job%objects_text == objects_text(objects, n_objects)) then
+            call objects_text(objects, n_objects, listed)
+            if (job%key == key .and. len(key) > 0 .and. job%objects_text == listed) then
                 call archive_finish(job, log_file, archive_path, exitcode)
                 return
             end if
@@ -5462,17 +5423,19 @@ contains
             pending_archive%started = .false.
     end subroutine archive_objects_start
 
-    function objects_text(objects, n_objects) result(text)
+    subroutine objects_text(objects, n_objects, text)
+        !! A compile task starts the archive, and gfortran keeps the length of a
+        !! deferred-length function result in a static of the caller.
         character(len=512), intent(in) :: objects(:)
         integer, intent(in) :: n_objects
-        character(len=:), allocatable :: text
+        character(len=:), allocatable, intent(out) :: text
         integer :: i
 
         text = ''
         do i = 1, n_objects
             text = text//trim(objects(i))//achar(10)
         end do
-    end function objects_text
+    end subroutine objects_text
 
     subroutine move_archive_job(from, to)
         type(archive_job_t), intent(inout) :: from
@@ -5539,7 +5502,7 @@ contains
         archive_path = ''
         exitcode = 0
         job%key = content_key
-        job%objects_text = objects_text(objects, n_objects)
+        call objects_text(objects, n_objects, job%objects_text)
         job%n_objects = n_objects
         allocate (job%objects(n_objects))
         job%objects = objects(:n_objects)
@@ -7663,5 +7626,45 @@ contains
         end if
         flag_text = combined
     end subroutine merge_flags
+
+    subroutine dependents_index(dag, selected, n_unmet, rdep_ptr, rdep_idx)
+        !! For each selected unit: how many selected units it uses (n_unmet),
+        !! and which selected units use it (rdep_idx(rdep_ptr(n):rdep_ptr(n+1)-1)).
+        type(dag_t), intent(in) :: dag
+        logical, intent(in) :: selected(:)
+        integer, intent(out) :: n_unmet(:), rdep_ptr(:)
+        integer, allocatable, intent(out) :: rdep_idx(:)
+        integer, allocatable :: fill(:)
+        integer :: n, j, d
+
+        n_unmet = 0
+        rdep_ptr = 0
+        do n = 1, dag%n_nodes
+            if (.not. selected(n)) cycle
+            do j = 1, dag%nodes(n)%n_edges
+                d = dag%nodes(n)%edges(j)
+                if (d < 1 .or. d > dag%n_nodes) cycle
+                if (.not. selected(d)) cycle
+                n_unmet(n) = n_unmet(n) + 1
+                rdep_ptr(d + 1) = rdep_ptr(d + 1) + 1
+            end do
+        end do
+        rdep_ptr(1) = 1
+        do n = 1, dag%n_nodes
+            rdep_ptr(n + 1) = rdep_ptr(n) + rdep_ptr(n + 1)
+        end do
+        allocate (rdep_idx(max(1, rdep_ptr(dag%n_nodes + 1) - 1)), fill(dag%n_nodes))
+        fill = rdep_ptr(1:dag%n_nodes)
+        do n = 1, dag%n_nodes
+            if (.not. selected(n)) cycle
+            do j = 1, dag%nodes(n)%n_edges
+                d = dag%nodes(n)%edges(j)
+                if (d < 1 .or. d > dag%n_nodes) cycle
+                if (.not. selected(d)) cycle
+                rdep_idx(fill(d)) = n
+                fill(d) = fill(d) + 1
+            end do
+        end do
+    end subroutine dependents_index
 
 end module fo_gfortran_build
