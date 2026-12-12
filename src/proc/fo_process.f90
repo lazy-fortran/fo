@@ -349,9 +349,12 @@ contains
         !! messages when stderr is not a terminal).
         use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
         use fx_tiered_store, only: tiered_flush
+        use fo_stat_memo, only: memo_save
         integer, intent(in) :: code
 
-        ! Results this command proved reusable go to the disk tier in one batch.
+        ! File hashes observed in this run serve the next one; results this
+        ! command proved reusable go to the disk tier in one batch.
+        call memo_save()
         call tiered_flush()
         flush (output_unit)
         flush (error_unit)

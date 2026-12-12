@@ -76,6 +76,9 @@ contains
         if (nargs >= 2) call get_command_argument(2, list)
         if (nargs >= 3) call get_command_argument(3, mode)
         if (len_trim(list) > 0) call scan_shard_main(trim(list), trim(mode) == 'fallback')
+        ! A worker's results are the scan cache entries it wrote; leave the
+        ! shared hash memo to the parent instead of rewriting it per worker.
+        call exit(0)
     end subroutine scan_shard_cli
 
     subroutine cli_entry()
