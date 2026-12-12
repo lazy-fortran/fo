@@ -1537,6 +1537,24 @@ contains
         end do
     end function below_any
 
+    subroutine prefetch_fortran_paths(paths)
+        !! Cold scans parse in parallel worker processes (fo_scan).
+        use fo_scan, only: prefetch_scan_cache
+        use fo_scan_types, only: MAX_PATH
+        type(string_t), intent(in) :: paths(:)
+        character(len=MAX_PATH), allocatable :: list(:)
+        integer :: k, n
+
+        allocate (list(size(paths)))
+        n = 0
+        do k = 1, size(paths)
+            if (.not. process_has_fortran_source_ext(paths(k)%s)) cycle
+            n = n + 1
+            list(n) = paths(k)%s
+        end do
+        call prefetch_scan_cache(list(1:n))
+    end subroutine prefetch_fortran_paths
+
     subroutine scan_units(paths, units, unscanned)
         !! Scan the Fortran sources among paths into model units; sources
         !! that cannot be read or parsed are returned in unscanned.
@@ -1550,6 +1568,7 @@ contains
 
         allocate (all(size(paths)), failed(size(paths)))
         failed = .false.
+        call prefetch_fortran_paths(paths)
         n = 0
         do k = 1, size(paths)
             if (.not. process_has_fortran_source_ext(paths(k)%s)) cycle

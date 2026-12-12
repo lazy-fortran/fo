@@ -1,7 +1,8 @@
 module fo_scan
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
     use fo_util, only: make_tmpfile, delete_tmpfile
-    use fo_process, only: process_scan_sources, process_run_argv_logged, argv_push
+    use fo_process, only: process_scan_sources, process_run_argv_logged, argv_push, &
+        process_self_executable
     use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_UNITS, MAX_DEPS
     use fo_scan_cache, only: scan_cache_load, scan_cache_load_trusted, &
         scan_cache_save
@@ -17,6 +18,7 @@ module fo_scan
     public :: scan_unit_t, scan_file, scan_file_regex, scan_dir, scan_dir_regex, &
         scan_file_preprocessed, scan_file_cached, &
         scan_dir_cached
+    public :: scan_shard_main, prefetch_scan_cache
     public :: is_slow_test, source_defines_module, scan_provides_name
     public :: MAX_NAME, MAX_PATH, MAX_UNITS, scan_file_parse_count
 
@@ -197,14 +199,8 @@ contains
         integer :: status, dot
 
         if (present(diagnostic)) diagnostic = ''
-        call sha256_file(filename, digest, status)
-        key = ''
-        if (status == 0) then
-            key = '/content-v1/'//digest
-            dot = index(filename, '.', back=.true.)
-            if (dot > index(filename, '/', back=.true.)) &
-                key = key//filename(dot:)
-            if (regex_fallback_policy(allow_regex_fallback)) key = key//'/fallback'
+        call content_scan_key(filename, allow_regex_fallback, digest, key)
+        if (len(key) > 0) then
             if (failed_scan_cached(key, .false.)) then
                 ierr = 1
                 return
@@ -230,6 +226,24 @@ contains
             end if
         end if
     end subroutine scan_file_cached
+
+    subroutine content_scan_key(filename, allow_regex_fallback, digest, key)
+        !! Scan-cache key of a file's exact bytes and parser policy; '' when
+        !! the file cannot be hashed.
+        character(len=*), intent(in) :: filename
+        logical, intent(in), optional :: allow_regex_fallback
+        character(len=64), intent(out) :: digest
+        character(len=:), allocatable, intent(out) :: key
+        integer :: status, dot
+
+        call sha256_file(filename, digest, status)
+        key = ''
+        if (status /= 0) return
+        key = '/content-v1/'//digest
+        dot = index(filename, '.', back=.true.)
+        if (dot > index(filename, '/', back=.true.)) key = key//filename(dot:)
+        if (regex_fallback_policy(allow_regex_fallback)) key = key//'/fallback'
+    end subroutine content_scan_key
 
     logical function failed_scan_cached(key, remember) result(hit)
         character(len=*), intent(in) :: key
@@ -614,6 +628,7 @@ contains
                 n_units = n_files
                 return
             end if
+            call prefetch_scan_cache(paths(1:n_files), allow_regex_fallback)
         end if
 
         do i = 1, n_files
@@ -647,6 +662,103 @@ contains
             call scan_cache_save(dirname, paths, units)
         end if
     end subroutine scan_dir_impl
+
+    subroutine prefetch_scan_cache(paths, allow_regex_fallback)
+        !! A cold scan of many files: FortFront keeps per-parse module state,
+        !! so parallel parsing runs in worker processes (`fo __scan-shard`)
+        !! that fill the content-keyed scan cache. The caller then reads hits;
+        !! a worker failure only leaves its files to the serial parse.
+        character(len=*), intent(in) :: paths(:)
+        logical, intent(in), optional :: allow_regex_fallback
+        integer, parameter :: MIN_FILES = 48, FILES_PER_SHARD = 12
+        character(len=MAX_PATH), allocatable :: lists(:)
+        character(len=MAX_PATH) :: self
+        integer :: n, n_shards, shard, i, unit, ios, cpus
+        logical :: found, fallback
+
+        type(scan_unit_t), allocatable :: cached(:)
+        character(len=64) :: digest
+        character(len=:), allocatable :: key
+        character(len=MAX_PATH), allocatable :: misses(:)
+        logical :: hit
+
+        if (size(paths) < MIN_FILES) return
+        ! Only files without a content-keyed record need a parser.
+        allocate (misses(size(paths)))
+        n = 0
+        do i = 1, size(paths)
+            call content_scan_key(trim(paths(i)), allow_regex_fallback, digest, key)
+            if (len(key) == 0) cycle
+            call scan_cache_load_trusted(key, cached, hit)
+            if (hit) cycle
+            n = n + 1
+            misses(n) = paths(i)
+        end do
+        if (n < MIN_FILES) return
+        call process_self_executable(self, found)
+        if (.not. found) return
+        fallback = regex_fallback_policy(allow_regex_fallback)
+        cpus = omp_cpus()
+        n_shards = max(2, min(cpus, n / FILES_PER_SHARD))
+        allocate (lists(n_shards))
+        do shard = 1, n_shards
+            call make_tmpfile('fo_scan_shard', lists(shard))
+            open (newunit=unit, file=trim(lists(shard)), status='replace', &
+                action='write', iostat=ios)
+            if (ios /= 0) return
+            do i = shard, n, n_shards
+                write (unit, '(a)') trim(misses(i))
+            end do
+            close (unit)
+        end do
+        !$omp parallel do num_threads(n_shards) schedule(static, 1)
+        do shard = 1, n_shards
+            call run_scan_shard(trim(self), trim(lists(shard)), fallback)
+        end do
+        !$omp end parallel do
+        do shard = 1, n_shards
+            call delete_tmpfile(lists(shard))
+        end do
+    end subroutine prefetch_scan_cache
+
+    subroutine run_scan_shard(self, list, fallback)
+        character(len=*), intent(in) :: self, list
+        logical, intent(in) :: fallback
+        character(len=:), allocatable :: packed
+        integer :: n_args, exitcode
+
+        n_args = 0
+        call argv_push(packed, n_args, self)
+        call argv_push(packed, n_args, '__scan-shard')
+        call argv_push(packed, n_args, list)
+        if (fallback) call argv_push(packed, n_args, 'fallback')
+        call process_run_argv_logged('', packed, n_args, '', .false., 300, exitcode)
+    end subroutine run_scan_shard
+
+    integer function omp_cpus() result(n)
+        !$ use omp_lib, only: omp_get_num_procs
+        n = 1
+        !$ n = omp_get_num_procs()
+    end function omp_cpus
+
+    subroutine scan_shard_main(list, fallback)
+        !! Worker of prefetch_scan_cache: parse each listed file into the cache.
+        character(len=*), intent(in) :: list
+        logical, intent(in) :: fallback
+        type(scan_unit_t) :: unit_info
+        character(len=MAX_PATH) :: path
+        integer :: unit, ios, ierr
+
+        open (newunit=unit, file=trim(list), status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        do
+            read (unit, '(a)', iostat=ios) path
+            if (ios /= 0) exit
+            call scan_file_cached(trim(path), unit_info, ierr, &
+                allow_regex_fallback=fallback)
+        end do
+        close (unit)
+    end subroutine scan_shard_main
 
     logical function has_program_host(result, procedure_unit) result(has_host)
         type(compiler_frontend_result_t), intent(in) :: result
