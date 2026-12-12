@@ -655,10 +655,12 @@ contains
     subroutine context_process_wait_bounded(pid, timeout_seconds, exitcode)
         integer, intent(in) :: pid, timeout_seconds
         integer, intent(out) :: exitcode
-        integer :: cancel_status
+        integer :: cancel_status, pause_ms
         logical :: done
         real(dp) :: started
 
+        ! Probes end within milliseconds; a fixed long pause would dominate them.
+        pause_ms = 1
         call context_clock_seconds(started)
         do
             call process_poll_pid(pid, done, exitcode)
@@ -672,7 +674,8 @@ contains
                 end if
                 return
             end if
-            call fs_sleep_ms(50)
+            call fs_sleep_ms(pause_ms)
+            pause_ms = min(2*pause_ms, 50)
         end do
     end subroutine context_process_wait_bounded
 

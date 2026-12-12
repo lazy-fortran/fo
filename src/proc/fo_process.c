@@ -1071,15 +1071,95 @@ static size_t owned_find_record(const struct owned_process_record *records,
     return low < count && records[low].pid == pid ? low : SIZE_MAX;
 }
 
+#ifdef __linux__
+static int lineage_push(pid_t **pids, size_t *used, size_t *capacity, pid_t pid) {
+    for (size_t i = 0; i < *used; i++)
+        if ((*pids)[i] == pid) return 0;
+    if (*used == *capacity) {
+        size_t next_capacity = *capacity == 0 ? 64 : *capacity * 2;
+        pid_t *next = realloc(*pids, next_capacity * sizeof(**pids));
+        if (next == NULL) return ENOMEM;
+        *pids = next;
+        *capacity = next_capacity;
+    }
+    (*pids)[(*used)++] = pid;
+    return 0;
+}
+
+static int lineage_push_children(pid_t **pids, size_t *used, size_t *capacity,
+                                 pid_t pid) {
+    char path[96], list[8192];
+    DIR *tasks;
+    struct dirent *entry;
+    int error = 0;
+
+    snprintf(path, sizeof(path), "/proc/%d/task", (int)pid);
+    tasks = opendir(path);
+    if (tasks == NULL) return 0;
+    while (error == 0 && (entry = readdir(tasks)) != NULL) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        snprintf(path, sizeof(path), "/proc/%d/task/%.16s/children", (int)pid,
+                 entry->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, list, sizeof(list) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        list[n] = '\0';
+        for (char *cursor = list; error == 0;) {
+            char *end;
+            long child = strtol(cursor, &end, 10);
+            if (end == cursor) break;
+            cursor = end;
+            if (child > 0) error = lineage_push(pids, used, capacity, (pid_t)child);
+        }
+    }
+    closedir(tasks);
+    return error;
+}
+
+/* The owner is a subreaper, so every process descended from its job is still
+   below the job leader, below a recorded member, or adopted by the owner; a
+   session the job created holds only such descendants. Walking those trees
+   finds every candidate without reading the whole process table. */
+static int owned_lineage_processes(pid_t root,
+                                   const struct owned_process_identity *seeds,
+                                   pid_t **pids_out, size_t *count_out) {
+    pid_t *pids = NULL;
+    size_t used = 0, capacity = 0, next = 0;
+    int error = lineage_push(&pids, &used, &capacity, root);
+
+    for (; error == 0 && seeds != NULL; seeds = seeds->next)
+        error = lineage_push(&pids, &used, &capacity, seeds->pid);
+    if (error == 0) error = lineage_push_children(&pids, &used, &capacity, getpid());
+    for (; error == 0 && next < used; next++)
+        error = lineage_push_children(&pids, &used, &capacity, pids[next]);
+    if (error != 0) { free(pids); return error; }
+    *pids_out = pids;
+    *count_out = used;
+    return 0;
+}
+#endif
+
 static int collect_owned_tree(pid_t root, uint64_t root_start,
                                      pid_t session, int owns_session,
                                      const struct owned_process_identity *seeds,
+                                     int owner_side,
                                      struct owned_process_record **records_out,
                                      size_t *count_out) {
     pid_t *pids = NULL;
     struct owned_process_record *records = NULL;
     size_t count = 0, used = 0, root_index, i;
-    int error = owned_list_processes(&pids, &count);
+    int error;
+#ifdef __linux__
+    int subreaper = 0;
+    if (owner_side && prctl(PR_GET_CHILD_SUBREAPER, &subreaper, 0, 0, 0) == 0 &&
+        subreaper)
+        error = owned_lineage_processes(root, seeds, &pids, &count);
+    else
+#endif
+        error = owned_list_processes(&pids, &count);
+    (void)owner_side;
 
     if (error != 0) return error;
     records = calloc(count > 0 ? count : 1, sizeof(*records));
@@ -1155,11 +1235,11 @@ static int parse_identity_text(const char *text, uint64_t *identity);
 static int signal_owned_tree(pid_t root, uint64_t root_start,
                                  pid_t session, int owns_session,
                                  const struct owned_process_identity *seeds,
-                                 int signal_number) {
+                                 int owner_side, int signal_number) {
     struct owned_process_record *records = NULL;
     size_t count = 0, i;
     int error = collect_owned_tree(root, root_start, session, owns_session, seeds,
-                                         &records, &count);
+                                         owner_side, &records, &count);
     int matched = 0;
 
     if (error != 0) { errno = error; return -1; }
@@ -1332,12 +1412,12 @@ static int stop_lifeline_monitor(pid_t monitor, pid_t target, uint64_t target_st
     }
     if (!done) {
         if (target_start == 0 ||
-            signal_owned_tree(target, target_start, 0, 0, NULL, SIGKILL) < 0)
+            signal_owned_tree(target, target_start, 0, 0, NULL, 0, SIGKILL) < 0)
             error = EIO;
         clock_gettime(CLOCK_MONOTONIC, &deadline);
         add_seconds(&deadline, 1);
         for (;;) {
-            int remaining = signal_owned_tree(target, target_start, 0, 0, NULL, 0);
+            int remaining = signal_owned_tree(target, target_start, 0, 0, NULL, 0, 0);
             if (remaining == 0) break;
             if (remaining < 0) { error = errno; break; }
             clock_gettime(CLOCK_MONOTONIC, &now);
@@ -2707,7 +2787,7 @@ static int register_async_descendants(struct async_process *item,
         return 0;
     e = collect_owned_tree(item->pid, item->start_identity,
                                  item->session, item->owns_session, item->members,
-                                 &records, &count);
+                                 1, &records, &count);
     if (e != 0) return e;
     for (i = 0; i < count; i++) {
         char member_start[64], parent_start[64], path[PATH_MAX], record[512];
@@ -3065,7 +3145,7 @@ int fo_c_process_owned_by_scope(const char *state_dir, int owner_pid,
 static int recovery_session_count(const struct recovery_session *item) {
 #if defined(__APPLE__) || defined(__linux__)
     int count = signal_owned_tree(item->pid, item->identity, item->session,
-                                   item->owns_session, NULL, 0);
+                                   item->owns_session, NULL, 0, 0);
     if (count == 0 && fo_sys_process_start(item->pid) == item->identity) {
         int status;
         pid_t got;
@@ -3083,7 +3163,7 @@ static int signal_recovery_session(const struct recovery_session *item,
                                    int signal_number) {
 #if defined(__APPLE__) || defined(__linux__)
     return signal_owned_tree(item->pid, item->identity, item->session,
-                               item->owns_session, NULL, signal_number) < 0 ? errno : 0;
+                               item->owns_session, NULL, 0, signal_number) < 0 ? errno : 0;
 #else
     return ENOTSUP;
 #endif
@@ -3368,7 +3448,7 @@ int fo_c_process_push_async_scope(const char *state_dir, void **token) {
 static int async_owner_exists(const struct async_process *item) {
 #if defined(__APPLE__) || defined(__linux__)
     int count = signal_owned_tree(item->pid, item->start_identity, item->session,
-                                   item->owns_session, item->members, 0);
+                                   item->owns_session, item->members, 1, 0);
     return count < 0 ? -1 : count > 0;
 #else
     errno = ENOTSUP;
@@ -3379,7 +3459,7 @@ static int async_owner_exists(const struct async_process *item) {
 static int signal_async_owner(const struct async_process *item, int signal_number) {
 #if defined(__APPLE__) || defined(__linux__)
     return signal_owned_tree(item->pid, item->start_identity, item->session,
-                               item->owns_session, item->members,
+                               item->owns_session, item->members, 1,
                                signal_number) < 0 ? errno : 0;
 #else
     return ENOTSUP;

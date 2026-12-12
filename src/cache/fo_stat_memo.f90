@@ -254,8 +254,10 @@ contains
         character(len=PATH_LEN * 2 + 2) :: quoted_path
         character(len=PATH_LEN * 2 + 256) :: line
         character(kind=c_char) :: ctmp(PATH_LEN + 32)
+        character(len=:), allocatable :: block
         integer :: ios, i
-        integer(c_int) :: fd, close_rc
+        integer(c_int) :: fd, close_rc, stat_rc
+        integer(c_long_long) :: mt, ct, sz, dev, ino
         logical :: ok
 
         !$omp critical (fo_stat_memo)
@@ -272,17 +274,31 @@ contains
                 if (fd >= 0_c_int) then
                     call temp_path_string(ctmp, tmp)
                     ios = 0
+                    block = ''
                     do i = 1, CAP
                         if (.not. t_used(i)) cycle
+                        ! An entry whose file is gone or changed can never hit
+                        ! again; dropping it keeps the memo from growing.
+                        stat_rc = fo_c_stat_change_fingerprint( &
+                            trim(t_path(i))//c_null_char, mt, ct, sz, dev, ino)
+                        if (stat_rc /= 0) cycle
+                        if (mt /= t_mtime(i) .or. ct /= t_ctime(i) .or. &
+                            sz /= t_size(i) .or. dev /= t_device(i) .or. &
+                            ino /= t_inode(i)) cycle
                         quoted_path = quote_path(trim(t_path(i)))
                         write (line, '(i0,1x,i0,1x,i0,1x,i0,1x,i0,1x,a,1x,a)', &
                             iostat=ios) t_mtime(i), t_ctime(i), &
                             t_size(i), t_device(i), t_inode(i), trim(t_hash(i)), &
                             trim(quoted_path)
                         if (ios /= 0) exit
-                        call write_record(fd, trim(line)//achar(10), ios)
-                        if (ios /= 0) exit
+                        block = block//trim(line)//achar(10)
+                        if (len(block) >= 65536) then
+                            call write_record(fd, block, ios)
+                            if (ios /= 0) exit
+                            block = ''
+                        end if
                     end do
+                    if (ios == 0 .and. len(block) > 0) call write_record(fd, block, ios)
                     close_rc = fo_c_close(fd)
                     if (ios == 0 .and. close_rc == 0_c_int) then
                         if (rename_file(tmp, file)) then

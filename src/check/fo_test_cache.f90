@@ -11,7 +11,8 @@ module fo_test_cache
     !! can never be reused. An unknown or global input (incomplete
     !! inventory, no model digest, no toolchain or driver identity) leaves
     !! the digest empty: the case always runs.
-    use fx_hash, only: sha256_file, sha256_string
+    use fx_hash, only: sha256_string
+    use fo_stat_memo, only: memo_hash_file
     use fo_build_backend, only: backend_t
     use fo_project_model, only: project_model_t, model_selection_t, model_find_case
     use fo_project_load, only: project_run_cases
@@ -140,7 +141,8 @@ contains
         digests = ''
         call process_self_executable(executable, found)
         if (.not. found) return
-        call sha256_file(trim(executable), driver, ierr)
+        ! Hashing the whole driver image costs more than the rest of a warm run.
+        call memo_hash_file(trim(executable), driver, ierr)
         if (ierr /= 0) return
         call case_identity_capture(b, driver, flags, generation, ok, configured=.true.)
         if (.not. ok) return
