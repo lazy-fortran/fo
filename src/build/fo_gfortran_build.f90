@@ -44,7 +44,8 @@ module fo_gfortran_build
         read_text_file, read_text_file_alloc, clean_root_build_artifacts
     use fo_process, only: process_run_logged, process_last_run_meter, &
         process_run_argv_logged, argv_push, argv_push_split, &
-        argv_push_split_nl, process_detect_nproc, process_setenv_default
+        argv_push_split_nl, process_detect_nproc, process_setenv_default, &
+        process_start_argv_logged, process_poll_pid, process_cancel_pid
     use fo_lock, only: lock_check
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_append_file, &
         fs_delete_suffix, fs_collect_files, fs_collect_mod_dirs, fs_copy_exec, &
@@ -194,6 +195,25 @@ module fo_gfortran_build
     !! Memory admission of the running test team (#364): budget and the sum
     !! of the reservations of the cases that run, in kB.
     integer(8), save :: memory_budget_kb = 0, memory_in_use_kb = 0
+
+
+    character(len=*), parameter :: ARCHIVE_ENVIRONMENT = 'ZERO_AR_DATE=1'
+
+    !! One ar run: its inputs, its private stage and, once started, its pid.
+    type :: archive_job_t
+        logical :: started = .false.
+        integer :: pid = 0
+        integer :: n_objects = 0
+        integer :: cache_rc = 1
+        character(len=:), allocatable :: key, objects_text, final_path
+        character(len=:), allocatable :: stage_dir, stage_archive, ready_archive, ar_log
+        character(len=HASH_LEN) :: archive_action = ''
+        character(len=512), allocatable :: objects(:)
+        type(cache_t) :: archive_cache
+    end type archive_job_t
+
+    !! The library archive started while the program units still compile.
+    type(archive_job_t), save :: pending_archive
 
 contains
 
@@ -1146,7 +1166,10 @@ contains
             mod_dir, obj_dir, dep_includes, n_dep_includes, dep_objs, n_dep_objs, lf, &
             src_objs, n_src_objs, is_prog_arr, exitcode, nc, &
             flag_text, compiler, want_apps, config, use_cache)
-        if (exitcode /= 0) return
+        if (exitcode /= 0) then
+            call archive_abandon(pending_archive)
+            return
+        end if
 
         if (present(n_compiled)) n_compiled = nc
 
@@ -1163,8 +1186,24 @@ contains
         end if
         if (present(apps_ready)) apps_ready = want_apps
         if (present(cached_test_dir)) cached_test_dir = config%test_dir
+        call settle_pending_archive(exitcode == 0)
         call memo_save()
     end subroutine gfortran_build
+
+    subroutine settle_pending_archive(keep)
+        !! A started archive nobody collected is published (keep) or dropped,
+        !! so no ar or staging directory outlives the build.
+        logical, intent(in) :: keep
+        character(len=1024) :: archive_path
+        integer :: exitcode
+
+        if (.not. pending_archive%started) return
+        if (keep) then
+            call archive_finish(pending_archive, '', archive_path, exitcode)
+        else
+            call archive_abandon(pending_archive)
+        end if
+    end subroutine settle_pending_archive
 
     subroutine validate_native_deps(project_dir, exitcode)
         character(len=*), intent(in) :: project_dir
@@ -2490,9 +2529,8 @@ contains
         type(include_closure_t) :: closure
         type(key_inputs_memo_t) :: key_memo
         character(len=HASH_LEN) :: module_files
-        character(len=HASH_LEN) :: post_key
         integer :: action_index
-        logical :: post_complete, with_actions
+        logical :: with_actions
         type(scan_unit_t), allocatable :: units_a(:), units_b(:), units_c(:)
         type(scan_unit_t), allocatable :: all_units(:)
         integer :: na, nb, nc, n_all, i, ii, ierr, node_id, declared_index
@@ -2515,12 +2553,11 @@ contains
         integer :: n_compdb
         type(resolved_src_t) :: deps(MAX_RESOLVED)
         integer :: n_deps_resolved
-        integer :: ii_failed, n_store
+        integer :: ii_failed, last_lib_level
 
         type(cache_t) :: c
         integer :: cache_ierr
         character(len=HASH_LEN), allocatable :: old_mod_keys(:), new_mod_keys(:)
-        character(len=HASH_LEN) :: output_id
         integer, allocatable :: compile_nodes(:)
         character(len=HASH_LEN), allocatable :: compile_keys(:)
         integer, allocatable :: level_nodes(:)
@@ -2785,8 +2822,19 @@ contains
         end do
         call progress_begin('build', total_source)
 
+        ! The library archive needs only the library units; it is built while
+        ! the levels that hold nothing but programs still compile.
+        last_lib_level = -1
+        do i = 1, n_order
+            node_id = topo_order(i)
+            if (len_trim(filenames(node_id)) == 0 .or. is_test_arr(node_id)) cycle
+            if (.not. is_prog(node_id)) last_lib_level = max(last_lib_level, node_levels(i))
+        end do
+
         if (cache_ierr == 0) then
             do lvl = 0, n_levels - 1
+                if (lvl == last_lib_level + 1 .and. lvl > 0 .and. &
+                    .not. present(declared_units)) call start_library_archive()
                 n_compile = 0
                 n_level = 0
                 compile_exits = 0
@@ -2912,6 +2960,8 @@ contains
                         exact_flags=present(declared_flags), &
                         compiler=node_compiler(node_id)%s, &
                         relocatable=node_relocatable(node_id))
+                    ! Publishing right away overlaps it with the other compiles.
+                    if (compile_exits(ii) == 0) call publish_unit(ii)
                     call progress_step()
                 end do
                 !$omp end parallel do
@@ -2935,6 +2985,7 @@ contains
                         exact_flags=present(declared_flags), &
                         compiler=node_compiler(node_id)%s, &
                         relocatable=node_relocatable(node_id))
+                    if (compile_exits(ii) == 0) call publish_unit(ii)
                 end do
 
                 do ii = 1, n_compile
@@ -2952,43 +3003,6 @@ contains
                         exit
                     end if
                 end do
-                n_store = n_compile
-                if (ii_failed > 0) n_store = ii_failed - 1
-                ! Interface keys and cache publication of one level are
-                ! independent per unit; serially they were the build's tail.
-                !$omp parallel do if(n_store > 1) num_threads(max(1, min(n_store, &
-                !$omp native_jobs()))) schedule(dynamic, 1) &
-                !$omp private(node_id, obj_path, post_key, post_complete, output_id, &
-                !$omp cache_ierr)
-                do ii = 1, n_store
-                    node_id = compile_nodes(ii)
-                    call make_obj_path(filenames(node_id), project_dir, obj_dir, &
-                        obj_path)
-                    call get_interface_key(interfaces(node_id), &
-                        node_mod_dir(node_id)%s, new_mod_keys(node_id))
-                    if (len(node_depfile(node_id)%s) > 0 .and. &
-                        len_trim(compile_keys(ii)) > 0) then
-                        ! The compiler just wrote the headers this source
-                        ! includes; the action is keyed by their content.
-                        call unit_cache_key(all_units, n_all, dag, &
-                            filenames(node_id), new_mod_keys, &
-                            node_dirs(node_id)%d, node_mod_dir(node_id)%s, &
-                            compiler, node_key_text(node_id)%s, &
-                            node_depfile(node_id)%s, &
-                            post_key, post_complete)
-                        if (post_complete) compile_keys(ii) = post_key
-                    end if
-                    if (len_trim(compile_keys(ii)) > 0 .and. &
-                        smod_cacheable(node_id)) then
-                        call cache_store_action(c, compile_keys(ii), obj_path, &
-                            node_mod_dir(node_id)%s, &
-                            interfaces(node_id)%modules, output_id, cache_ierr, &
-                            smod_names=interfaces(node_id)%submodules)
-                    end if
-                    call ledger_write(obj_path, compile_keys(ii), interfaces(node_id), &
-                        node_mod_dir(node_id)%s, new_mod_keys(node_id))
-                end do
-                !$omp end parallel do
                 do ii = 1, n_compile
                     call delete_tmpfile(per_logs(ii))
                 end do
@@ -3089,6 +3103,72 @@ contains
 
         call compile_dep_c_sources(deps, n_deps_resolved, project_dir, obj_dir, &
             log_file, src_objs, n_src_objs, exitcode, is_prog_arr)
+
+    contains
+
+        subroutine start_library_archive()
+            !! The archive link_app_binaries asks for: every selected library
+            !! object in topological order, keyed like the link.
+            character(len=512), allocatable :: lib_objs(:)
+            character(len=512) :: obj_path
+            character(len=HASH_LEN) :: base_digest
+            integer :: k, node, n_lib
+
+            allocate (lib_objs(MAX_SRC_OBJS))
+            n_lib = 0
+            do k = 1, n_order
+                node = topo_order(k)
+                if (len_trim(filenames(node)) == 0 .or. is_test_arr(node)) cycle
+                if (is_prog(node)) cycle
+                if (.not. include_apps .and. (source_is_in_dir(filenames(node), &
+                    project_dir, app_dir) .or. source_is_in_dir(filenames(node), &
+                    project_dir, example_dir))) cycle
+                if (n_lib == MAX_SRC_OBJS) exit
+                call make_obj_path(filenames(node), project_dir, obj_dir, obj_path)
+                n_lib = n_lib + 1
+                lib_objs(n_lib) = obj_path
+            end do
+            if (n_lib == 0) return
+            call link_base_digest(project_dir, lib_objs, n_lib, dep_objs, n_dep_objs, &
+                config%link_libs, config%n_link_libs, base_digest)
+            call archive_objects_start(project_dir, lib_objs, n_lib, base_digest)
+        end subroutine start_library_archive
+
+        subroutine publish_unit(ii)
+            !! Interface key, cache publication and ledger of compiled unit ii;
+            !! independent per unit, so workers run it concurrently.
+            integer, intent(in) :: ii
+            character(len=512) :: obj_path
+            character(len=HASH_LEN) :: post_key
+            character(len=HASH_LEN) :: output_id, object_hash
+            logical :: post_complete
+            integer :: node_id, cache_ierr
+
+            node_id = compile_nodes(ii)
+            call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
+            call get_interface_key(interfaces(node_id), node_mod_dir(node_id)%s, &
+                new_mod_keys(node_id))
+            if (len(node_depfile(node_id)%s) > 0 .and. &
+                len_trim(compile_keys(ii)) > 0) then
+                ! The compiler just wrote the headers this source includes;
+                ! the action is keyed by their content.
+                call unit_cache_key(all_units, n_all, dag, filenames(node_id), &
+                    new_mod_keys, node_dirs(node_id)%d, node_mod_dir(node_id)%s, &
+                    compiler, node_key_text(node_id)%s, node_depfile(node_id)%s, &
+                    post_key, post_complete)
+                if (post_complete) compile_keys(ii) = post_key
+            end if
+            if (len_trim(compile_keys(ii)) > 0 .and. smod_cacheable(node_id)) then
+                call cache_store_action(c, compile_keys(ii), obj_path, &
+                    node_mod_dir(node_id)%s, interfaces(node_id)%modules, output_id, &
+                    cache_ierr, smod_names=interfaces(node_id)%submodules)
+            end if
+            call ledger_write(obj_path, compile_keys(ii), interfaces(node_id), &
+                node_mod_dir(node_id)%s, new_mod_keys(node_id))
+            ! The link key hashes every library object after the last compile;
+            ! hashing it here moves that work into the parallel phase.
+            call hash_mod_file(obj_path, object_hash)
+        end subroutine publish_unit
     end subroutine compile_sources
 
     logical function app_program_selected(source, project_dir, app_dir, config) &
@@ -5336,59 +5416,163 @@ contains
 
     subroutine archive_objects(project_dir, objects, n_objects, archive_path, &
             log_file, exitcode, content_key)
+        !! The archive of objects: a cached one, the one an earlier
+        !! archive_objects_start began for the same content key, or a new one.
         character(len=*), intent(in) :: project_dir, log_file
         character(len=512), intent(in) :: objects(:)
         integer, intent(in) :: n_objects
         character(len=*), intent(out) :: archive_path
         integer, intent(out) :: exitcode
         character(len=*), intent(in), optional :: content_key
+        type(archive_job_t) :: job
+        character(len=:), allocatable :: key
+
+        key = ''
+        if (present(content_key)) key = trim(content_key)
+        if (pending_archive%started) then
+            call move_archive_job(pending_archive, job)
+            if (job%key == key .and. len(key) > 0 .and. &
+                job%objects_text == objects_text(objects, n_objects)) then
+                call archive_finish(job, log_file, archive_path, exitcode)
+                return
+            end if
+            call archive_abandon(job)
+        end if
+        call archive_begin(project_dir, objects, n_objects, key, log_file, job, &
+            archive_path, exitcode)
+        if (exitcode /= 0 .or. len_trim(archive_path) > 0) return
+        call archive_finish(job, log_file, archive_path, exitcode)
+    end subroutine archive_objects
+
+    subroutine archive_objects_start(project_dir, objects, n_objects, content_key)
+        !! Start archiving objects in the background; the archive_objects call
+        !! with the same objects and key collects it. A cached archive needs
+        !! no job.
+        character(len=*), intent(in) :: project_dir, content_key
+        character(len=512), intent(in) :: objects(:)
+        integer, intent(in) :: n_objects
+        character(len=512) :: archive_path
+        integer :: exitcode
+
+        if (pending_archive%started) call archive_abandon(pending_archive)
+        if (len_trim(content_key) == 0) return
+        call archive_begin(project_dir, objects, n_objects, trim(content_key), '', &
+            pending_archive, archive_path, exitcode)
+        if (exitcode /= 0 .or. len_trim(archive_path) > 0) &
+            pending_archive%started = .false.
+    end subroutine archive_objects_start
+
+    function objects_text(objects, n_objects) result(text)
+        character(len=512), intent(in) :: objects(:)
+        integer, intent(in) :: n_objects
+        character(len=:), allocatable :: text
+        integer :: i
+
+        text = ''
+        do i = 1, n_objects
+            text = text//trim(objects(i))//achar(10)
+        end do
+    end function objects_text
+
+    subroutine move_archive_job(from, to)
+        type(archive_job_t), intent(inout) :: from
+        type(archive_job_t), intent(out) :: to
+
+        to = from
+        from%started = .false.
+        from%pid = 0
+    end subroutine move_archive_job
+
+    subroutine archive_abandon(job)
+        !! Wait for an unwanted job and remove its staging directory.
+        type(archive_job_t), intent(inout) :: job
+        integer :: exitcode
+
+        if (.not. job%started) return
+        call archive_wait(job, exitcode)
+        call fs_remove_tree(job%stage_dir)
+        call delete_tmpfile(job%ar_log)
+        job%started = .false.
+    end subroutine archive_abandon
+
+    subroutine archive_wait(job, exitcode)
+        !! The exit status of the job's ar, cancelled after the build timeout.
+        type(archive_job_t), intent(in) :: job
+        integer, intent(out) :: exitcode
+        integer(int64) :: start, now, rate
+        integer :: pause_ms, cancel_status
+        logical :: done
+
+        call system_clock(start, rate)
+        pause_ms = 1
+        do
+            call process_poll_pid(job%pid, done, exitcode)
+            if (done) return
+            call system_clock(now)
+            if (now - start > int(build_timeout_seconds(), int64)*rate) then
+                call process_cancel_pid(job%pid, cancel_status)
+                exitcode = 124
+                return
+            end if
+            call fs_sleep_ms(pause_ms)
+            pause_ms = min(2*pause_ms, 20)
+        end do
+    end subroutine archive_wait
+
+    subroutine archive_begin(project_dir, objects, n_objects, content_key, log_file, &
+            job, archive_path, exitcode)
+        !! A cached archive in archive_path, or a started ar job.
+        character(len=*), intent(in) :: project_dir, content_key, log_file
+        character(len=512), intent(in) :: objects(:)
+        integer, intent(in) :: n_objects
+        type(archive_job_t), intent(out) :: job
+        character(len=*), intent(out) :: archive_path
+        integer, intent(out) :: exitcode
 
         character(len=:), allocatable :: packed
-        character(len=512) :: archive_dir, final_path
-        character(len=1024) :: stage_dir, stage_archive, ready_archive
-        integer :: i, n_args, reserve_rc, rename_rc
+        character(len=512) :: archive_dir
+        character(len=1024) :: stage_dir, ar_log
+        integer :: i, n_args, reserve_rc
         logical :: exists, members_ok
-        type(cache_t) :: archive_cache
-        character(len=HASH_LEN) :: archive_action
         character(len=512) :: archive_key_parts(3)
-        character(len=*), parameter :: archive_environment = 'ZERO_AR_DATE=1'
-        integer :: cache_rc, store_rc
-        character(len=1024) :: store_msg
 
         archive_path = ''
         exitcode = 0
+        job%key = content_key
+        job%objects_text = objects_text(objects, n_objects)
+        job%n_objects = n_objects
+        allocate (job%objects(n_objects))
+        job%objects = objects(:n_objects)
         if (n_objects < 1) return
         archive_dir = trim(project_dir)//'/build/fo/lib'
         call fs_make_dir(archive_dir)
-        final_path = ''
-        cache_rc = 1
-        archive_action = ''
-        if (present(content_key)) then
-            if (len_trim(content_key) > 0) then
-                final_path = trim(archive_dir)//'/objects_'// &
-                    content_key(1:min(32, len_trim(content_key)))//'.a'
-                archive_key_parts(1) = 'fo-archive-2:'//archive_environment
-                archive_key_parts(2) = content_key
-                archive_key_parts(3) = compiler_tool_key('ar')
-                archive_action = cache_digest(archive_key_parts, 3)
-                call cache_init(archive_cache, cache_rc)
-                inquire (file=trim(final_path), exist=exists)
-                if (exists) then
-                    members_ok = .false.
-                    if (cache_rc == 0) then
-                        ! The complete artifact digest must match a receipt from
-                        ! a validated private stage for this object-vector/tool
-                        ! action. Avoid spawning ar once for every member.
-                        call cache_binary_matches(archive_cache, archive_action, &
-                            final_path, members_ok)
-                    else
-                        members_ok = fs_archive_matches(final_path, &
-                            objects(:n_objects))
-                    end if
-                    if (members_ok) then
-                        archive_path = final_path
-                        return
-                    end if
+        job%final_path = ''
+        job%cache_rc = 1
+        job%archive_action = ''
+        if (len(content_key) > 0) then
+            job%final_path = trim(archive_dir)//'/objects_'// &
+                content_key(1:min(32, len(content_key)))//'.a'
+            archive_key_parts(1) = 'fo-archive-2:'//ARCHIVE_ENVIRONMENT
+            archive_key_parts(2) = content_key
+            archive_key_parts(3) = compiler_tool_key('ar')
+            job%archive_action = cache_digest(archive_key_parts, 3)
+            call cache_init(job%archive_cache, job%cache_rc)
+            inquire (file=job%final_path, exist=exists)
+            if (exists) then
+                members_ok = .false.
+                if (job%cache_rc == 0) then
+                    ! The complete artifact digest must match a receipt from
+                    ! a validated private stage for this object-vector/tool
+                    ! action. Avoid spawning ar once for every member.
+                    call cache_binary_matches(job%archive_cache, job%archive_action, &
+                        job%final_path, members_ok)
+                else
+                    members_ok = fs_archive_matches(job%final_path, &
+                        objects(:n_objects))
+                end if
+                if (members_ok) then
+                    archive_path = job%final_path
+                    return
                 end if
             end if
         end if
@@ -5404,76 +5588,100 @@ contains
             if (reserve_rc < 0) exit
         end do
         if (reserve_rc /= 0) then
-            call append_artifact_error(log_file, &
+            if (len(log_file) > 0) call append_artifact_error(log_file, &
                 'fo: could not reserve archive staging directory')
             exitcode = 1
             return
         end if
-        stage_archive = trim(stage_dir)//'/archive.tmp.a'
-        ready_archive = trim(stage_dir)//'/archive.a'
+        job%stage_dir = trim(stage_dir)
+        job%stage_archive = trim(stage_dir)//'/archive.tmp.a'
+        job%ready_archive = trim(stage_dir)//'/archive.a'
+        call make_tmpfile('fo_archive', ar_log)
+        job%ar_log = trim(ar_log)
         n_args = 0
         call argv_push(packed, n_args, 'ar')
         call argv_push(packed, n_args, 'rcs')
-        call argv_push(packed, n_args, trim(stage_archive))
+        call argv_push(packed, n_args, job%stage_archive)
         do i = 1, n_objects
             call argv_push(packed, n_args, objects(i))
         end do
-        call process_run_argv_logged(project_dir, packed, n_args, log_file, &
-            .true., build_timeout_seconds(), exitcode, &
-            env_extra=archive_environment)
+        call process_start_argv_logged(project_dir, packed, n_args, job%ar_log, &
+            job%pid, exitcode, env_extra=ARCHIVE_ENVIRONMENT)
         if (exitcode /= 0) then
-            call fs_remove_tree(trim(stage_dir))
-            archive_path = ''
+            call fs_remove_tree(job%stage_dir)
+            call delete_tmpfile(job%ar_log)
             return
         end if
-        members_ok = fs_archive_matches(stage_archive, objects(:n_objects))
+        job%started = .true.
+    end subroutine archive_begin
+
+    subroutine archive_finish(job, log_file, archive_path, exitcode)
+        !! Wait for the ar job, validate and record its archive, and publish it.
+        type(archive_job_t), intent(inout) :: job
+        character(len=*), intent(in) :: log_file
+        character(len=*), intent(out) :: archive_path
+        integer, intent(out) :: exitcode
+
+        integer :: rename_rc, store_rc
+        logical :: members_ok
+        character(len=1024) :: store_msg
+
+        archive_path = ''
+        call archive_wait(job, exitcode)
+        job%started = .false.
+        if (len_trim(log_file) > 0) call append_log_file(job%ar_log, log_file)
+        call delete_tmpfile(job%ar_log)
+        if (exitcode /= 0) then
+            call fs_remove_tree(job%stage_dir)
+            return
+        end if
+        members_ok = fs_archive_matches(job%stage_archive, job%objects(:job%n_objects))
         if (.not. members_ok) then
-            call append_artifact_error(log_file, &
+            if (len_trim(log_file) > 0) call append_artifact_error(log_file, &
                 'fo: archiver output does not contain the expected object members')
-            call fs_remove_tree(trim(stage_dir))
-            archive_path = ''
+            call fs_remove_tree(job%stage_dir)
             exitcode = 1
             return
         end if
-        if (cache_rc == 0) then
+        if (job%cache_rc == 0) then
             ! Record only this producer's private bytes: a peer may replace the
             ! public pathname immediately after an independent validation.
-            call cache_store_binary(archive_cache, archive_action, stage_archive, store_rc)
+            call cache_store_binary(job%archive_cache, job%archive_action, &
+                job%stage_archive, store_rc)
             if (store_rc /= 0) then
-                write (store_msg, '(a,i0,a)') 'fo: could not record validated archive action (store status ', &
-                    store_rc, ') in cache '//trim(archive_cache%root_dir)
-                call append_artifact_error(log_file, trim(store_msg))
-                call fs_remove_tree(trim(stage_dir))
+                write (store_msg, '(a,i0,a)') 'fo: could not record validated '// &
+                    'archive action (store status ', store_rc, ') in cache '// &
+                    trim(job%archive_cache%root_dir)
+                if (len_trim(log_file) > 0) call append_artifact_error(log_file, trim(store_msg))
+                call fs_remove_tree(job%stage_dir)
                 exitcode = 1
                 return
             end if
         end if
-        rename_rc = fs_rename(trim(stage_archive), trim(ready_archive))
+        rename_rc = fs_rename(job%stage_archive, job%ready_archive)
         if (rename_rc /= 0) then
-            call append_artifact_error(log_file, 'fo: could not publish staged archive')
-            call fs_remove_tree(trim(stage_dir))
-            archive_path = ''
+            if (len_trim(log_file) > 0) call append_artifact_error(log_file, 'fo: could not publish staged archive')
+            call fs_remove_tree(job%stage_dir)
             exitcode = 1
             return
         end if
-        if (len_trim(final_path) > 0) then
-            rename_rc = fs_rename(trim(ready_archive), trim(final_path))
+        if (len(job%final_path) > 0) then
+            rename_rc = fs_rename(job%ready_archive, job%final_path)
             if (rename_rc /= 0) then
-                call append_artifact_error(log_file, &
+                if (len_trim(log_file) > 0) call append_artifact_error(log_file, &
                     'fo: could not publish cached archive')
-                call fs_remove_tree(trim(stage_dir))
-                archive_path = ''
+                call fs_remove_tree(job%stage_dir)
                 exitcode = 1
                 return
             end if
-            call fs_remove_tree(trim(stage_dir))
-            archive_path = final_path
+            call fs_remove_tree(job%stage_dir)
+            archive_path = job%final_path
         else
             ! The caller links this completed process-owned archive and removes
             ! its staging directory after the link finishes.
-            archive_path = ready_archive
+            archive_path = job%ready_archive
         end if
-    end subroutine archive_objects
+    end subroutine archive_finish
 
     subroutine archive_member_name(path, member)
         character(len=*), intent(in) :: path
