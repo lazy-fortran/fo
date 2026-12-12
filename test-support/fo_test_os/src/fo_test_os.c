@@ -293,14 +293,25 @@ int fo_test_mkdirs(const char *path) {
     return 0;
 }
 
+/* A failed removal names its operation, path and error, so a fixture that
+   cannot be cleaned up says what still occupies it. */
+static int removal_failed(const char *operation, const char *path) {
+    int saved = errno;
+    fprintf(stderr, "fo_test_remove_tree: %s %s: %s\n", operation, path, strerror(saved));
+    errno = saved;
+    return -1;
+}
+
 static int remove_one(const char *path) {
     struct stat info;
-    if (lstat(path, &info) != 0) return errno == ENOENT ? 0 : -1;
-    if (!S_ISDIR(info.st_mode) || S_ISLNK(info.st_mode)) return unlink(path);
+    if (lstat(path, &info) != 0) return errno == ENOENT ? 0 : removal_failed("lstat", path);
+    if (!S_ISDIR(info.st_mode) || S_ISLNK(info.st_mode))
+        return unlink(path) == 0 || errno == ENOENT ? 0 : removal_failed("unlink", path);
     /* Fixture snapshots deliberately remove directory write permission. */
-    if (chmod(path, info.st_mode | S_IRUSR | S_IWUSR | S_IXUSR) != 0) return -1;
+    if (chmod(path, info.st_mode | S_IRUSR | S_IWUSR | S_IXUSR) != 0)
+        return removal_failed("chmod", path);
     DIR *directory = opendir(path);
-    if (directory == NULL) return -1;
+    if (directory == NULL) return removal_failed("opendir", path);
     struct dirent *entry;
     int result = 0;
     while ((entry = readdir(directory)) != NULL) {
@@ -314,7 +325,17 @@ static int remove_one(const char *path) {
         if (result != 0) break;
     }
     if (closedir(directory) != 0) result = -1;
-    if (result == 0 && rmdir(path) != 0) result = -1;
+    if (result == 0 && rmdir(path) != 0) {
+        /* Name what appeared after the directory was read. */
+        DIR *again = opendir(path);
+        if (again != NULL) {
+            while ((entry = readdir(again)) != NULL)
+                if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+                    fprintf(stderr, "fo_test_remove_tree: still in %s: %s\n", path, entry->d_name);
+            closedir(again);
+        }
+        result = removal_failed("rmdir", path);
+    }
     return result;
 }
 
