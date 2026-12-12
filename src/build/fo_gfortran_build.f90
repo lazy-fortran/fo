@@ -62,7 +62,7 @@ module fo_gfortran_build
     use fo_capabilities, only: compiler_supports_section_splitting
     use fo_external_modules, only: collect_external_module_dirs
     use fo_build_stamp, only: build_stamp_matches, build_stamp_quick_matches, &
-        build_stamp_save
+        build_stamp_save, build_stamp_prepared
     use fo_compiler_memo, only: compiler_memo_load, compiler_memo_save
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_long_long, &
         c_size_t
@@ -982,7 +982,7 @@ contains
     end function native_jobs
 
     subroutine gfortran_build(project_dir, log_file, exitcode, n_compiled, flags, &
-            compiler_id, use_cache, up_to_date, tests_ready, build_apps, apps_ready, &
+            compiler_id, use_cache, up_to_date, tests_level, build_apps, apps_ready, &
             cached_test_dir)
         character(len=*), intent(in) :: project_dir, log_file
         integer, intent(out) :: exitcode
@@ -990,7 +990,8 @@ contains
         character(len=*), intent(in), optional :: flags
         character(len=*), intent(in), optional :: compiler_id
         logical, intent(in), optional :: use_cache
-        logical, intent(out), optional :: up_to_date, tests_ready
+        logical, intent(out), optional :: up_to_date
+        integer, intent(out), optional :: tests_level
         logical, intent(in), optional :: build_apps
         logical, intent(out), optional :: apps_ready
         character(len=*), intent(out), optional :: cached_test_dir
@@ -1007,13 +1008,14 @@ contains
         character(len=512) :: stamp_flags, stamp_request_flags
         character(len=512), allocatable :: stamp_roots(:)
         character(len=256) :: lock_message
-        logical :: lock_ok, stamp_ok, stamp_hit, allow_cache, stamp_tests_ready
+        logical :: lock_ok, stamp_ok, stamp_hit, allow_cache
+        integer :: stamp_tests_level
         logical :: want_apps, stamp_apps_ready
         integer :: n_stamp_roots
 
         lf = log_file
         if (present(up_to_date)) up_to_date = .false.
-        if (present(tests_ready)) tests_ready = .false.
+        if (present(tests_level)) tests_level = 0
         if (present(apps_ready)) apps_ready = .false.
         if (present(cached_test_dir)) cached_test_dir = ''
         if (len_trim(lf) == 0) lf = '/dev/null'
@@ -1036,19 +1038,19 @@ contains
         if (allow_cache) then
             call build_stamp_quick_matches(project_dir, compiler, &
                 stamp_request_flags, &
-                stamp_hit, stamp_tests_ready, stamp_apps_ready, stamp_test_dir)
+                stamp_hit, stamp_tests_level, stamp_apps_ready, stamp_test_dir)
             ! A tree built with flags for the CPU of its host, which the
             ! manifest may hold, is up to date only on such a host.
             if (.not. stamp_hit) call build_stamp_quick_matches(project_dir, &
                 compiler, stamp_mode('=native')//request_key_flags(request_flags), &
-                stamp_hit, stamp_tests_ready, stamp_apps_ready, stamp_test_dir)
+                stamp_hit, stamp_tests_level, stamp_apps_ready, stamp_test_dir)
         end if
         if (stamp_hit .and. want_apps .and. .not. stamp_apps_ready) &
             stamp_hit = .false.
         if (stamp_hit) then
             if (present(n_compiled)) n_compiled = 0
             if (present(up_to_date)) up_to_date = .true.
-            if (present(tests_ready)) tests_ready = stamp_tests_ready
+            if (present(tests_level)) tests_level = stamp_tests_level
             if (present(apps_ready)) apps_ready = stamp_apps_ready
             if (present(cached_test_dir)) cached_test_dir = stamp_test_dir
             exitcode = 0
@@ -1123,7 +1125,7 @@ contains
         stamp_hit = .false.
         if (allow_cache .and. stamp_ok) then
             call build_stamp_matches(project_dir, compiler, stamp_flags, stamp_roots, &
-                n_stamp_roots, stamp_hit, stamp_tests_ready, stamp_apps_ready, &
+                n_stamp_roots, stamp_hit, stamp_tests_level, stamp_apps_ready, &
                 stamp_test_dir)
         end if
         if (stamp_hit .and. want_apps .and. .not. stamp_apps_ready) &
@@ -1131,7 +1133,7 @@ contains
         if (stamp_hit) then
             if (present(n_compiled)) n_compiled = 0
             if (present(up_to_date)) up_to_date = .true.
-            if (present(tests_ready)) tests_ready = stamp_tests_ready
+            if (present(tests_level)) tests_level = stamp_tests_level
             if (present(apps_ready)) apps_ready = stamp_apps_ready
             if (present(cached_test_dir)) cached_test_dir = stamp_test_dir
             exitcode = 0
@@ -1156,7 +1158,7 @@ contains
         end if
         if (exitcode == 0 .and. allow_cache .and. stamp_ok) then
             call build_stamp_save(project_dir, compiler, stamp_flags, &
-                stamp_request_flags, stamp_roots, n_stamp_roots, .false., want_apps, &
+                stamp_request_flags, stamp_roots, n_stamp_roots, 0, want_apps, &
                 config%test_dir)
         end if
         if (present(apps_ready)) apps_ready = want_apps
@@ -1270,6 +1272,8 @@ contains
         character(len=128) :: no_names(1)
         logical :: slow, build_current, tests_current, apps_current
         logical :: target_outputs_ready
+        integer :: tests_level, saved_level
+        character(len=:), allocatable :: prepared
 
         lf = log_file
         if (len_trim(lf) == 0) lf = '/dev/null'
@@ -1288,18 +1292,25 @@ contains
         ! removed and the tests that do not need them still run.
         call gfortran_build(project_dir, lf, exitcode, flags=flag_text, &
             use_cache=use_cache, up_to_date=build_current, &
-            tests_ready=tests_current, &
+            tests_level=tests_level, &
             build_apps=.true., apps_ready=apps_current, cached_test_dir=test_dir)
         if (exitcode /= 0) then
             call gfortran_build(project_dir, lf, exitcode, flags=flag_text, &
                 use_cache=use_cache, up_to_date=build_current, &
-                tests_ready=tests_current, &
+                tests_level=tests_level, &
                 build_apps=.false., apps_ready=apps_current, cached_test_dir=test_dir)
             if (exitcode /= 0) return
             call remove_stale_apps(project_dir, request_flags)
             apps_current = .false.
         end if
 
+        ! A run without slow tests needs only the non-slow ones prepared, and
+        ! named tests only themselves.
+        tests_current = tests_level == 2 .or. (tests_level == 1 .and. .not. slow)
+        prepared = ''
+        if (build_current) call build_stamp_prepared(project_dir, prepared)
+        if (build_current .and. .not. tests_current .and. n_sel > 0) &
+            tests_current = all_listed(names(1:n_sel), prepared)
         bin_dir = native_output_dir(project_dir, request_flags, 'bin')
         if (build_current .and. tests_current) then
             if (n_sel > 0) then
@@ -1347,9 +1358,18 @@ contains
                 no_names, 0, slow, exitcode, n_compiled, &
                 flags=flag_text, use_cache=use_cache)
         end if
+        ! Unchanged inputs keep what was prepared before; changed ones start
+        ! from what this run prepared.
+        saved_level = prepared_tests_level(n_sel, slow)
+        if (build_current) then
+            saved_level = max(saved_level, tests_level)
+        else
+            prepared = ''
+        end if
+        if (n_sel > 0) prepared = prepared//new_names(names(1:n_sel), prepared)
         if (exitcode == 0) call refresh_build_stamp(project_dir, flag_text, &
-            request_flags, n_sel == 0 .and. slow, apps_current, &
-            config%test_dir, use_cache)
+            request_flags, saved_level, apps_current, &
+            config%test_dir, use_cache, prepared)
         call memo_save()
     end subroutine gfortran_test
 
@@ -1519,12 +1539,53 @@ contains
         call append_link_library_roots(project_dir, roots, n_roots, ok)
     end subroutine collect_stamp_roots
 
-    subroutine refresh_build_stamp(project_dir, flags, request_flags, tests_ready, &
-            apps_ready, test_dir, use_cache)
+    integer function prepared_tests_level(n_selected, slow) result(level)
+        !! Only a complete preparation certifies every executable of a set;
+        !! named subsets leave other images to their own action checks.
+        integer, intent(in) :: n_selected
+        logical, intent(in) :: slow
+
+        level = 0
+        if (n_selected > 0) return
+        level = 1
+        if (slow) level = 2
+    end function prepared_tests_level
+
+    logical function all_listed(names, list) result(found)
+        !! Every name is a line of list.
+        character(len=*), intent(in) :: names(:), list
+        integer :: i
+
+        found = .true.
+        do i = 1, size(names)
+            if (index(achar(10)//list, achar(10)//trim(names(i))//achar(10)) == 0) then
+                found = .false.
+                return
+            end if
+        end do
+    end function all_listed
+
+    function new_names(names, list) result(text)
+        !! The lines for the names not yet in list or earlier in names.
+        character(len=*), intent(in) :: names(:), list
+        character(len=:), allocatable :: text
+        integer :: i
+
+        text = ''
+        do i = 1, size(names)
+            if (all_listed(names(i:i), list//text)) cycle
+            text = text//trim(names(i))//achar(10)
+        end do
+    end function new_names
+
+    subroutine refresh_build_stamp(project_dir, flags, request_flags, tests_level, &
+            apps_ready, test_dir, use_cache, prepared)
         character(len=*), intent(in) :: project_dir, flags, request_flags
-        logical, intent(in) :: tests_ready, apps_ready
+        integer, intent(in) :: tests_level
+        logical, intent(in) :: apps_ready
         character(len=*), intent(in) :: test_dir
         logical, intent(in), optional :: use_cache
+        character(len=*), intent(in), optional :: prepared
 
         character(len=512) :: compiler, stamp_flags, stamp_request_flags
         character(len=512), allocatable :: roots(:)
@@ -1544,11 +1605,9 @@ contains
         stamp_flags = stamp_mode(compile_key_flags(stamp_flags))// &
             compile_key_flags(stamp_flags)
         call detect_compiler(compiler)
-        ! Only a complete test preparation can certify every executable for
-        ! this source closure. Named or fast-only subsets leave other images
-        ! for their normal compile/link action checks when requested.
         call build_stamp_save(project_dir, compiler, stamp_flags, &
-            stamp_request_flags, roots, n_roots, tests_ready, apps_ready, test_dir)
+            stamp_request_flags, roots, n_roots, tests_level, apps_ready, test_dir, &
+            prepared)
     end subroutine refresh_build_stamp
 
     integer function dispatcher_node(filenames, is_prog, topo_order, n_order, &

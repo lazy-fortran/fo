@@ -21,6 +21,7 @@ module fo_gremlin_context
     use fo_process, only: argv_push, process_cancel_pid, process_poll_pid, &
         process_start_argv_logged, process_self_executable
     use fx_hash, only: sha256_file
+    use fo_compiler_memo, only: compiler_memo_load
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
     use fo_fs, only: fs_find_executable, fs_sleep_ms, fs_tree_fingerprint, fs_rename, &
         fs_path_is_absolute
@@ -261,7 +262,7 @@ contains
             call dep_acquire_sources(project_dir, ierr)
             if (ierr /= 0) return
         end if
-        call capture_toolchain(project_dir, context, ierr, message)
+        call capture_toolchain(project_dir, context, ierr, message, reuse_probe=.true.)
         if (ierr /= 0) return
         if (backend%kind == BACKEND_CMAKE) then
             call cmake_capture_inventory(backend, inventory, ierr, message, flags, &
@@ -427,13 +428,17 @@ contains
         ierr = 0
     end subroutine common_generation_cas_root
 
-    subroutine capture_toolchain(project_dir, context, ierr, message)
+    subroutine capture_toolchain(project_dir, context, ierr, message, reuse_probe)
         !! Compiler identity, flags and environment of a context: the inputs
         !! of the toolchain key of a generation (generation_toolchain_key).
         character(len=*), intent(in) :: project_dir
         type(generation_context_t), intent(out) :: context
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
+        !! Take the version line from the build's compiler memo, keyed by the
+        !! executable's path, size and time, when it has one. Generations
+        !! probe every time.
+        logical, intent(in), optional :: reuse_probe
 
         type(backend_t) :: backend
         type(fpm_config_t), allocatable :: config
@@ -442,7 +447,7 @@ contains
         character(len=PATH_LEN) :: log_file, output_line
         integer :: i, n_args
         integer :: exitcode
-        logical :: found
+        logical :: found, memo_hit
 
         ierr = 0
         message = ''
@@ -475,8 +480,14 @@ contains
             end do
         end if
         call fs_find_executable('gfortran', compiler_path, found)
+        memo_hit = .false.
+        if (found .and. present(reuse_probe)) then
+            if (reuse_probe) call compiler_memo_load('gfortran', output_line, memo_hit)
+        end if
         if (.not. found) then
             context%toolchain = 'gfortran-unresolved'
+        else if (memo_hit) then
+            context%toolchain = trim(compiler_path)//':'//trim(output_line)
         else
             call make_tmpfile('fo-gremlin-compiler', log_file)
             packed = ''
