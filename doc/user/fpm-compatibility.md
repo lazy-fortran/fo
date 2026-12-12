@@ -15,6 +15,14 @@ with its own cache and output. Supported manifest features:
 - the OpenMP metapackage
 - `build.auto-executables = false` with explicit `[[executable]]` selection
 - release, debug and sanitizer profiles
+- `[features]` and `[profiles]` with `--profile NAME` and `--features a,b`: the
+  `default` profile joins debug and release, a custom profile or an explicit
+  feature list stands alone, and a profile the manifest defines replaces fo's
+  built-in profile flags. Compiler- and OS-specific variants apply in fpm's
+  order. A feature may set `flags`, `link-time-flags`, dependencies,
+  preprocessor, `build`, `fortran`, `library` and `install` keys. `c-flags`,
+  `cxx-flags` and feature-declared executables, tests and examples stop with a
+  message, as do the `features` and `profile` keys of a dependency.
 
 `fo run` accepts the fpm-style options `--target`, `--example`, `--profile` and
 `--flag`.

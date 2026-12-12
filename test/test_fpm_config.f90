@@ -2,7 +2,8 @@ program test_fpm_config
     use, intrinsic :: iso_fortran_env, only: output_unit
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, fpm_config_init, &
         fpm_config_allocate, &
-        manifest_test_args, manifest_test_name
+        manifest_test_args, manifest_test_name, fpm_feature_select, &
+        fpm_profile_flags_replaced, fpm_profile_known
     use fo_util, only: make_tmpfile, temporary_root
     use fo_test_harness, only: make_scratch, write_text, remove_tree, run_list, argv
     use fo_fs, only: fs_make_dir, fs_remove_tree
@@ -29,6 +30,7 @@ program test_fpm_config
     call test_flags_with_equals_inline()
     call test_flags_multiline_array()
     call test_preprocess_macros()
+    call test_features_and_profiles()
     call test_per_test_arguments()
     call test_long_test_name()
     call test_unbounded_arrays()
@@ -844,6 +846,71 @@ contains
         end if
         call fs_remove_tree(dir)
     end subroutine test_preprocess_macros
+
+    subroutine test_features_and_profiles()
+        !! fpm's rules: the default profile joins debug and release, a custom
+        !! profile and an explicit feature list stand alone, and a profile the
+        !! manifest defines replaces the built-in profile flags.
+        type(fpm_config_t) :: c
+        integer :: ierr, u
+        character(len=*), parameter :: dir = '/tmp/fo_test_features_and_profiles'
+
+        call fs_make_dir(dir)
+        open (newunit=u, file=dir//'/fpm.toml', status='replace')
+        write (u, '(a)') 'name = "features"'
+        write (u, '(a)') '[features]'
+        write (u, '(a)') 'baseline.preprocess.cpp.macros = ["BASELINE"]'
+        write (u, '(a)') 'fast.flags = "-O2 -g0"'
+        write (u, '(a)') 'fast.preprocess.cpp.macros = ["FAST"]'
+        write (u, '(a)') '[features.par.dependencies]'
+        write (u, '(a)') 'openmp = "*"'
+        write (u, '(a)') '[profiles]'
+        write (u, '(a)') 'default = ["baseline"]'
+        write (u, '(a)') 'turbo = ["fast",'
+        write (u, '(a)') '         "par"]'
+        close (u)
+
+        call fpm_feature_select('', '/nonexistent')
+        call fpm_config_parse(dir, c, ierr)
+        call assert(ierr == 0, 'features: implicit build parses')
+        call assert(has_flag(c, '-DBASELINE') .and. .not. has_flag(c, '-DFAST'), &
+            'features: the implicit build applies only the default profile')
+
+        call fpm_feature_select('turbo', dir)
+        call fpm_config_parse(dir, c, ierr)
+        call assert(ierr == 0, 'features: custom profile parses')
+        call assert(has_flag(c, '-O2') .and. has_flag(c, '-g0') .and. &
+            has_flag(c, '-DFAST') .and. c%openmp, &
+            'features: a custom profile applies its features')
+        call assert(.not. has_flag(c, '-DBASELINE'), &
+            'features: a custom profile leaves out the default profile')
+
+        call fpm_feature_select('+par', dir)
+        call fpm_config_parse(dir, c, ierr)
+        call assert(ierr == 0 .and. c%openmp .and. .not. has_flag(c, '-DFAST') &
+            .and. .not. has_flag(c, '-DBASELINE'), &
+            'features: an explicit list applies exactly its features')
+
+        call fpm_feature_select('nosuch', dir)
+        call fpm_config_parse(dir, c, ierr)
+        call assert(ierr /= 0, 'features: an unknown profile fails the manifest')
+
+        call assert(fpm_profile_known(dir, 'turbo') .and. &
+            .not. fpm_profile_known(dir, 'release'), 'features: defined profiles are known')
+        call assert(fpm_profile_flags_replaced(dir, 'turbo') .and. &
+            .not. fpm_profile_flags_replaced(dir, 'release') .and. &
+            .not. fpm_profile_flags_replaced(dir, ''), &
+            'features: only manifest profiles replace the built-in flags')
+        call fpm_feature_select('', '/nonexistent')
+        call fs_remove_tree(dir)
+    end subroutine test_features_and_profiles
+
+    logical function has_flag(c, flag)
+        type(fpm_config_t), intent(in) :: c
+        character(len=*), intent(in) :: flag
+
+        has_flag = any(c%flags(1:c%n_flags) == flag)
+    end function has_flag
 
     subroutine test_per_test_arguments()
         type(fpm_config_t) :: c

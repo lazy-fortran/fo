@@ -1,7 +1,7 @@
 module fo_fpm_config
     use fx_hash, only: sha256_string
     use fo_fs, only: fs_path_is_absolute, fs_native_path, fs_parent_path, &
-        fs_realpath, fs_identity
+        fs_realpath, fs_identity, fs_os_name
     use, intrinsic :: iso_c_binding, only: c_long_long
     use fo_process, only: process_run_argv_logged, argv_push
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file, &
@@ -11,6 +11,7 @@ module fo_fpm_config
     private
     public :: fpm_dep_t, fpm_exe_t, fpm_config_t
     public :: fpm_config_init, fpm_config_parse, fpm_config_allocate
+    public :: fpm_feature_select, fpm_profile_flags_replaced, fpm_profile_known
     public :: dep_kind, DEP_PATH, DEP_GIT, DEP_REGISTRY
     public :: valid_registry_version
     public :: manifest_exe_name, manifest_test_name, manifest_example_name
@@ -108,6 +109,16 @@ module fo_fpm_config
         integer :: slow_period = 0
         integer :: slow_after = 0
     end type fpm_test_group_t
+
+    !> One [features] property: feature name, platform qualifiers, and the
+    !> manifest table and key it stands for once the feature is active.
+    type :: fpm_feature_entry_t
+        character(len=:), allocatable :: feature, compiler, os, section, key, val
+    end type fpm_feature_entry_t
+
+    type :: fpm_profile_def_t
+        character(len=:), allocatable :: name, features
+    end type fpm_profile_def_t
 
     type :: fpm_config_t
         character(len=1024) :: name = ''
@@ -220,6 +231,8 @@ module fo_fpm_config
         logical :: implicit_typing = .false.
         logical :: implicit_external = .false.
         character(len=7) :: source_form = 'free'
+        type(fpm_feature_entry_t), allocatable :: feature_entries(:)
+        type(fpm_profile_def_t), allocatable :: profile_defs(:)
     end type fpm_config_t
 
 contains
@@ -343,6 +356,9 @@ contains
         c%n_flags = 0
         c%flags = ''
         c%provider_link_flags = .false.
+        if (allocated(c%feature_entries)) deallocate (c%feature_entries)
+        if (allocated(c%profile_defs)) deallocate (c%profile_defs)
+        allocate (c%feature_entries(0), c%profile_defs(0))
         c%n_exes = 0
         if (allocated(c%exes)) deallocate (c%exes)
         if (allocated(c%tests)) deallocate (c%tests)
@@ -498,6 +514,9 @@ contains
                     case ('extra.fo.inputs')
                         config%fo_input_parse_error = &
                             'fixture input fields must be scalar values'
+                    case default
+                        if (feature_table(section)) &
+                            call record_feature_key(section, pending_key, val, config)
                     end select
                 end if
                 cycle
@@ -589,7 +608,11 @@ contains
             case ('fortran')
                 call parse_fortran(key, val, config)
             case default
-                call parse_dependency_subtable(section, key, val, config)
+                if (feature_table(section)) then
+                    call record_feature_key(section, key, val, config)
+                else
+                    call parse_dependency_subtable(section, key, val, config)
+                end if
             end select
         end do
 
@@ -598,6 +621,8 @@ contains
             ierr = 1
             return
         end if
+        if (len_trim(config%manifest_parse_error) == 0) &
+            call apply_features(project_dir, config)
         call validate_extra_fo(config)
         if (len_trim(config%manifest_parse_error) > 0) then
             write (error_unit, '(a)') 'fo: fpm.toml: '// &
@@ -2352,19 +2377,22 @@ contains
               'executable.dependencies', 'example.dependencies', 'executable', 'test', &
               'example', 'preprocess', 'preprocess.cpp', 'library', 'fortran', 'extra')
             return
-        case ('profiles', 'features', 'metapackages')
+        case ('profiles', 'features')
+            return
+        case ('metapackages')
             write (error_unit, '(a)') 'fo: warning: fpm.toml ['//trim(section)// &
                 '] is accepted by fpm but not applied by fo'
             return
         end select
+        if (index(section, 'features.') == 1) return
         if (index(section, 'extra.') == 1) return
         if (index(section, 'dependencies.') == 1 .or. &
             index(section, 'dev-dependencies.') == 1 .or. &
             index(section, 'test.dependencies.') == 1 .or. &
             index(section, 'executable.dependencies.') == 1 .or. &
             index(section, 'example.dependencies.') == 1) return
-        if (index(section, 'profiles.') == 1 .or. index(section, 'features.') == 1 &
-            .or. index(section, 'metapackages.') == 1) then
+        if (index(section, 'profiles.') == 1 .or. &
+            index(section, 'metapackages.') == 1) then
             write (error_unit, '(a)') 'fo: warning: fpm.toml ['//trim(section)// &
                 '] is accepted by fpm but not applied by fo'
             return
@@ -2944,5 +2972,432 @@ contains
         is_space = ch == ' ' .or. ch == char(9) .or. ch == char(10) .or. &
             ch == char(13)
     end function is_space
+
+    ! ---- fpm features and profiles ----
+
+    logical function feature_table(section)
+        character(len=*), intent(in) :: section
+
+        feature_table = trim(section) == 'profiles' .or. trim(section) == 'features' &
+            .or. index(section, 'features.') == 1
+    end function feature_table
+
+    subroutine record_feature_key(section, key, val, config)
+        !! Store one [features] or [profiles] key. Features are split into
+        !! name, compiler and OS qualifiers, and the table/key they set.
+        character(len=*), intent(in) :: section, key, val
+        type(fpm_config_t), intent(inout) :: config
+        character(len=:), allocatable :: full, part, rest, compiler, os, name
+        type(fpm_feature_entry_t) :: entry
+        integer :: dot
+
+        if (.not. allocated(config%feature_entries)) allocate (config%feature_entries(0))
+        if (.not. allocated(config%profile_defs)) allocate (config%profile_defs(0))
+        if (trim(section) == 'profiles') then
+            call push_profile_def(config, unquote_key(key), trim(val))
+            return
+        end if
+        full = trim(key)
+        if (len_trim(section) > len('features')) full = trim(section(10:))//'.'//full
+        dot = index(full, '.')
+        if (dot < 2) then
+            config%manifest_parse_error = 'feature property needs a name: '//full
+            return
+        end if
+        name = full(1:dot - 1)
+        rest = full(dot + 1:)
+        compiler = ''
+        os = ''
+        do
+            dot = index(rest, '.')
+            if (dot == 0) exit
+            part = rest(1:dot - 1)
+            if (is_compiler_name(part) .and. len(compiler) == 0) then
+                compiler = part
+            else if (is_os_name(part) .and. len(os) == 0) then
+                os = part
+            else
+                exit
+            end if
+            rest = rest(dot + 1:)
+        end do
+        entry%feature = name
+        entry%compiler = compiler
+        entry%os = os
+        entry%val = trim(val)
+        dot = index(rest, '.', back=.true.)
+        if (dot == 0) then
+            entry%section = ''
+            entry%key = rest
+        else
+            entry%section = rest(1:dot - 1)
+            entry%key = rest(dot + 1:)
+        end if
+        call push_feature_entry(config, entry)
+    end subroutine record_feature_key
+
+    subroutine push_feature_entry(config, entry)
+        type(fpm_config_t), intent(inout) :: config
+        type(fpm_feature_entry_t), intent(in) :: entry
+        type(fpm_feature_entry_t), allocatable :: grown(:)
+        integer :: n
+
+        n = size(config%feature_entries)
+        allocate (grown(n + 1))
+        grown(1:n) = config%feature_entries
+        grown(n + 1) = entry
+        call move_alloc(grown, config%feature_entries)
+    end subroutine push_feature_entry
+
+    subroutine push_profile_def(config, name, features)
+        type(fpm_config_t), intent(inout) :: config
+        character(len=*), intent(in) :: name, features
+        type(fpm_profile_def_t), allocatable :: grown(:)
+        integer :: n
+
+        n = size(config%profile_defs)
+        allocate (grown(n + 1))
+        grown(1:n) = config%profile_defs
+        grown(n + 1)%name = name
+        grown(n + 1)%features = features
+        call move_alloc(grown, config%profile_defs)
+    end subroutine push_profile_def
+
+    function unquote_key(key) result(name)
+        character(len=*), intent(in) :: key
+        character(len=:), allocatable :: name
+
+        name = trim(adjustl(key))
+        if (len(name) >= 2) then
+            if (name(1:1) == '"' .and. name(len(name):len(name)) == '"') &
+                name = name(2:len(name) - 1)
+        end if
+    end function unquote_key
+
+    logical function is_compiler_name(name)
+        character(len=*), intent(in) :: name
+
+        select case (name)
+        case ('gfortran', 'ifort', 'ifx', 'nvfortran', 'nagfor', 'flang', 'amdflang', &
+                'lfortran', 'f95', 'ftn95', 'caf', 'pgfortran', 'xlf90', 'crayftn', 'lfc')
+            is_compiler_name = .true.
+        case default
+            is_compiler_name = .false.
+        end select
+    end function is_compiler_name
+
+    logical function is_os_name(name)
+        character(len=*), intent(in) :: name
+
+        select case (name)
+        case ('linux', 'macos', 'windows', 'cygwin', 'solaris', 'freebsd', 'openbsd')
+            is_os_name = .true.
+        case default
+            is_os_name = .false.
+        end select
+    end function is_os_name
+
+    logical function compiler_matches(qualifier)
+        !! fpm names compilers by family; a versioned or wrapped command such
+        !! as gfortran-14 or /opt/bin/flang-new still belongs to its family.
+        use fo_compiler_dialect, only: selected_compiler_command
+        character(len=*), intent(in) :: qualifier
+        character(len=512) :: command
+        integer :: slash
+
+        command = selected_compiler_command()
+        slash = index(command, '/', back=.true.)
+        compiler_matches = index(command(slash + 1:), qualifier) == 1
+    end function compiler_matches
+
+    subroutine fpm_feature_select(selection, project_dir)
+        !! Record the profile or feature list (`+a,b`) the command selected for
+        !! the project at project_dir. Child processes inherit it.
+        character(len=*), intent(in) :: selection, project_dir
+        character(len=4096) :: root
+        logical :: ok
+
+        call fs_realpath(project_dir, root, ok)
+        if (.not. ok) root = project_dir
+        call set_environment('FO_FPM_SELECTION', trim(selection))
+        call set_environment('FO_FPM_SELECTION_ROOT', trim(root))
+    end subroutine fpm_feature_select
+
+    subroutine set_environment(name, value)
+        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+        character(len=*), intent(in) :: name, value
+        interface
+            integer(c_int) function setenv(n, v, o) bind(C, name='setenv')
+                import :: c_char, c_int
+                character(kind=c_char), intent(in) :: n(*), v(*)
+                integer(c_int), value :: o
+            end function setenv
+        end interface
+        integer(c_int) :: rc
+
+        rc = setenv(trim(name)//c_null_char, value//c_null_char, 1_c_int)
+    end subroutine set_environment
+
+    function current_selection(project_dir) result(selection)
+        !! The selection for this package: the command's choice for the root
+        !! project, else the implicit build (default and debug profiles).
+        character(len=*), intent(in) :: project_dir
+        character(len=:), allocatable :: selection
+        character(len=4096) :: root, here, value
+        integer :: length, status
+        logical :: ok
+
+        selection = ''
+        call get_environment_variable('FO_FPM_SELECTION_ROOT', root, length, status)
+        if (status /= 0 .or. length == 0) return
+        call fs_realpath(project_dir, here, ok)
+        if (.not. ok) here = project_dir
+        if (trim(here) /= trim(root)) return
+        call get_environment_variable('FO_FPM_SELECTION', value, length, status)
+        if (status == 0) selection = trim(value)
+    end function current_selection
+
+    function profile_features(config, name, found) result(list)
+        type(fpm_config_t), intent(in) :: config
+        character(len=*), intent(in) :: name
+        logical, intent(out) :: found
+        character(len=:), allocatable :: list
+        integer :: i
+
+        list = ''
+        found = .false.
+        if (.not. allocated(config%profile_defs)) return
+        do i = 1, size(config%profile_defs)
+            if (config%profile_defs(i)%name /= name) cycle
+            found = .true.
+            list = config%profile_defs(i)%features
+            return
+        end do
+    end function profile_features
+
+    subroutine apply_features(project_dir, config)
+        !! Apply the active features in fpm's order: the default profile with
+        !! debug or release, a custom profile alone, or an explicit list.
+        character(len=*), intent(in) :: project_dir
+        type(fpm_config_t), intent(inout) :: config
+        character(len=:), allocatable :: selection, profile, names
+        logical :: found
+
+        if (.not. allocated(config%feature_entries)) return
+        if (size(config%feature_entries) == 0 .and. size(config%profile_defs) == 0) return
+        selection = current_selection(project_dir)
+        if (len(selection) > 0) then
+            if (selection(1:1) == '+') then
+                call apply_feature_list('['//quote_list(selection(2:))//']', config)
+                return
+            end if
+        end if
+        profile = selection
+        if (len(profile) == 0) profile = 'debug'
+        select case (profile)
+        case ('debug', 'release', 'asan')
+            names = profile_features(config, 'default', found)
+            if (found) call apply_feature_list(names, config)
+            names = profile_features(config, profile, found)
+            if (found) call apply_feature_list(names, config)
+        case default
+            names = profile_features(config, profile, found)
+            if (.not. found) then
+                config%manifest_parse_error = 'unknown profile '//profile
+                return
+            end if
+            call apply_feature_list(names, config)
+        end select
+    end subroutine apply_features
+
+    function quote_list(csv) result(quoted)
+        character(len=*), intent(in) :: csv
+        character(len=:), allocatable :: quoted
+        integer :: i
+
+        quoted = '"'
+        do i = 1, len_trim(csv)
+            if (csv(i:i) == ',') then
+                quoted = quoted//'","'
+            else
+                quoted = quoted//csv(i:i)
+            end if
+        end do
+        quoted = quoted//'"'
+    end function quote_list
+
+    subroutine apply_feature_list(value, config)
+        character(len=*), intent(in) :: value
+        type(fpm_config_t), intent(inout) :: config
+        type(fpm_string_t), allocatable :: names(:)
+        integer :: i, pass, j
+        logical :: known
+
+        call manifest_strings('[profiles] entry', value, names, config)
+        if (len_trim(config%manifest_parse_error) > 0) return
+        do i = 1, size(names)
+            known = .false.
+            do j = 1, size(config%feature_entries)
+                if (config%feature_entries(j)%feature == names(i)%s) known = .true.
+            end do
+            if (.not. known) then
+                config%manifest_parse_error = 'unknown feature '//names(i)%s
+                return
+            end if
+            ! Base, compiler, OS, then compiler and OS properties.
+            do pass = 1, 4
+                do j = 1, size(config%feature_entries)
+                    associate (e => config%feature_entries(j))
+                        if (e%feature /= names(i)%s) cycle
+                        if (variant_pass(e) /= pass) cycle
+                        if (len(e%compiler) > 0) then
+                            if (.not. compiler_matches(e%compiler)) cycle
+                        end if
+                        if (len(e%os) > 0) then
+                            if (e%os /= fs_os_name()) cycle
+                        end if
+                        call apply_feature_entry(e, config)
+                    end associate
+                    if (len_trim(config%manifest_parse_error) > 0) return
+                end do
+            end do
+        end do
+    end subroutine apply_feature_list
+
+    integer function variant_pass(e)
+        type(fpm_feature_entry_t), intent(in) :: e
+
+        variant_pass = 1
+        if (len(e%compiler) > 0) variant_pass = 2
+        if (len(e%os) > 0) variant_pass = 3
+        if (len(e%compiler) > 0 .and. len(e%os) > 0) variant_pass = 4
+    end function variant_pass
+
+    subroutine apply_feature_entry(e, config)
+        !! Replay one property as the manifest table it stands for.
+        type(fpm_feature_entry_t), intent(in) :: e
+        type(fpm_config_t), intent(inout) :: config
+        character(len=:), allocatable :: words
+
+        select case (e%section)
+        case ('')
+            select case (e%key)
+            case ('flags', 'link-time-flags')
+                words = split_flag_string(e%val)
+                if (len(words) > 2) call parse_flags(words, config)
+            case ('description')
+            case ('c-flags', 'cxx-flags')
+                config%manifest_parse_error = 'feature '//e%feature//': '//e%key// &
+                    ' is not supported by fo; set CFLAGS or CXXFLAGS instead'
+            case ('executable', 'test', 'example')
+                config%manifest_parse_error = 'feature '//e%feature//': '//e%key// &
+                    ' targets are not supported by fo; declare them in the manifest'
+            case default
+                config%manifest_parse_error = 'feature '//e%feature// &
+                    ': unsupported property '//e%key
+            end select
+        case ('build')
+            call parse_build(e%key, e%val, config)
+        case ('install')
+            call parse_install(e%key, e%val, config)
+        case ('fortran')
+            call parse_fortran(e%key, e%val, config)
+        case ('library')
+            call parse_library(e%key, e%val, config)
+        case ('preprocess', 'preprocess.cpp')
+            call parse_preprocess(e%key, e%val, config)
+        case ('dependencies')
+            call parse_dependency_entry(e%key, e%val, config)
+        case ('dev-dependencies')
+            call parse_dep_entry(e%key, e%val, config%dev_deps, config%n_dev_deps, &
+                config%manifest_parse_error)
+        case default
+            if (index(e%section, 'dependencies.') == 1 .or. &
+                index(e%section, 'dev-dependencies.') == 1) then
+                call parse_dependency_subtable(e%section, e%key, e%val, config)
+            else
+                config%manifest_parse_error = 'feature '//e%feature// &
+                    ': unsupported property '//e%section//'.'//e%key
+            end if
+        end select
+    end subroutine apply_feature_entry
+
+    function split_flag_string(val) result(array)
+        !! "-O3 -funroll-loops" as the TOML array ["-O3", "-funroll-loops"].
+        character(len=*), intent(in) :: val
+        character(len=:), allocatable :: array, text
+        integer :: i
+        logical :: in_word
+
+        text = trim(adjustl(val))
+        if (len(text) >= 2) then
+            if (text(1:1) == '"' .or. text(1:1) == "'") text = text(2:len(text) - 1)
+        end if
+        array = '['
+        in_word = .false.
+        do i = 1, len(text)
+            if (text(i:i) == ' ') then
+                if (in_word) array = array//'"'
+                in_word = .false.
+            else
+                if (.not. in_word) then
+                    if (len(array) > 1) array = array//','
+                    array = array//'"'
+                end if
+                in_word = .true.
+                array = array//text(i:i)
+            end if
+        end do
+        if (in_word) array = array//'"'
+        array = array//']'
+    end function split_flag_string
+
+    logical function fpm_profile_known(project_dir, name)
+        !! Whether the manifest defines profile `name`.
+        character(len=*), intent(in) :: project_dir, name
+
+        fpm_profile_known = manifest_profile(project_dir, name)
+    end function fpm_profile_known
+
+    logical function fpm_profile_flags_replaced(project_dir, selection)
+        !! fpm drops its built-in compiler flags for a custom profile and for
+        !! a debug or release profile the manifest defines itself.
+        character(len=*), intent(in) :: project_dir, selection
+
+        fpm_profile_flags_replaced = .false.
+        if (len_trim(selection) == 0) then
+            fpm_profile_flags_replaced = manifest_profile(project_dir, 'debug')
+        else if (selection(1:1) /= '+') then
+            fpm_profile_flags_replaced = manifest_profile(project_dir, trim(selection))
+        end if
+    end function fpm_profile_flags_replaced
+
+    logical function manifest_profile(project_dir, name)
+        character(len=*), intent(in) :: project_dir, name
+        character(len=:), allocatable :: raw, line, key, val, section
+        integer :: u, ios
+
+        manifest_profile = .false.
+        open (newunit=u, file=trim(project_dir)//'/fpm.toml', status='old', &
+            action='read', iostat=ios)
+        if (ios /= 0) return
+        section = ''
+        do
+            call read_line_unbounded(u, raw, ios)
+            if (ios /= 0) exit
+            line = raw
+            call strip_toml_comment(line)
+            line = adjustl(line)
+            if (len_trim(line) == 0) cycle
+            if (line(1:1) == '[') then
+                call get_section(line, section)
+                cycle
+            end if
+            if (trim(section) /= 'profiles') cycle
+            call split_kv(line, key, val)
+            if (unquote_key(key) == name) manifest_profile = .true.
+        end do
+        close (u)
+    end function manifest_profile
 
 end module fo_fpm_config
