@@ -5,6 +5,7 @@ module fo_process
     private
     public :: process_detect_nproc, process_configure_openmp, process_configure_pkg_config
     public :: process_setenv_default, process_export_self_driver, process_self_executable
+    public :: process_self_image_replaced, process_self_reexec
     public :: process_scan_sources
     public :: process_has_fortran_source_ext
     public :: process_start_argv_logged
@@ -87,6 +88,15 @@ module fo_process
             character(kind=c_char), intent(out) :: path(*)
             integer(c_int), value :: capacity
         end function fo_c_self_executable
+
+        integer(c_int) function fo_c_self_image_replaced() &
+                bind(C, name='fo_c_self_image_replaced')
+            import :: c_int
+        end function fo_c_self_image_replaced
+
+        integer(c_int) function fo_c_self_reexec() bind(C, name='fo_c_self_reexec')
+            import :: c_int
+        end function fo_c_self_reexec
 
         subroutine fo_c_suppress_heartbeats(suppress) &
                 bind(C, name='fo_c_suppress_heartbeats')
@@ -283,6 +293,22 @@ contains
             path(i:i) = c_path(i)
         end do
     end subroutine process_self_executable
+
+    logical function process_self_image_replaced() result(replaced)
+        !! A different fo executable now sits at the path this process
+        !! started from: fo was reinstalled while it ran.
+        replaced = fo_c_self_image_replaced() /= 0_c_int
+    end function process_self_image_replaced
+
+    subroutine process_self_reexec(ierr)
+        !! Become the executable at this process's start path, with the same
+        !! arguments and open descriptors. Returns only on failure.
+        use, intrinsic :: iso_fortran_env, only: output_unit
+        integer, intent(out) :: ierr
+
+        flush (output_unit)
+        ierr = int(fo_c_self_reexec())
+    end subroutine process_self_reexec
 
     subroutine process_export_self_driver()
         !! Default FO and FO_BIN to this running image for test children.
