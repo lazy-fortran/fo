@@ -2972,7 +2972,8 @@ contains
         if (.not. allocated(config%feature_entries)) allocate (config%feature_entries(0))
         if (.not. allocated(config%profile_defs)) allocate (config%profile_defs(0))
         if (trim(section) == 'profiles') then
-            call push_profile_def(config, unquote_key(key), trim(val))
+            call unquote_key(key, name)
+            call push_profile_def(config, name, trim(val))
             return
         end if
         full = trim(key)
@@ -3041,16 +3042,16 @@ contains
         call move_alloc(grown, config%profile_defs)
     end subroutine push_profile_def
 
-    function unquote_key(key) result(name)
+    subroutine unquote_key(key, name)
         character(len=*), intent(in) :: key
-        character(len=:), allocatable :: name
+        character(len=:), allocatable, intent(out) :: name
 
         name = trim(adjustl(key))
         if (len(name) >= 2) then
             if (name(1:1) == '"' .and. name(len(name):len(name)) == '"') &
                 name = name(2:len(name) - 1)
         end if
-    end function unquote_key
+    end subroutine unquote_key
 
     logical function is_compiler_name(name)
         character(len=*), intent(in) :: name
@@ -3116,11 +3117,11 @@ contains
         rc = setenv(trim(name)//c_null_char, value//c_null_char, 1_c_int)
     end subroutine set_environment
 
-    function current_selection(project_dir) result(selection)
+    subroutine current_selection(project_dir, selection)
         !! The selection for this package: the command's choice for the root
         !! project, else the implicit build (default and debug profiles).
         character(len=*), intent(in) :: project_dir
-        character(len=:), allocatable :: selection
+        character(len=:), allocatable, intent(out) :: selection
         character(len=4096) :: root, here, value
         integer :: length, status
         logical :: ok
@@ -3133,13 +3134,13 @@ contains
         if (trim(here) /= trim(root)) return
         call get_environment_variable('FO_FPM_SELECTION', value, length, status)
         if (status == 0) selection = trim(value)
-    end function current_selection
+    end subroutine current_selection
 
-    function profile_features(config, name, found) result(list)
+    subroutine profile_features(config, name, found, list)
         type(fpm_config_t), intent(in) :: config
         character(len=*), intent(in) :: name
         logical, intent(out) :: found
-        character(len=:), allocatable :: list
+        character(len=:), allocatable, intent(out) :: list
         integer :: i
 
         list = ''
@@ -3151,7 +3152,7 @@ contains
             list = config%profile_defs(i)%features
             return
         end do
-    end function profile_features
+    end subroutine profile_features
 
     subroutine apply_features(project_dir, config)
         !! Apply the active features in fpm's order: the default profile with
@@ -3163,10 +3164,11 @@ contains
 
         if (.not. allocated(config%feature_entries)) return
         if (size(config%feature_entries) == 0 .and. size(config%profile_defs) == 0) return
-        selection = current_selection(project_dir)
+        call current_selection(project_dir, selection)
         if (len(selection) > 0) then
             if (selection(1:1) == '+') then
-                call apply_feature_list('['//quote_list(selection(2:))//']', config)
+                call quote_list(selection(2:), names)
+                call apply_feature_list('['//names//']', config)
                 return
             end if
         end if
@@ -3174,12 +3176,12 @@ contains
         if (len(profile) == 0) profile = 'debug'
         select case (profile)
         case ('debug', 'release', 'asan')
-            names = profile_features(config, 'default', found)
+            call profile_features(config, 'default', found, names)
             if (found) call apply_feature_list(names, config)
-            names = profile_features(config, profile, found)
+            call profile_features(config, profile, found, names)
             if (found) call apply_feature_list(names, config)
         case default
-            names = profile_features(config, profile, found)
+            call profile_features(config, profile, found, names)
             if (.not. found) then
                 config%manifest_parse_error = 'unknown profile '//profile
                 return
@@ -3188,9 +3190,9 @@ contains
         end select
     end subroutine apply_features
 
-    function quote_list(csv) result(quoted)
+    subroutine quote_list(csv, quoted)
         character(len=*), intent(in) :: csv
-        character(len=:), allocatable :: quoted
+        character(len=:), allocatable, intent(out) :: quoted
         integer :: i
 
         quoted = '"'
@@ -3202,15 +3204,17 @@ contains
             end if
         end do
         quoted = quoted//'"'
-    end function quote_list
+    end subroutine quote_list
 
     subroutine apply_feature_list(value, config)
         character(len=*), intent(in) :: value
         type(fpm_config_t), intent(inout) :: config
         type(fpm_string_t), allocatable :: names(:)
+        character(len=:), allocatable :: os_name
         integer :: i, pass, j
         logical :: known
 
+        call fs_os_name(os_name)
         call manifest_strings('[profiles] entry', value, names, config)
         if (len_trim(config%manifest_parse_error) > 0) return
         do i = 1, size(names)
@@ -3232,7 +3236,7 @@ contains
                             if (.not. compiler_matches(e%compiler)) cycle
                         end if
                         if (len(e%os) > 0) then
-                            if (e%os /= fs_os_name()) cycle
+                            if (e%os /= os_name) cycle
                         end if
                         call apply_feature_entry(e, config)
                     end associate
@@ -3261,7 +3265,7 @@ contains
         case ('')
             select case (e%key)
             case ('flags', 'link-time-flags')
-                words = split_flag_string(e%val)
+                call split_flag_string(e%val, words)
                 if (len(words) > 2) call parse_flags(words, config)
             case ('description')
             case ('c-flags', 'cxx-flags')
@@ -3300,10 +3304,11 @@ contains
         end select
     end subroutine apply_feature_entry
 
-    function split_flag_string(val) result(array)
+    subroutine split_flag_string(val, array)
         !! "-O3 -funroll-loops" as the TOML array ["-O3", "-funroll-loops"].
         character(len=*), intent(in) :: val
-        character(len=:), allocatable :: array, text
+        character(len=:), allocatable, intent(out) :: array
+        character(len=:), allocatable :: text
         integer :: i
         logical :: in_word
 
@@ -3328,7 +3333,7 @@ contains
         end do
         if (in_word) array = array//'"'
         array = array//']'
-    end function split_flag_string
+    end subroutine split_flag_string
 
     logical function fpm_profile_known(project_dir, name)
         !! Whether the manifest defines profile `name`.
@@ -3352,7 +3357,7 @@ contains
 
     logical function manifest_profile(project_dir, name)
         character(len=*), intent(in) :: project_dir, name
-        character(len=:), allocatable :: raw, line, key, val, section
+        character(len=:), allocatable :: raw, line, key, val, section, unquoted
         integer :: u, ios
 
         manifest_profile = .false.
@@ -3373,7 +3378,8 @@ contains
             end if
             if (trim(section) /= 'profiles') cycle
             call split_kv(line, key, val)
-            if (unquote_key(key) == name) manifest_profile = .true.
+            call unquote_key(key, unquoted)
+            if (unquoted == name) manifest_profile = .true.
         end do
         close (u)
     end function manifest_profile

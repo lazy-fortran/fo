@@ -42,7 +42,8 @@ module fo_compile_inputs
         logical :: opaque = .false.
     end type include_line_t
 
-    public :: include_closure, source_dir_modules_digest, project_relative
+    public :: include_closure, source_dir_modules_digest, project_relative, &
+        project_relative_into
 
 contains
 
@@ -447,6 +448,16 @@ contains
         !! it lies below the root, unchanged otherwise.
         character(len=*), intent(in) :: path, root
         character(len=:), allocatable :: relative
+
+        call project_relative_into(path, root, relative)
+    end function project_relative
+
+    pure subroutine project_relative_into(path, root, relative)
+        !! project_relative for compile workers: gfortran keeps the length of a
+        !! deferred-length function result in a static of the caller, which
+        !! concurrent calls share.
+        character(len=*), intent(in) :: path, root
+        character(len=:), allocatable, intent(out) :: relative
         integer :: n
 
         n = len_trim(root)
@@ -456,7 +467,7 @@ contains
         else if (len(relative) > n + 1) then
             if (relative(:n + 1) == root(:n)//'/') relative = relative(n + 2:)
         end if
-    end function project_relative
+    end subroutine project_relative_into
 
     pure function directory_of(path) result(directory)
         !! With the trailing slash, as fx joins it to an include name.
