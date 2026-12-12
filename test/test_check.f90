@@ -515,6 +515,18 @@ contains
         call assert(trim(diag%kind) == 'test', 'a failed test stays a test failure')
         call assert(index(diag%hint, 'faster') == 0 .and. &
             index(diag%hint, 'slow') == 0, 'a failed test without timeout gets no timing hint')
+
+        ! A build that failed without a compiler line (here a refused cache
+        ! store) reports its cause, not the run's wall-time record.
+        open (newunit=u, file=log_path, status='replace')
+        write (u, '(a)') 'fo: could not record validated archive action (store status 5) in cache /c'
+        write (u, '(a)') BUILD_FAILED_LINE
+        write (u, '(a)') ''
+        write (u, '(a)') 'TEST_WALL 9.71'
+        close (u)
+        call diagnostic_from_log('test', log_path, 'fo test', diag)
+        call assert(index(diag%message, 'could not record validated archive action') > 0, &
+            'a build failure without compiler line names its cause, not TEST_WALL')
         call fs_remove_file(trim(log_path))
     end subroutine test_diagnostic_build_failure_in_test_log
 
