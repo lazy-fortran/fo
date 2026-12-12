@@ -2020,7 +2020,46 @@ void fo_c_detect_nproc(int *nproc) {
     *nproc = (int)n;
 }
 
+#if defined(__APPLE__)
+/* /usr/bin/as and /usr/bin/ld are xcrun shims that locate the toolchain on
+   every call; a build of 200 sources spends a fifth of its time there. Put
+   the selected toolchain's own bin directory first, so compiler drivers run
+   the same tools directly. */
+static void configure_darwin_toolchain_path(void) {
+    char developer[PATH_MAX], candidate[PATH_MAX], tool[PATH_MAX + 8];
+    const char *selected = getenv("DEVELOPER_DIR");
+    if (selected && *selected) {
+        snprintf(developer, sizeof(developer), "%s", selected);
+    } else {
+        ssize_t n = readlink("/var/db/xcode_select_link", developer,
+                             sizeof(developer) - 1);
+        if (n <= 0) return;
+        developer[n] = '\0';
+    }
+    const char *suffixes[] = {"/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+                              "/usr/bin"};
+    for (size_t i = 0; i < 2; i++) {
+        snprintf(candidate, sizeof(candidate), "%s%s", developer, suffixes[i]);
+        snprintf(tool, sizeof(tool), "%s/as", candidate);
+        if (access(tool, X_OK) != 0) continue;
+        const char *path = getenv("PATH");
+        if (path && strstr(path, candidate) == path) return;
+        size_t length = strlen(candidate) + (path ? strlen(path) : 0) + 2;
+        char *joined = malloc(length);
+        if (!joined) return;
+        snprintf(joined, length, "%s%s%s", candidate, path ? ":" : "", path ? path : "");
+        setenv("PATH", joined, 1);
+        free(joined);
+        return;
+    }
+}
+#endif
+
 void fo_c_configure_openmp(void) {
+#if defined(__APPLE__)
+    /* Called once before a build or test pipeline, like the policy below. */
+    configure_darwin_toolchain_path();
+#endif
     /* libgomp's default active wait burns a full worker team while fo waits
      * for compiler children.  Preserve an explicit user choice, but default
      * the build driver to sleeping workers before its first parallel region.
