@@ -4,6 +4,7 @@ module fo_scan
     use fo_process, only: process_scan_sources, process_run_argv_logged, argv_push, &
         process_self_executable
     use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_UNITS, MAX_DEPS
+    use fo_scan_lines, only: line_scan_t, scan_source_lines
     use fo_scan_cache, only: scan_cache_load, scan_cache_load_trusted, &
         scan_cache_save
     use fortfront_compiler, only: compiler_frontend_options_t, &
@@ -22,6 +23,7 @@ module fo_scan
     public :: scan_shard_main, prefetch_scan_cache, prefetch_scan_dirs
     public :: is_slow_test, source_defines_module, scan_provides_name
     public :: MAX_NAME, MAX_PATH, MAX_UNITS, scan_file_parse_count
+    public :: scan_file_lines, scan_file_ast
 
     integer, save :: parsed_files = 0
     type(string_t), allocatable, save :: failed_scans(:)
@@ -90,7 +92,7 @@ contains
         character(len=*), intent(out), optional :: diagnostic
 
         character(len=1024) :: ast_diagnostic
-        logical :: use_fallback
+        logical :: use_fallback, decided
 
         !$omp atomic update
         parsed_files = parsed_files + 1
@@ -102,6 +104,11 @@ contains
         use_fallback = regex_fallback_policy(allow_regex_fallback)
         if (use_fallback .and. regex_fallback_policy()) then
             call scan_file_regex(filename, unit_info, ierr)
+            return
+        end if
+        call scan_file_lines(filename, unit_info, decided)
+        if (decided) then
+            ierr = 0
             return
         end if
         call scan_file_ast(filename, unit_info, ierr, ast_diagnostic)
@@ -444,6 +451,94 @@ contains
         end do
         ierr = 0
     end subroutine scan_file_ast
+
+    subroutine scan_file_lines(filename, unit_info, decided)
+        !! The scan_file_ast result from the source lines, without parsing,
+        !! when fo_scan_lines can decide the source.
+        character(len=*), intent(in) :: filename
+        type(scan_unit_t), intent(out) :: unit_info
+        logical, intent(out) :: decided
+        type(line_scan_t) :: lines
+        character(len=MAX_NAME) :: ancestor_name, parent_name
+        integer :: i, primary, program_unit
+        logical :: has_module, has_other
+
+        call reset_scan_unit(filename, unit_info)
+        decided = .false.
+        if (.not. free_form_name(filename)) return
+        call scan_source_lines(filename, lines)
+        if (.not. lines%decided) return
+        has_module = .false.
+        has_other = .false.
+        do i = 1, lines%n_units
+            select case (trim(lines%units(i)%kind))
+            case ('module', 'submodule')
+                has_module = .true.
+            case ('program')
+                has_other = .true.
+            case default
+                ! External procedures and block data take FortFront's rules.
+                return
+            end select
+        end do
+        unit_info%has_other_units = has_module .and. has_other
+        primary = 1
+        program_unit = 0
+        if (lines%units(primary)%kind == 'module') then
+            do i = 1, lines%n_units
+                if (lines%units(i)%kind /= 'program') cycle
+                program_unit = i
+                exit
+            end do
+        end if
+        if (program_unit > 0) then
+            unit_info%is_program = .true.
+            unit_info%program_name = lines%units(program_unit)%name
+        end if
+        associate (u => lines%units(primary))
+            unit_info%source_line = u%line
+            unit_info%source_column = u%column
+            select case (trim(u%kind))
+            case ('module', 'submodule')
+                unit_info%module_name = u%name
+            case ('program')
+                unit_info%program_name = u%name
+                unit_info%is_program = .true.
+            end select
+        end associate
+        do i = 1, lines%n_units
+            if (lines%units(i)%kind /= 'module') cycle
+            call add_module_provider(unit_info, trim(lines%units(i)%name))
+        end do
+        associate (u => lines%units(primary))
+            if (u%kind == 'submodule') then
+                call split_parent_identifier(u%parent, ancestor_name, parent_name)
+                if (len_trim(ancestor_name) > 0) &
+                    call add_dep(unit_info, ancestor_name, u%line, u%column)
+                if (len_trim(parent_name) > 0) &
+                    call add_dep(unit_info, parent_name, u%line, u%column)
+            end if
+        end associate
+        do i = 1, lines%n_uses
+            if (lines%uses(i)%intrinsic) cycle
+            call add_dep(unit_info, trim(lines%uses(i)%name), lines%uses(i)%line, &
+                lines%uses(i)%column)
+        end do
+        decided = .true.
+    end subroutine scan_file_lines
+
+    logical function free_form_name(filename)
+        character(len=*), intent(in) :: filename
+        integer :: dot
+
+        dot = index(filename, '.', back=.true.)
+        free_form_name = .false.
+        if (dot == 0) return
+        select case (filename(dot + 1:))
+        case ('f90', 'F90', 'f95', 'F95', 'f03', 'F03', 'f08', 'F08')
+            free_form_name = .true.
+        end select
+    end function free_form_name
 
     logical function mixes_module_and_other_units(program_units) result(mixed)
         !! A file with a module or submodule next to a program, procedure or
