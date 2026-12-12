@@ -447,7 +447,7 @@ contains
                     if (trim(arg) == '--') exit
                     if (arg(1:1) /= '-') exit
                     if (trim(arg) == '--cwd' .or. trim(arg) == '--flag' .or. &
-                        trim(arg) == '--profile') i = i + 1
+                        trim(arg) == '--profile' .or. trim(arg) == '--features') i = i + 1
                     i = i + 1
                 end do
                 return
@@ -721,13 +721,8 @@ contains
                 process_has_fortran_source_ext(trim(parsed%target))) &
                 inquire (file=trim(parsed%target), exist=scratch)
 
-            if (len_trim(parsed%profile) > 0 .and. &
-                len_trim(profile_flags(parsed%profile)) == 0) then
-                write (error_unit, '(a)') 'fo: unknown run profile: '//trim(parsed%profile)
-                stop 1
-            end if
             call backend_profile(b, parsed%profile)
-            all_flags = trim(profile_flags(parsed%profile))
+            all_flags = selected_profile_flags(b, parsed%profile, 'run')
             if (len_trim(parsed%flags) > 0) then
                 if (len_trim(all_flags) > 0) then
                     all_flags = trim(all_flags)//' '//trim(parsed%flags)
@@ -932,12 +927,8 @@ contains
 
             call get_flags_arg(flags)
             call get_profile_arg(profile)
-            if (len_trim(profile) > 0 .and. len_trim(profile_flags(profile)) == 0) then
-                write (error_unit, '(a)') 'fo: unknown build profile: '//trim(profile)
-                stop 1
-            end if
             call backend_profile(b, profile)
-            all_flags = trim(profile_flags(profile))
+            all_flags = selected_profile_flags(b, profile, 'build')
             if (len_trim(flags) > 0) then
                 if (len_trim(all_flags) > 0) then
                     all_flags = trim(all_flags)//' '//trim(flags)
@@ -1122,12 +1113,8 @@ contains
 
             call get_flags_arg(flags)
             call get_profile_arg(profile)
-            if (len_trim(profile) > 0 .and. len_trim(profile_flags(profile)) == 0) then
-                write (error_unit, '(a)') 'fo: unknown build profile: '//trim(profile)
-                stop 1
-            end if
             call backend_profile(b, profile)
-            all_flags = trim(profile_flags(profile))
+            all_flags = selected_profile_flags(b, profile, 'build')
             if (len_trim(flags) > 0) then
                 if (len_trim(all_flags) > 0) then
                     all_flags = trim(all_flags)//' '//trim(flags)
@@ -1197,10 +1184,58 @@ contains
                 case ('--profile')
                     if (i < command_argument_count()) &
                         call get_command_argument(i + 1, profile)
+                case ('--features')
+                    if (i < command_argument_count()) then
+                        call get_command_argument(i + 1, arg)
+                        profile = '+'//trim(arg)
+                    end if
                 end select
                 if (index(trim(arg), '--profile=') == 1) profile = trim(arg(11:))
+                if (index(trim(arg), '--features=') == 1) profile = '+'//trim(arg(12:))
             end do
         end subroutine get_profile_arg
+
+        function selected_profile_flags(b, profile, kind) result(flags)
+            !! Compiler flags of the selected profile, after exporting the
+            !! profile or `+feature,list` for fpm manifest features. A profile
+            !! the manifest defines replaces fo's built-in profile flags.
+            use fo_fpm_config, only: fpm_feature_select, fpm_profile_known, &
+                fpm_profile_flags_replaced
+            type(backend_t), intent(in) :: b
+            character(len=*), intent(in) :: profile, kind
+            character(len=:), allocatable :: flags
+            logical :: manifest
+
+            manifest = .false.
+            if (b%kind == BACKEND_NATIVE) &
+                inquire (file=trim(b%project_dir)//'/fpm.toml', exist=manifest)
+            if (manifest) call fpm_feature_select(trim(profile), trim(b%project_dir))
+            if (len_trim(profile) > 0) then
+                if (profile(1:1) == '+') then
+                    if (.not. manifest) then
+                        write (error_unit, '(a)') 'fo: --features needs an fpm.toml project'
+                        stop 1
+                    end if
+                    flags = trim(profile_flags(''))
+                    return
+                end if
+                if (len_trim(profile_flags(profile)) == 0) then
+                    if (.not. manifest .or. &
+                        .not. fpm_profile_known(trim(b%project_dir), trim(profile))) then
+                        write (error_unit, '(a)') 'fo: unknown '//kind//' profile: '// &
+                            trim(profile)
+                        stop 1
+                    end if
+                end if
+            end if
+            if (manifest) then
+                if (fpm_profile_flags_replaced(trim(b%project_dir), trim(profile))) then
+                    flags = ''
+                    return
+                end if
+            end if
+            flags = trim(profile_flags(profile))
+        end function selected_profile_flags
 
         subroutine cmd_test()
             type(backend_t) :: b
@@ -1337,6 +1372,13 @@ contains
                     call get_command_argument(i + 1, profile)
                     if (len_trim(profile) == 0) call test_usage_error('--profile needs NAME')
                     skip_next = .true.
+                case ('--features')
+                    if (i >= command_argument_count()) &
+                        call test_usage_error('--features needs LIST')
+                    call get_command_argument(i + 1, arg)
+                    if (len_trim(arg) == 0) call test_usage_error('--features needs LIST')
+                    profile = '+'//trim(arg)
+                    skip_next = .true.
                 case ('--random')
                     if (i >= command_argument_count()) &
                         call test_usage_error('--random needs N')
@@ -1451,12 +1493,8 @@ contains
                 write (error_unit, '(a)') 'fo: no fpm.toml or CMakeLists.txt found'
                 stop 1
             end if
-            if (len_trim(profile) > 0 .and. len_trim(profile_flags(profile)) == 0) then
-                write (error_unit, '(a)') 'fo: unknown test profile: '//trim(profile)
-                stop 1
-            end if
             call backend_profile(b, profile)
-            all_flags = trim(profile_flags(profile))
+            all_flags = selected_profile_flags(b, profile, 'test')
             if (len_trim(flags) > 0) then
                 if (len_trim(all_flags) > 0) then
                     all_flags = trim(all_flags)//' '//trim(flags)

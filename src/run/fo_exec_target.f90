@@ -100,7 +100,7 @@ contains
         character(len=*), intent(in) :: arg
 
         select case (arg)
-        case ('--cwd', '--profile', '--flag', '--target')
+        case ('--cwd', '--profile', '--features', '--flag', '--target')
             takes = .true.
         case default
             takes = .false.
@@ -116,6 +116,8 @@ contains
             parsed%cwd = value
         case ('--profile')
             parsed%profile = value
+        case ('--features')
+            parsed%profile = '+'//value
         case ('--flag')
             parsed%flags = value
         case ('--target')

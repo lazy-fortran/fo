@@ -27,6 +27,25 @@ extern int fx_c_rename(const char *source, const char *destination);
 
 static int fo_has(const char *s) { return s != NULL && s[0] != '\0'; }
 
+/* fpm's operating system name for platform-specific manifest features. */
+const char *fo_c_os_name(void) {
+#if defined(__CYGWIN__)
+    return "cygwin";
+#elif defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__FreeBSD__)
+    return "freebsd";
+#elif defined(__OpenBSD__)
+    return "openbsd";
+#elif defined(__sun)
+    return "solaris";
+#else
+    return "linux";
+#endif
+}
+
 int fo_c_is_windows(void) {
 #if defined(_WIN32) && !defined(__CYGWIN__)
     return 1;

@@ -15,7 +15,7 @@ module fo_fs
     public :: fs_tree_fingerprint, fs_touch_if_older, fs_dir_trim_lru
     public :: fs_realpath, fs_find_executable, fs_canonical_path
     public :: fs_collect_git_checkouts, fs_archive_matches
-    public :: fs_is_windows, fs_native_path, fs_path_root_len
+    public :: fs_is_windows, fs_os_name, fs_native_path, fs_path_root_len
     public :: fs_path_is_absolute, fs_path_has_drive, fs_parent_path
 
     interface
@@ -183,6 +183,28 @@ module fo_fs
     integer, parameter :: FS_COLLECT_CAP = 262144
 
 contains
+
+    function fs_os_name() result(name)
+        !! linux, macos, windows, cygwin, freebsd, openbsd or solaris.
+        use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer
+        character(len=:), allocatable :: name
+        interface
+            type(c_ptr) function c_os_name() bind(C, name='fo_c_os_name')
+                import :: c_ptr
+            end function c_os_name
+        end interface
+        character(kind=c_char), pointer :: chars(:)
+        integer :: n
+
+        call c_f_pointer(c_os_name(), chars, [16])
+        n = 0
+        do while (n < 16)
+            if (chars(n + 1) == c_null_char) exit
+            n = n + 1
+        end do
+        allocate (character(len=n) :: name)
+        name = transfer(chars(1:n), name)
+    end function fs_os_name
 
     logical function fs_is_windows() result(windows)
         windows = fo_c_is_windows() /= 0
