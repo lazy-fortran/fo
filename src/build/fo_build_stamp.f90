@@ -7,7 +7,7 @@ module fo_build_stamp
     private
 
     integer, parameter :: TEXT_LEN = 4096
-    character(len=16), parameter :: STAMP_MAGIC = 'fo-build-v11'
+    character(len=16), parameter :: STAMP_MAGIC = 'fo-build-v13'
 
     type :: stamp_t
         character(len=512) :: project = ''
@@ -16,7 +16,10 @@ module fo_build_stamp
         character(len=TEXT_LEN) :: request_flags = ''
         character(len=512) :: test_dir = ''
         character(len=512), allocatable :: roots(:)
-        logical :: tests_ready = .false.
+        !! 0: tests not prepared; 1: every non-slow test; 2: every test.
+        integer :: tests_level = 0
+        !! Named tests prepared for these inputs, each line one name.
+        character(len=:), allocatable :: prepared
         logical :: apps_ready = .false.
         integer(c_long_long) :: in_sum = 0
         integer(c_long_long) :: in_mixed = 0
@@ -27,6 +30,7 @@ module fo_build_stamp
     end type stamp_t
 
     public :: build_stamp_matches, build_stamp_quick_matches, build_stamp_save
+    public :: build_stamp_prepared
 
     ! Input fingerprint taken by the quick check before a build. Saving the
     ! stamp reuses it: a source edited during the build then differs from the
@@ -38,12 +42,12 @@ module fo_build_stamp
 contains
 
     subroutine build_stamp_matches(project_dir, compiler, flags, dep_roots, &
-            n_dep_roots, matches, tests_ready, apps_ready, test_dir)
+            n_dep_roots, matches, tests_level, apps_ready, test_dir)
         character(len=*), intent(in) :: project_dir, compiler, flags
         character(len=*), intent(in) :: dep_roots(:)
         integer, intent(in) :: n_dep_roots
         logical, intent(out) :: matches
-        logical, intent(out), optional :: tests_ready
+        integer, intent(out), optional :: tests_level
         logical, intent(out), optional :: apps_ready
         character(len=*), intent(out), optional :: test_dir
 
@@ -54,7 +58,7 @@ contains
         logical :: ok
 
         matches = .false.
-        if (present(tests_ready)) tests_ready = .false.
+        if (present(tests_level)) tests_level = 0
         if (present(apps_ready)) apps_ready = .false.
         if (present(test_dir)) test_dir = ''
         call read_stamp(project_dir, stamp, ok)
@@ -74,16 +78,16 @@ contains
         if (.not. ok .or. out_count == 0) return
         call fingerprints_match(stamp, in_sum, in_mixed, in_count, out_sum, &
             out_mixed, out_count, matches)
-        if (matches .and. present(tests_ready)) tests_ready = stamp%tests_ready
+        if (matches .and. present(tests_level)) tests_level = stamp%tests_level
         if (matches .and. present(apps_ready)) apps_ready = stamp%apps_ready
         if (matches .and. present(test_dir)) test_dir = stamp%test_dir
     end subroutine build_stamp_matches
 
     subroutine build_stamp_quick_matches(project_dir, compiler, request_flags, &
-            matches, tests_ready, apps_ready, test_dir)
+            matches, tests_level, apps_ready, test_dir)
         character(len=*), intent(in) :: project_dir, compiler, request_flags
         logical, intent(out) :: matches
-        logical, intent(out), optional :: tests_ready
+        integer, intent(out), optional :: tests_level
         logical, intent(out), optional :: apps_ready
         character(len=*), intent(out), optional :: test_dir
 
@@ -93,7 +97,7 @@ contains
         logical :: ok
 
         matches = .false.
-        if (present(tests_ready)) tests_ready = .false.
+        if (present(tests_level)) tests_level = 0
         if (present(apps_ready)) apps_ready = .false.
         if (present(test_dir)) test_dir = ''
         call read_stamp(project_dir, stamp, ok)
@@ -114,18 +118,20 @@ contains
         if (.not. ok .or. out_count == 0) return
         call fingerprints_match(stamp, in_sum, in_mixed, in_count, out_sum, &
             out_mixed, out_count, matches)
-        if (matches .and. present(tests_ready)) tests_ready = stamp%tests_ready
+        if (matches .and. present(tests_level)) tests_level = stamp%tests_level
         if (matches .and. present(apps_ready)) apps_ready = stamp%apps_ready
         if (matches .and. present(test_dir)) test_dir = stamp%test_dir
     end subroutine build_stamp_quick_matches
 
     subroutine build_stamp_save(project_dir, compiler, flags, request_flags, &
-            dep_roots, n_dep_roots, tests_ready, apps_ready, test_dir)
+            dep_roots, n_dep_roots, tests_level, apps_ready, test_dir, prepared)
         character(len=*), intent(in) :: project_dir, compiler, flags, request_flags
         character(len=*), intent(in) :: dep_roots(:)
         integer, intent(in) :: n_dep_roots
-        logical, intent(in) :: tests_ready, apps_ready
+        integer, intent(in) :: tests_level
+        logical, intent(in) :: apps_ready
         character(len=*), intent(in) :: test_dir
+        character(len=*), intent(in), optional :: prepared
 
         type(stamp_t) :: stamp
         character(len=512) :: file, tmpfile
@@ -160,9 +166,11 @@ contains
         stamp%compiler = compiler
         stamp%flags = flags
         stamp%request_flags = request_flags
-        stamp%tests_ready = tests_ready
+        stamp%tests_level = tests_level
         stamp%apps_ready = apps_ready
         stamp%test_dir = test_dir
+        stamp%prepared = ''
+        if (present(prepared)) stamp%prepared = prepared
         allocate (stamp%roots(n_dep_roots))
         if (n_dep_roots > 0) stamp%roots = dep_roots(1:n_dep_roots)
         stamp%in_sum = in_sum
@@ -172,11 +180,12 @@ contains
         stamp%out_mixed = out_mixed
         stamp%out_count = out_count
         write (u, iostat=ios) STAMP_MAGIC, stamp%project, stamp%compiler, &
-            stamp%flags, stamp%request_flags, stamp%tests_ready, &
+            stamp%flags, stamp%request_flags, stamp%tests_level, &
             stamp%apps_ready, stamp%test_dir, n_dep_roots
         if (ios == 0 .and. n_dep_roots > 0) write (u, iostat=ios) stamp%roots
         if (ios == 0) write (u, iostat=ios) in_sum, in_mixed, in_count, &
-            out_sum, out_mixed, out_count
+            out_sum, out_mixed, out_count, len(stamp%prepared)
+        if (ios == 0 .and. len(stamp%prepared) > 0) write (u, iostat=ios) stamp%prepared
         close (u)
         if (ios /= 0) then
             call delete_tmpfile(tmpfile)
@@ -185,6 +194,19 @@ contains
         rc = fs_rename(tmpfile, file)
         if (rc /= 0) call delete_tmpfile(tmpfile)
     end subroutine build_stamp_save
+
+    subroutine build_stamp_prepared(project_dir, prepared)
+        !! The named tests the stamp records as prepared; valid only after a
+        !! stamp match of the same inputs in this process.
+        character(len=*), intent(in) :: project_dir
+        character(len=:), allocatable, intent(out) :: prepared
+        type(stamp_t) :: stamp
+        logical :: ok
+
+        prepared = ''
+        call read_stamp(project_dir, stamp, ok)
+        if (ok) prepared = stamp%prepared
+    end subroutine build_stamp_prepared
 
     function joined_roots(roots, n) result(text)
         character(len=*), intent(in) :: roots(:)
@@ -205,7 +227,7 @@ contains
 
         character(len=512) :: file
         character(len=16) :: magic
-        integer :: u, ios, n_roots
+        integer :: u, ios, n_roots, n_prepared
 
         ok = .false.
         call stamp_file(project_dir, file)
@@ -214,7 +236,7 @@ contains
             status='old', action='read', iostat=ios)
         if (ios /= 0) return
         read (u, iostat=ios) magic, stamp%project, stamp%compiler, stamp%flags, &
-            stamp%request_flags, stamp%tests_ready, stamp%apps_ready, &
+            stamp%request_flags, stamp%tests_level, stamp%apps_ready, &
             stamp%test_dir, n_roots
         if (ios /= 0) then
             close (u)
@@ -227,7 +249,12 @@ contains
         allocate (stamp%roots(n_roots))
         if (n_roots > 0) read (u, iostat=ios) stamp%roots
         if (ios == 0) read (u, iostat=ios) stamp%in_sum, stamp%in_mixed, &
-            stamp%in_count, stamp%out_sum, stamp%out_mixed, stamp%out_count
+            stamp%in_count, stamp%out_sum, stamp%out_mixed, stamp%out_count, n_prepared
+        if (ios == 0 .and. (n_prepared < 0 .or. n_prepared > 16777216)) ios = 1
+        if (ios == 0) then
+            allocate (character(len=n_prepared) :: stamp%prepared)
+            if (n_prepared > 0) read (u, iostat=ios) stamp%prepared
+        end if
         close (u)
         if (ios /= 0) return
         ok = trim(stamp%project) == trim(project_dir)
