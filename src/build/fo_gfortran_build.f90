@@ -39,7 +39,7 @@ module fo_gfortran_build
         HASH_LEN, cache_digest, cache_file_digest, &
         cache_store_binary, cache_restore_binary, cache_binary_matches
     use fo_compile_inputs, only: include_closure_t, include_closure, &
-        source_dir_modules_digest, project_relative
+        source_dir_modules_digest, project_relative, project_relative_into
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, &
         read_text_file, read_text_file_alloc, clean_root_build_artifacts
     use fo_process, only: process_run_logged, process_last_run_meter, &
@@ -6736,7 +6736,7 @@ contains
         character(len=HASH_LEN) :: key, content
         character(len=512) :: parts(3)
         type(compiler_dialect_t) :: dialect
-        character(len=:), allocatable :: packed, text, line
+        character(len=:), allocatable :: packed, text, line, fc
         character(len=MAX_PATH) :: log_file
         character(len=*), parameter :: option = '-fpre-include='
         integer :: n_args, exitcode, ierr, start, finish
@@ -6746,7 +6746,8 @@ contains
         if (driver /= preinclude_driver) then
             preinclude_path = ''
             call preinclude_memo(driver, preinclude_path, memo_hit, .false.)
-            dialect = compiler_dialect(fc_command())
+            call fc_command_into(fc)
+            dialect = compiler_dialect(fc)
             if (.not. memo_hit .and. dialect%kind == COMPILER_GFORTRAN) then
                 n_args = 0
                 call append_fc_command(packed, n_args)
@@ -6856,7 +6857,7 @@ contains
         !! the object is passed relative too, and PWD names project_dir
         !! as the debug prefix map spells it.
         logical, intent(in), optional :: relocatable
-        character(len=:), allocatable :: packed, base_flags, environment
+        character(len=:), allocatable :: packed, base_flags, environment, relative
         integer :: n_args, n_removed
         logical :: relative_output
 
@@ -6893,7 +6894,8 @@ contains
         call argv_push_split_nl(packed, n_args, includes_flag)
         call argv_push(packed, n_args, '-o')
         if (relative_output) then
-            call argv_push(packed, n_args, project_relative(objfile, project_dir))
+            call project_relative_into(objfile, project_dir, relative)
+            call argv_push(packed, n_args, relative)
         else
             call argv_push(packed, n_args, objfile)
         end if

@@ -184,10 +184,10 @@ module fo_fs
 
 contains
 
-    function fs_os_name() result(name)
+    subroutine fs_os_name(name)
         !! linux, macos, windows, cygwin, freebsd, openbsd or solaris.
         use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer
-        character(len=:), allocatable :: name
+        character(len=:), allocatable, intent(out) :: name
         interface
             type(c_ptr) function c_os_name() bind(C, name='fo_c_os_name')
                 import :: c_ptr
@@ -204,7 +204,7 @@ contains
         end do
         allocate (character(len=n) :: name)
         name = transfer(chars(1:n), name)
-    end function fs_os_name
+    end subroutine fs_os_name
 
     logical function fs_is_windows() result(windows)
         windows = fo_c_is_windows() /= 0
