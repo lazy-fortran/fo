@@ -6336,12 +6336,14 @@ contains
         character(len=MAX_PATH) :: log_file
         character(len=*), parameter :: option = '-fpre-include='
         integer :: n_args, exitcode, ierr, start, finish
+        logical :: memo_hit
 
         key = ''
         if (driver /= preinclude_driver) then
             preinclude_path = ''
+            call preinclude_memo(driver, preinclude_path, memo_hit, .false.)
             dialect = compiler_dialect(fc_command())
-            if (dialect%kind == COMPILER_GFORTRAN) then
+            if (.not. memo_hit .and. dialect%kind == COMPILER_GFORTRAN) then
                 n_args = 0
                 call append_fc_command(packed, n_args)
                 call argv_push_split(packed, n_args, '-### -x f95 -c /dev/null -o /dev/null')
@@ -6366,6 +6368,8 @@ contains
                         preinclude_path = line(start:start + finish - 2)
                     end if
                 end if
+                if (exitcode == 0) &
+                    call preinclude_memo(driver, preinclude_path, memo_hit, .true.)
             end if
             preinclude_driver = driver
         end if
@@ -6376,6 +6380,45 @@ contains
         parts(3) = content
         key = cache_digest(parts, size(parts))
     end function driver_preinclude_key
+
+    subroutine preinclude_memo(driver, path, hit, store)
+        !! The driver's pre-include header across processes: the driver key
+        !! already names the compiler file, so its answer never goes stale.
+        !! The memo holds the path on one line, '-' for none.
+        use fo_cache, only: cache_root
+        character(len=*), intent(in) :: driver
+        character(len=*), intent(inout) :: path
+        logical, intent(out) :: hit
+        logical, intent(in) :: store
+        character(len=MAX_PATH) :: root, memo
+        character(len=MAX_PATH) :: text
+        integer :: unit, ios
+
+        hit = .false.
+        call cache_root(root)
+        memo = trim(root)//'/compiler/preinclude-'//trim(driver)
+        if (store) then
+            call fs_make_dir(trim(root)//'/compiler')
+            open (newunit=unit, file=trim(memo), status='replace', action='write', &
+                iostat=ios)
+            if (ios /= 0) return
+            if (len_trim(path) == 0) then
+                write (unit, '(a)') '-'
+            else
+                write (unit, '(a)') trim(path)
+            end if
+            close (unit)
+            return
+        end if
+        open (newunit=unit, file=trim(memo), status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        read (unit, '(a)', iostat=ios) text
+        close (unit)
+        if (ios /= 0 .or. len_trim(text) == 0) return
+        path = ''
+        if (trim(text) /= '-') path = trim(text)
+        hit = .true.
+    end subroutine preinclude_memo
 
     function compiler_tool_key(command) result(key)
         !! Capture Fo's explicit compiler drivers, without recursing into host tools.

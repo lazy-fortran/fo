@@ -34,20 +34,12 @@ static int safe_session_id(const char *session) {
     return 1;
 }
 
+int fo_gremlin_state_base(char *out, size_t cap);
+
 static int base_path(char *out, size_t cap, int create_dirs) {
-    const char *base = getenv("FO_GREMLIN_STATE_DIR");
-    char fallback[PATH_MAX];
-    if (!base || !*base) base = getenv("XDG_CACHE_HOME");
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (!base || !*base) base = getenv("LOCALAPPDATA");
-#endif
-    if (!base || !*base) {
-        const char *home = getenv("HOME");
-        if (!home || !*home) return ENOENT;
-        if (snprintf(fallback, sizeof(fallback), "%s/.cache", home) >=
-            (int)sizeof(fallback)) return ENAMETOOLONG;
-        base = fallback;
-    }
+    char base[PATH_MAX];
+    int be = fo_gremlin_state_base(base, sizeof(base));
+    if (be) return be;
     if (snprintf(out, cap, "%s/fo/gremlin", base) >= (int)cap)
         return ENAMETOOLONG;
     return create_dirs ? fo_sys_mkdirs(out, 0700) : 0;

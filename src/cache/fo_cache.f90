@@ -53,13 +53,15 @@ contains
         !! suffixes, 0 disables). FO_CACHE_GRACE (seconds, default 3600)
         !! protects entries used or published that recently from eviction.
         !! FO_CACHE_MAX_AGE (seconds, default 30 days, 0 disables) evicts
-        !! entries unused that long even below the size cap.
+        !! entries unused that long even below the size cap. FO_CACHE_SYNC=1
+        !! makes every store write durable (fsync); by default it is not.
         type(cache_t), intent(out) :: c
         integer, intent(out) :: ierr
         logical, intent(in), optional :: compile
         integer(int64) :: max_bytes, grace, max_age
         logical :: ok, compile_store
         character(len=512) :: override
+        character(len=8) :: sync
 
         compile_store = .false.
         if (present(compile)) compile_store = compile
@@ -79,8 +81,13 @@ contains
             call cache_env_size('FO_CACHE_MAX_SIZE', max_bytes, ok)
             call cache_env_size('FO_CACHE_GRACE', grace, ok)
             call cache_env_size('FO_CACHE_MAX_AGE', max_age, ok)
+            ! Like ccache, no fsync per entry: every entry can be recomputed,
+            ! the store rejects and replaces damaged objects, and per-object
+            ! barriers cost thousands of flushes per cold build.
+            call get_environment_variable('FO_CACHE_SYNC', sync)
             call action_result_store_policy(max_bytes=max_bytes, &
-                grace_seconds=grace, max_age_seconds=max_age)
+                grace_seconds=grace, max_age_seconds=max_age, &
+                durable=len_trim(sync) > 0 .and. trim(sync) /= '0')
             policy_set = .true.
         end if
         !$omp end critical (fo_cache_policy)

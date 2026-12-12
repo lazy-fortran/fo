@@ -348,8 +348,11 @@ contains
         !! backtrace of ERROR STOP (which also printed before still-buffered
         !! messages when stderr is not a terminal).
         use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
+        use fx_tiered_store, only: tiered_flush
         integer, intent(in) :: code
 
+        ! Results this command proved reusable go to the disk tier in one batch.
+        call tiered_flush()
         flush (output_unit)
         flush (error_unit)
         call fo_c_exit(int(code, c_int))

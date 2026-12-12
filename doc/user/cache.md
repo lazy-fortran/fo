@@ -153,6 +153,22 @@ that is in active use. Actions unused for `FO_CACHE_MAX_AGE` seconds (default
 30 days, `0` disables) are removed at the same check even below the cap.
 Staging files left by killed builds are removed after a day.
 
+fo keeps build results in RAM first. A new result goes to a per-user tmpfs
+store (`/dev/shm/fx-cache-<uid>`) and reaches the disk store only when a later
+build reuses it, in batches at the end of a command. A disk hit is copied back
+into RAM, and eviction drops one-off results before reused ones. Gremlin
+snapshots, working trees and leases also live in tmpfs
+(`/dev/shm/fo-gremlin-<uid>`; `FO_GREMLIN_RAM=0` keeps them in the cache
+home). All of it shares one budget, 1/12 of physical memory and at most 8 GiB:
+3/4 for the result store, 1/4 for Gremlin working trees. The design and its
+sources are in fx's
+[cache architecture](https://github.com/lazy-fortran/fx/blob/main/doc/CACHE_ARCHITECTURE.md).
+
+Like ccache, fo does not flush each cache entry to disk (`fsync`). Every entry
+can be recomputed, and after a crash the store rejects a damaged object on
+restore and replaces it on the next publication. `FO_CACHE_SYNC=1` makes every
+store write durable, at the cost of thousands of flushes per cold build.
+
 The source scan cache has its own cap, `FO_SCAN_CACHE_MAX_SIZE` (default `1G`,
 same suffixes, `0` disables eviction), enforced the same way. Scans of CMake
 sources are keyed by content after preprocessing, so changed includes still

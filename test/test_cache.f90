@@ -83,6 +83,10 @@ contains
         rc = c_setenv('FO_CACHE_DIR'//c_null_char, &
             trim(test_cache_root)//c_null_char, 1_c_int)
         if (rc /= 0) error stop 'cannot install isolated FO_CACHE_DIR'
+        ! The RAM tier stays on but private, since these cases corrupt blobs.
+        rc = c_setenv('FX_CACHE_RAM_DIR'//c_null_char, &
+            trim(test_cache_root)//'/ram'//c_null_char, 1_c_int)
+        if (rc /= 0) error stop 'cannot install isolated FX_CACHE_RAM_DIR'
         call fs_make_dir(test_cache_root)
         inquire (file=trim(test_cache_root), exist=exists)
         if (.not. exists) then
@@ -363,7 +367,8 @@ contains
         ! The active blob namespace is keyed by the payload's raw SHA-256.
         call sha256_file(trim(obj_path), object_id, ierr)
         call assert(ierr == 0, 'hash active object payload')
-        call cache_store_root(store_root)
+        ! A new result lives in the RAM tier until it is reused.
+        store_root = trim(test_cache_root)//'/ram'
         payload_path = trim(store_root)//'/blobs/sha256/'// &
             object_id(1:2)//'/'//trim(object_id)
         if (index(payload_path, trim(test_cache_root)//'/') == 1) then
