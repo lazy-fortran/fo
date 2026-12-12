@@ -4542,9 +4542,48 @@ int fo_c_start_capture_monitor(const char *monitor_executable, const char *cwd,
 #endif
 
 #if defined(__linux__) || defined(__APPLE__)
+/* The image this process started from: its path, file identity and argv.
+   A long-running server compares the path's current file with the identity
+   to notice a reinstalled fo, and execs the new one with the same argv. */
+static char self_image_path[PATH_MAX];
+static dev_t self_image_device;
+static ino_t self_image_inode;
+static int self_image_known;
+static char **self_image_argv;
+
+static void self_image_record(char **argv) {
+    struct stat st;
+    self_image_argv = argv;
+    if (fo_c_self_executable(self_image_path, (int)sizeof(self_image_path)) != 0) return;
+    if (stat(self_image_path, &st) != 0) return;
+    self_image_device = st.st_dev;
+    self_image_inode = st.st_ino;
+    self_image_known = 1;
+}
+
+/* 1 when a different executable file now sits at this image's path. */
+int fo_c_self_image_replaced(void) {
+    struct stat st;
+    if (!self_image_known) return 0;
+    if (stat(self_image_path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (access(self_image_path, X_OK) != 0) return 0;
+    return st.st_dev != self_image_device || st.st_ino != self_image_inode;
+}
+
+/* Replace this process by the executable at its image path with the same
+   argv; returns only on failure. Descriptors stay open, so a server keeps
+   its client's pipes. */
+int fo_c_self_reexec(void) {
+    if (!self_image_known || self_image_argv == NULL) return EINVAL;
+    fflush(NULL);
+    execv(self_image_path, self_image_argv);
+    return errno;
+}
+
 __attribute__((constructor))
 static void fo_process_monitor_entry(int argc, char **argv, char **envp) {
     (void)envp;
+    self_image_record(argv);
 #if defined(__APPLE__)
     if (argc >= 2 && argv[1] != NULL && strcmp(argv[1], FO_GUARDIAN_ARG) == 0 &&
         fcntl(FO_GUARDIAN_FD, F_GETFD) >= 0)
@@ -4555,6 +4594,11 @@ static void fo_process_monitor_entry(int argc, char **argv, char **envp) {
         fcntl(FO_MONITOR_FD, F_GETFD) >= 0)
         _exit(monitor_run(argc, argv));
 }
+#endif
+
+#if !defined(__linux__) && !defined(__APPLE__)
+int fo_c_self_image_replaced(void) { return 0; }
+int fo_c_self_reexec(void) { return ENOSYS; }
 #endif
 
 #ifndef __linux__

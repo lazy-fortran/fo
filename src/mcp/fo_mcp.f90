@@ -14,7 +14,8 @@ module fo_mcp
         EV_ARRAY_END => JSON_ARRAY_END, EV_KEY => JSON_KEY, &
         JSON_STRING, JSON_INTEGER, JSON_REAL, JSON_BOOL, &
         JSON_NULL_VAL, JSON_ERROR, JSON_END_OF_INPUT
-    use fx_mcp, only: mcp_read_message, mcp_send_response, MCP_FRAME_UNKNOWN
+    use fx_mcp, only: mcp_read_message, mcp_send_response, MCP_FRAME_UNKNOWN, &
+        mcp_input_buffered
     use fo_check, only: check_result_t, fo_check_run
     use fo_check_output, only: check_result_compact_json
     use fo_commands, only: command_graph, command_info, command_changed, &
@@ -22,7 +23,8 @@ module fo_mcp
     use fo_fmt, only: fmt_sources, FMT_SELECT_ALL
     use fo_gremlin_request, only: GREMLIN_OPTIONS, N_GREMLIN_OPTIONS, &
         gremlin_apply_adapter_defaults
-    use fo_process, only: argv_push, process_self_executable, process_suppress_heartbeats
+    use fo_process, only: argv_push, process_self_executable, process_suppress_heartbeats, &
+        process_self_image_replaced, process_self_reexec
     use fo_version_info, only: FO_VERSION
     use fo_exec_service, only: exec_job_t, exec_queue_t, exec_start, exec_poll, &
         exec_cancel, exec_clock_ms, RUN_RUNNING
@@ -37,6 +39,8 @@ module fo_mcp
 
     integer, parameter :: MAX_LINE = 32768
     integer, parameter :: CANCEL_RETRY_INITIAL_DELAY_MS = 100
+    !! How soon an idle server notices a reinstalled fo.
+    integer, parameter :: IDLE_POLL_MS = 2000
     integer, parameter :: CANCEL_RETRY_MAX_DELAY_MS = 5000
     ! Safety bound for answering deferred requests still running at shutdown.
     integer, parameter :: SHUTDOWN_GRACE_MS = 10000
@@ -74,7 +78,7 @@ contains
         character(len=:), allocatable :: id_str
         character(len=256) :: method
         integer :: framing, read_status, parse_status, property_count
-        integer :: cancel_retry_delay_ms
+        integer :: cancel_retry_delay_ms, reexec_status
         logical :: eof_flag, valid_version, request_has_id, stop_requested
         type(json_event_t) :: envelope_event
         type(mcp_async_state_t) :: async_state
@@ -94,7 +98,13 @@ contains
                 call mcp_read_message(line, MAX_LINE, framing, eof_flag, read_status, &
                     timeout_ms=1000)
             else
-                call mcp_read_message(line, MAX_LINE, framing, eof_flag, read_status)
+                ! Idle: a reinstalled fo takes over at once, so no request is
+                ! served by a stale image. Nothing is running and no client
+                ! bytes are held in memory, so the exec loses nothing.
+                if (.not. mcp_input_buffered() .and. process_self_image_replaced()) &
+                    call process_self_reexec(reexec_status)
+                call mcp_read_message(line, MAX_LINE, framing, eof_flag, read_status, &
+                    timeout_ms=IDLE_POLL_MS)
             end if
             if (eof_flag) then
                 ! The client stops writing but may still read: answer as shutdown does.
