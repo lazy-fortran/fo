@@ -42,9 +42,9 @@ module fo_lint_failpath
     ! Helper set for the project loaded last, sorted by name for binary search.
     ! Written only inside failpath_load_helpers, which callers enter before any
     ! query, so the parallel lint pass sees a fully built set.
-    character(len=64), save :: helper_name(MAX_HELPERS)
-    logical, save :: helper_as_sub(MAX_HELPERS)
-    logical, save :: helper_as_func(MAX_HELPERS)
+    character(len=64), allocatable, save :: helper_name(:)
+    logical, allocatable, save :: helper_as_sub(:)
+    logical, allocatable, save :: helper_as_func(:)
     integer, save :: n_helpers = 0
     integer, save :: n_func_helpers = 0
     ! Which first letters any helper, and any helper callable as a function,
@@ -298,6 +298,7 @@ contains
             return
         end if
         if (n_helpers >= MAX_HELPERS) return
+        call reserve_helpers(n_helpers + 1)
         do i = n_helpers, pos, -1
             helper_name(i + 1) = helper_name(i)
             helper_as_sub(i + 1) = helper_as_sub(i)
@@ -605,5 +606,30 @@ contains
             end if
         end do
     end function all_digits
+
+    subroutine reserve_helpers(needed)
+        !! Room for needed helpers, doubling from 64.
+        integer, intent(in) :: needed
+        character(len=64), allocatable :: names(:)
+        logical, allocatable :: as_sub(:), as_func(:)
+        integer :: capacity
+
+        if (allocated(helper_name)) then
+            if (size(helper_name) >= needed) return
+            capacity = 2*size(helper_name)
+        else
+            capacity = 64
+        end if
+        capacity = min(max(capacity, needed), MAX_HELPERS)
+        allocate (names(capacity), as_sub(capacity), as_func(capacity))
+        if (n_helpers > 0) then
+            names(1:n_helpers) = helper_name(1:n_helpers)
+            as_sub(1:n_helpers) = helper_as_sub(1:n_helpers)
+            as_func(1:n_helpers) = helper_as_func(1:n_helpers)
+        end if
+        call move_alloc(names, helper_name)
+        call move_alloc(as_sub, helper_as_sub)
+        call move_alloc(as_func, helper_as_func)
+    end subroutine reserve_helpers
 
 end module fo_lint_failpath

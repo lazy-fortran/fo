@@ -57,14 +57,17 @@ module fo_stat_memo
         end function fo_c_stat_change_fingerprint
     end interface
 
-    character(len=PATH_LEN), save :: t_path(CAP)
-    integer(c_long_long), save :: t_mtime(CAP) = 0_c_long_long
-    integer(c_long_long), save :: t_ctime(CAP) = 0_c_long_long
-    integer(c_long_long), save :: t_size(CAP) = 0_c_long_long
-    character(len=HASH_LEN), save :: t_hash(CAP)
-    integer(c_long_long), save :: t_device(CAP) = -1_c_long_long
-    integer(c_long_long), save :: t_inode(CAP) = -1_c_long_long
-    logical, save :: t_used(CAP) = .false.
+    type :: memo_entry_t
+        character(len=:), allocatable :: path
+        character(len=HASH_LEN) :: hash = ''
+        integer(c_long_long) :: mtime = 0, ctime = 0, size = 0
+        integer(c_long_long) :: device = -1, inode = -1
+    end type memo_entry_t
+
+    !! Open-addressed table, a power of two in size and at most half full,
+    !! grown on demand up to CAP entries. An entry without a path is free.
+    type(memo_entry_t), allocatable, save :: table(:)
+    integer, save :: n_used = 0
     logical, save :: loaded = .false.
     logical, save :: dirty = .false.
 
@@ -118,12 +121,14 @@ contains
         else
             slot = find_slot(path)
             if (slot > 0) then
-                if (t_used(slot)) then
-                    hit = t_path(slot) == path .and. &
-                        t_mtime(slot) == mt .and. t_ctime(slot) == ct .and. &
-                        t_size(slot) == sz .and. t_device(slot) == dev .and. &
-                        t_inode(slot) == ino
-                    if (hit) hash = t_hash(slot)
+                if (allocated(table(slot)%path)) then
+                    associate (e => table(slot))
+                        hit = e%path == trim(path) .and. &
+                            e%mtime == mt .and. e%ctime == ct .and. &
+                            e%size == sz .and. e%device == dev .and. &
+                            e%inode == ino
+                        if (hit) hash = e%hash
+                    end associate
                 end if
             end if
         end if
@@ -150,18 +155,8 @@ contains
             trim(path)//c_null_char, mt, ct, sz, dev, ino)
         if (stat_rc == 0 .and. mt == stable_mt .and. ct == stable_ct .and. &
             sz == stable_size .and. dev == stable_dev .and. ino == stable_ino) then
-            slot = find_slot(path)
-            if (slot > 0) then
-                t_used(slot) = .true.
-                t_path(slot) = trim(path)
-                t_mtime(slot) = mt
-                t_ctime(slot) = ct
-                t_size(slot) = sz
-                t_device(slot) = dev
-                t_inode(slot) = ino
-                t_hash(slot) = hash
-                dirty = .true.
-            end if
+            call put_entry(path, mt, ct, sz, dev, ino, hash)
+            dirty = .true.
         end if
         !$omp end critical (fo_stat_memo)
     end subroutine memo_hash_file_impl
@@ -221,29 +216,66 @@ contains
     end subroutine hash_with_stable_stat
 
     integer function find_slot(path) result(slot)
-        !! Open-addressed slot for path: the entry matching path, or the first
-        !! empty slot to claim, or a victim when this probe chain is full.
+        !! The slot holding path, or the free slot where it belongs; 0 when the
+        !! table is empty. A table at CAP may return an occupied victim.
         character(len=*), intent(in) :: path
         integer(8) :: h
-        integer :: start, i, idx
+        integer :: mask, i, idx
 
+        slot = 0
+        if (.not. allocated(table)) return
+        mask = size(table) - 1
         h = fnv1a_string(trim(path))
-        start = int(modulo(h, int(CAP, 8))) + 1
-        do i = 0, 63
-            idx = start + i
-            if (idx > CAP) idx = idx - CAP
-            if (.not. t_used(idx)) then
-                slot = idx
-                return
-            end if
-            if (trim(t_path(idx)) == trim(path)) then
-                slot = idx
-                return
-            end if
+        idx = int(iand(h, int(mask, 8)))
+        do i = 0, min(mask, 63)
+            slot = idx + 1
+            if (.not. allocated(table(slot)%path)) return
+            if (table(slot)%path == trim(path)) return
+            idx = iand(idx + 1, mask)
         end do
-        ! Replace a bounded-probe victim instead of scanning a full table.
-        slot = start
+        ! Only a table at CAP fills a probe chain: replace its first entry.
+        slot = int(iand(h, int(mask, 8))) + 1
     end function find_slot
+
+    subroutine put_entry(path, mt, ct, sz, dev, ino, hash)
+        character(len=*), intent(in) :: path, hash
+        integer(c_long_long), intent(in) :: mt, ct, sz, dev, ino
+        integer :: slot
+
+        if (.not. allocated(table)) then
+            allocate (table(1024))
+        else if (2*(n_used + 1) > size(table) .and. size(table) < CAP) then
+            call grow_table()
+        end if
+        slot = find_slot(path)
+        if (.not. allocated(table(slot)%path)) n_used = n_used + 1
+        table(slot)%path = trim(path)
+        table(slot)%hash = hash
+        table(slot)%mtime = mt
+        table(slot)%ctime = ct
+        table(slot)%size = sz
+        table(slot)%device = dev
+        table(slot)%inode = ino
+    end subroutine put_entry
+
+    subroutine grow_table()
+        type(memo_entry_t), allocatable :: old(:)
+        integer :: i, slot
+
+        call move_alloc(table, old)
+        allocate (table(2*size(old)))
+        do i = 1, size(old)
+            if (.not. allocated(old(i)%path)) cycle
+            slot = find_slot(old(i)%path)
+            call move_alloc(old(i)%path, table(slot)%path)
+            table(slot)%hash = old(i)%hash
+            table(slot)%mtime = old(i)%mtime
+            table(slot)%ctime = old(i)%ctime
+            table(slot)%size = old(i)%size
+            table(slot)%device = old(i)%device
+            table(slot)%inode = old(i)%inode
+        end do
+    end subroutine grow_table
 
     subroutine memo_save()
         !! Persist through a unique, exclusively-created sibling and publish it
@@ -275,21 +307,21 @@ contains
                     call temp_path_string(ctmp, tmp)
                     ios = 0
                     block = ''
-                    do i = 1, CAP
-                        if (.not. t_used(i)) cycle
+                    do i = 1, merge(size(table), 0, allocated(table))
+                        if (.not. allocated(table(i)%path)) cycle
                         ! An entry whose file is gone or changed can never hit
                         ! again; dropping it keeps the memo from growing.
                         stat_rc = fo_c_stat_change_fingerprint( &
-                            trim(t_path(i))//c_null_char, mt, ct, sz, dev, ino)
+                            table(i)%path//c_null_char, mt, ct, sz, dev, ino)
                         if (stat_rc /= 0) cycle
-                        if (mt /= t_mtime(i) .or. ct /= t_ctime(i) .or. &
-                            sz /= t_size(i) .or. dev /= t_device(i) .or. &
-                            ino /= t_inode(i)) cycle
-                        quoted_path = quote_path(trim(t_path(i)))
+                        if (mt /= table(i)%mtime .or. ct /= table(i)%ctime .or. &
+                            sz /= table(i)%size .or. dev /= table(i)%device .or. &
+                            ino /= table(i)%inode) cycle
+                        quoted_path = quote_path(table(i)%path)
                         write (line, '(i0,1x,i0,1x,i0,1x,i0,1x,i0,1x,a,1x,a)', &
-                            iostat=ios) t_mtime(i), t_ctime(i), &
-                            t_size(i), t_device(i), t_inode(i), trim(t_hash(i)), &
-                            trim(quoted_path)
+                            iostat=ios) table(i)%mtime, table(i)%ctime, &
+                            table(i)%size, table(i)%device, table(i)%inode, &
+                            trim(table(i)%hash), trim(quoted_path)
                         if (ios /= 0) exit
                         block = block//trim(line)//achar(10)
                         if (len(block) >= 65536) then
@@ -341,9 +373,8 @@ contains
     subroutine memo_reset()
         !! Drop in-memory state (tests use this to force a reload).
         !$omp critical (fo_stat_memo)
-        t_used = .false.
-        t_device = -1_c_long_long
-        t_inode = -1_c_long_long
+        if (allocated(table)) deallocate (table)
+        n_used = 0
         loaded = .false.
         dirty = .false.
         !$omp end critical (fo_stat_memo)
@@ -355,7 +386,7 @@ contains
         character(len=HASH_LEN) :: h
         character(len=PATH_LEN * 2 + 256) :: line
         integer(c_long_long) :: mt, ct, sz, dev, ino
-        integer :: u, ios, line_ios, slot
+        integer :: u, ios, line_ios
 
         loaded = .true.
         call memo_file(file)
@@ -374,17 +405,7 @@ contains
             if (len_trim(h) /= HASH_LEN) cycle
             if (verify(trim(h), '0123456789abcdefABCDEF') /= 0) cycle
             if (len_trim(path) == 0) cycle
-            slot = find_slot(path)
-            if (slot > 0) then
-                t_used(slot) = .true.
-                t_path(slot) = trim(path)
-                t_mtime(slot) = mt
-                t_ctime(slot) = ct
-                t_size(slot) = sz
-                t_device(slot) = dev
-                t_inode(slot) = ino
-                t_hash(slot) = h
-            end if
+            call put_entry(path, mt, ct, sz, dev, ino, h)
         end do
         close (u)
     end subroutine load_impl
