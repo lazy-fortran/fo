@@ -1214,6 +1214,43 @@ static int signal_owned_tree(pid_t root, uint64_t root_start,
 /* A delivered SIGKILL is not proof that descendants have stopped. Hold the
    exact child unreaped, anchoring its private group ID, until no member runs.
    Zombies can only be reaped by their parent/subreaper and do not run work. */
+#if defined(__linux__)
+static int ensure_async_subreaper(void);
+
+/* Live members of process group `group` other than its leader. fo is a
+   subreaper (spawn_direct), so every member of a command's group is a
+   descendant of fo, and once its parent dies, a child of fo: no
+   process-table scan is needed. Exited adopted members are reaped. */
+static int own_group_members(pid_t group, int *running) {
+    /* The kernel hands an orphan to the subreaper's first live thread, the
+       main thread, so its child list holds every adopted member; members
+       whose parent lives are inside the group behind that parent. */
+    char path[96], list[8192];
+    *running = 0;
+    snprintf(path, sizeof(path), "/proc/self/task/%ld/children", (long)getpid());
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    ssize_t n = read(fd, list, sizeof(list) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    list[n] = '\0';
+    for (char *cursor = list; *cursor;) {
+        char *end;
+        long child = strtol(cursor, &end, 10);
+        if (end == cursor) break;
+        cursor = end;
+        if (child <= 0 || child == group) continue;
+        pid_t member_group = 0;
+        int alive = 0;
+        if (fo_sys_process_info((pid_t)child, NULL, &member_group, NULL, NULL,
+                                &alive) != 0 || member_group != group) continue;
+        if (alive) *running = 1;
+        else (void)waitpid((pid_t)child, NULL, WNOHANG);
+    }
+    return 0;
+}
+#endif
+
 static int kill_isolated_group(pid_t pid) {
     struct timespec now, deadline;
     int signal_error = 0;
@@ -1221,19 +1258,44 @@ static int kill_isolated_group(pid_t pid) {
 #if defined(__linux__) || defined(__APPLE__)
     if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) return errno;
     add_seconds(&deadline, 2);
+#if defined(__linux__)
+    int subreaper = 0;
+    int fast = prctl(PR_GET_CHILD_SUBREAPER, &subreaper, 0, 0, 0) == 0 && subreaper;
+#endif
     for (;;) {
-        pid_t *pids = NULL;
-        size_t count = 0;
         int running = 0;
-        int error = owned_list_processes(&pids, &count);
-        if (error != 0) return error;
-        for (size_t i = 0; i < count; i++) {
-            pid_t group = 0;
-            int alive = 0;
-            if (fo_sys_process_info(pids[i], NULL, &group, NULL, NULL, &alive) == 0 &&
-                group == pid && alive) running = 1;
+#if defined(__linux__)
+        if (fast) {
+            int error = own_group_members(pid, &running);
+            if (error != 0) return error;
+        } else
+#endif
+        {
+#if defined(__APPLE__)
+            /* Darwin lists a group's members directly. */
+            pid_t members[256];
+            int bytes = proc_listpgrppids(pid, members, (int)sizeof(members));
+            if (bytes < 0) return errno != 0 ? errno : EIO;
+            for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+                int alive = 0;
+                if (members[i] != pid &&
+                    fo_sys_process_info(members[i], NULL, NULL, NULL, NULL, &alive) == 0 &&
+                    alive) running = 1;
+            }
+#else
+            pid_t *pids = NULL;
+            size_t count = 0;
+            int error = owned_list_processes(&pids, &count);
+            if (error != 0) return error;
+            for (size_t i = 0; i < count; i++) {
+                pid_t group = 0;
+                int alive = 0;
+                if (fo_sys_process_info(pids[i], NULL, &group, NULL, NULL, &alive) == 0 &&
+                    group == pid && alive) running = 1;
+            }
+            free(pids);
+#endif
         }
-        free(pids);
         if (!running) return 0;
         /* Darwin can return EPERM for an already-dead group's zombie leader.
            A signal error matters only while there is still work to stop. */
@@ -1373,6 +1435,59 @@ static void report_io_stall(const char *log_file, pid_t blocked, int seconds) {
 }
 #endif
 
+#if defined(__linux__)
+/* Start a command directly in its own process group, without a monitor
+   process. The child dies with fo (PR_SET_PDEATHSIG), fo adopts the group's
+   orphans as a subreaper, and kill_isolated_group drains them. */
+static int spawn_direct(const char *cwd, char *const argv[], const char *log_file,
+                        int append, char **child_env, pid_t *pid_out) {
+    int errpipe[2];
+    pid_t parent = getpid();
+    int error = ensure_async_subreaper();
+    if (error != 0) return error;
+    if (pipe2(errpipe, O_CLOEXEC) != 0) return errno;
+    pid_t pid = vfork();
+    if (pid < 0) {
+        error = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return error;
+    }
+    if (pid == 0) {
+        int child_error = 0;
+        (void)setpgid(0, 0);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 || getppid() != parent)
+            child_error = ESRCH;
+        if (child_error == 0 && cwd && *cwd && chdir(cwd) != 0) child_error = errno;
+        if (child_error == 0 && log_file && *log_file) {
+            int fd = open(log_file, O_WRONLY | O_CREAT | O_CLOEXEC |
+                          (append ? O_APPEND : O_TRUNC), 0666);
+            if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0)
+                child_error = errno ? errno : EIO;
+        }
+        if (child_error == 0) {
+            execvpe(argv[0], argv, child_env ? child_env : environ);
+            child_error = errno;
+        }
+        (void)write(errpipe[1], &child_error, sizeof(child_error));
+        _exit(127);
+    }
+    close(errpipe[1]);
+    (void)setpgid(pid, pid);
+    int child_error = 0;
+    ssize_t n;
+    do n = read(errpipe[0], &child_error, sizeof(child_error));
+    while (n < 0 && errno == EINTR);
+    close(errpipe[0]);
+    if (n == (ssize_t)sizeof(child_error)) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        return child_error ? child_error : EIO;
+    }
+    *pid_out = pid;
+    return 0;
+}
+#endif
+
 static int run_argv(const char *cwd, char *const argv[], const char *log_file,
                     int append, int jobs, int timeout_s, int heartbeat_s,
                     const char *env_extra, struct run_budget *budget) {
@@ -1430,17 +1545,16 @@ static int run_argv(const char *cwd, char *const argv[], const char *log_file,
         spawn_error = posix_spawnattr_setpgroup(&attrs, 0);
     }
     if (spawn_error == 0) {
-#if defined(__APPLE__) || defined(__linux__)
-        char executable[PATH_MAX];
+        /* Linux needs no monitor process per command: the child dies with fo
+           (PR_SET_PDEATHSIG) and fo adopts the group's orphans as a subreaper.
+           Darwin has neither, so its monitor keeps the lifeline. */
 #if defined(__linux__)
-        /* The monitor must be this image, which stays runnable here even after
-           a reinstall unlinks its path. */
-        snprintf(executable, sizeof(executable), "/proc/self/exe");
-#else
+        spawn_error = spawn_direct(cwd, argv, log_file, append, child_env, &pid);
+#elif defined(__APPLE__)
+        char executable[PATH_MAX];
         if (fo_c_self_executable(executable, sizeof(executable)) != 0)
             spawn_error = ENOENT;
         else
-#endif
             spawn_error = start_command_monitor(cwd, argv, log_file, append, 2,
                 child_env, executable, -1, -1, -1, &pid, &accounted_pid, &report_fd);
         if (spawn_error == 0) {

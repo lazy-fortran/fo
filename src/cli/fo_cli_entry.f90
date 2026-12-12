@@ -65,6 +65,19 @@ module fo_cli_entry
 
 contains
 
+    subroutine scan_shard_cli(nargs)
+        !! Internal worker of the parallel cold scan (fo_scan).
+        use fo_scan, only: scan_shard_main
+        integer, intent(in) :: nargs
+        character(len=4096) :: list, mode
+
+        list = ''
+        mode = ''
+        if (nargs >= 2) call get_command_argument(2, list)
+        if (nargs >= 3) call get_command_argument(3, mode)
+        if (len_trim(list) > 0) call scan_shard_main(trim(list), trim(mode) == 'fallback')
+    end subroutine scan_shard_cli
+
     subroutine cli_entry()
         character(len=256) :: action
         integer :: nargs
@@ -72,6 +85,10 @@ contains
         nargs = command_argument_count()
         action = ''
         if (nargs > 0) call get_command_argument(1, action)
+        if (trim(action) == '__scan-shard') then
+            call scan_shard_cli(nargs)
+            return
+        end if
         ! Help is a parser result, not a command execution. Resolve it before the
         ! command dispatcher configures the process environment or any handler can
         ! acquire a project lock, build, refresh, or install.

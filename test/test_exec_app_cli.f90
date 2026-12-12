@@ -391,17 +391,17 @@ contains
         type(process_result_t) :: child
 
         project = join_path(scratch, 'unformatted')
+        ! Unindented body lines: fprettify and fo's formatter both indent them.
         call write_text(join_path(project, 'x.f90'), &
-            'module m' // new_line('a') // '    implicit none' // new_line('a') // &
-            'contains' // new_line('a') // '    function f(x) &' // new_line('a') // &
-            '        result(y)' // new_line('a') // '        real, intent(in) :: x' // &
-            new_line('a') // '        real :: y' // new_line('a') // '        y = x' // &
-            new_line('a') // '    end function f' // new_line('a') // 'end module m' // &
-            new_line('a'))
+            'module m' // new_line('a') // 'implicit none' // new_line('a') // &
+            'contains' // new_line('a') // 'function f(x) result(y)' // new_line('a') // &
+            'real, intent(in) :: x' // new_line('a') // 'real :: y' // new_line('a') // &
+            'y = x' // new_line('a') // 'end function f' // new_line('a') // &
+            'end module m' // new_line('a'))
         command = words([character(len=32) :: 'fmt', '--check', 'x.f90'])
         call invoke(project, command, child)
         call assert_equal_integer(child%exit_code, 1, 'fmt --check identifies formatting differences')
-        call assert_contains(child%stderr, 'x.f90:5: needs formatting', 'fmt names file and line')
+        call assert_contains(child%stderr, 'x.f90:2: needs formatting', 'fmt names file and line')
         call assert_not_contains(child%stderr, 'Backtrace', 'fmt failure omits runtime backtrace')
         call assert_not_contains(child%stderr, 'ERROR STOP', 'fmt failure omits Fortran stop text')
     end subroutine exercise_format_check

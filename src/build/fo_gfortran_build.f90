@@ -2455,7 +2455,7 @@ contains
         integer :: n_compdb
         type(resolved_src_t) :: deps(MAX_RESOLVED)
         integer :: n_deps_resolved
-        integer :: ii_failed
+        integer :: ii_failed, n_store
 
         type(cache_t) :: c
         integer :: cache_ierr
@@ -2881,6 +2881,16 @@ contains
                         ii_failed = ii
                         exit
                     end if
+                end do
+                n_store = n_compile
+                if (ii_failed > 0) n_store = ii_failed - 1
+                ! Interface keys and cache publication of one level are
+                ! independent per unit; serially they were the build's tail.
+                !$omp parallel do if(n_store > 1) num_threads(max(1, min(n_store, &
+                !$omp native_jobs()))) schedule(dynamic, 1) &
+                !$omp private(node_id, obj_path, post_key, post_complete, output_id, &
+                !$omp cache_ierr)
+                do ii = 1, n_store
                     node_id = compile_nodes(ii)
                     call make_obj_path(filenames(node_id), project_dir, obj_dir, &
                         obj_path)
@@ -2906,6 +2916,7 @@ contains
                             smod_names=interfaces(node_id)%submodules)
                     end if
                 end do
+                !$omp end parallel do
                 do ii = 1, n_compile
                     call delete_tmpfile(per_logs(ii))
                 end do
