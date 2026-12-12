@@ -285,6 +285,7 @@ contains
                     if (ios == 0 .and. close_rc == 0_c_int) then
                         if (rename_file(tmp, file)) then
                             dirty = .false.
+                            call sweep_dead_temps(file)
                         else
                             call remove_temp(tmp)
                         end if
@@ -385,6 +386,19 @@ contains
         end if
         path = trim(root)//'/stat/v2/memo'
     end subroutine memo_file
+
+    subroutine sweep_dead_temps(file)
+        !! A writer killed before its rename leaves a full-size memo.tmp.*;
+        !! drop those older than an hour. The cap only bounds the directory
+        !! far above the largest memo, so the live memo is never trimmed.
+        use fo_fs, only: fs_dir_trim_lru
+        character(len=*), intent(in) :: file
+        integer(c_long_long), parameter :: STAT_DIR_CAP = 1024_c_long_long**3
+        integer :: s, removed
+
+        s = index(file, '/', back=.true.)
+        if (s > 1) removed = fs_dir_trim_lru(file(1:s - 1), STAT_DIR_CAP, 3600)
+    end subroutine sweep_dead_temps
 
     subroutine ensure_parent(file)
         !! mkdir -p of the memo's parent dir via shell-free C primitive.

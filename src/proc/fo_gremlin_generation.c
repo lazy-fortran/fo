@@ -56,6 +56,13 @@ static int excluded_entry(const char *parent_rel, const char *name,
         strcmp(name, ".gremlin") == 0) {
         return 1;
     }
+    /* Other toolchains' build trees and caches are never Fortran inputs, and
+     * one Lean .lake can make each generation copy gigabytes. */
+    if (strcmp(name, ".lake") == 0 || strcmp(name, "node_modules") == 0 ||
+        strcmp(name, "__pycache__") == 0 || strcmp(name, ".pytest_cache") == 0 ||
+        strcmp(name, ".mypy_cache") == 0 || strcmp(name, ".ruff_cache") == 0) {
+        return 1;
+    }
     /* Hidden environment caches are outputs even when tools nest them. */
     if (exclusion_policy >= 2 &&
         (strcmp(name, ".cache") == 0 || strcmp(name, ".venv") == 0)) return 1;

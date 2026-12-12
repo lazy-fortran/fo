@@ -65,6 +65,12 @@ static int change_excluded(const char *rel) {
             (n == 4 && !strncmp(part, ".bzr", n)) ||
             (n == 4 && !strncmp(part, ".svn", n)) ||
             (n == 8 && !strncmp(part, ".gremlin", n)) ||
+            (n == 5 && !strncmp(part, ".lake", n)) ||
+            (n == 12 && !strncmp(part, "node_modules", n)) ||
+            (n == 11 && !strncmp(part, "__pycache__", n)) ||
+            (n == 13 && !strncmp(part, ".pytest_cache", n)) ||
+            (n == 11 && !strncmp(part, ".mypy_cache", n)) ||
+            (n == 11 && !strncmp(part, ".ruff_cache", n)) ||
             (part == rel && n == 5 && !strncmp(part, "build", n))) return 1;
         part += n;
         if (*part) ++part;

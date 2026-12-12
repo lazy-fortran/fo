@@ -454,6 +454,8 @@ contains
         call fs_make_dir(trim(whole_root)//'/cache')
         call fs_make_dir(trim(whole_root)//'/.cache')
         call fs_make_dir(trim(whole_root)//'/.venv')
+        call fs_make_dir(trim(whole_root)//'/proof/.lake/build')
+        call fs_make_dir(trim(whole_root)//'/doc/node_modules/pkg')
         call write(trim(whole_root)//'/fpm.toml', &
             'name = "whole-root-fixture"'//new_line('a')// &
             '[build]'//new_line('a')// &
@@ -464,6 +466,8 @@ contains
         call write(trim(whole_root)//'/cache/generated.dat', 'generated')
         call write(trim(whole_root)//'/.cache/generated.dat', 'generated')
         call write(trim(whole_root)//'/.venv/generated.dat', 'generated')
+        call write(trim(whole_root)//'/proof/.lake/build/a.olean', 'generated')
+        call write(trim(whole_root)//'/doc/node_modules/pkg/a.js', 'generated')
 
         call input_inventory_discover(trim(whole_root), none, before, status, &
             message)
@@ -475,6 +479,8 @@ contains
         call write(trim(whole_root)//'/cache/generated.dat', 'changed')
         call write(trim(whole_root)//'/.cache/generated.dat', 'changed')
         call write(trim(whole_root)//'/.venv/generated.dat', 'changed')
+        call write(trim(whole_root)//'/proof/.lake/build/a.olean', 'changed')
+        call write(trim(whole_root)//'/doc/node_modules/pkg/a.js', 'changed')
         call input_inventory_discover(trim(whole_root), none, after, status, &
             message)
         call require(status == 0, &

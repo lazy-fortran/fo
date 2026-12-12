@@ -2112,7 +2112,9 @@ contains
             end if
             component_index = component_index + 1
             select case (trim(component))
-            case ('.git', '.hg', '.svn', '.bzr', '.gremlin', '.fo')
+            case ('.git', '.hg', '.svn', '.bzr', '.gremlin', '.fo', '.lake', &
+                    'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', &
+                    '.ruff_cache')
                 if (stop /= 0 .or. is_directory) then
                     ignored_input_path = .true.
                     return

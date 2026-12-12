@@ -159,7 +159,7 @@ program test_change_watch_provider
     call assert_idle('undeclared root')
 
     captures = 0
-    do attempt = 1, 3
+    do attempt = 1, 4
         select case (attempt)
         case (1)
             ignored_dir = trim(project)//'/.git'
@@ -167,6 +167,8 @@ program test_change_watch_provider
             ignored_dir = trim(project)//'/.gremlin'
         case (3)
             ignored_dir = trim(project)//'/build'
+        case (4)
+            ignored_dir = trim(nested)//'/.lake'
         end select
         call fs_make_dir(trim(ignored_dir))
         call fs_write_text(trim(ignored_dir)//'/discard.f90', 'program ignored')
