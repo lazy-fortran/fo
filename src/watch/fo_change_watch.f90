@@ -403,7 +403,9 @@ contains
             last = index(path(first:), '/')
             if (last == 0) last = len_trim(path) - first + 2
             select case (path(first:first + last - 2))
-            case ('.git', '.hg', '.svn', '.bzr', '.gremlin')
+            case ('.git', '.hg', '.svn', '.bzr', '.gremlin', '.lake', &
+                    'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', &
+                    '.ruff_cache')
                 excluded = .true.
                 return
             case ('build')
