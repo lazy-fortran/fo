@@ -149,8 +149,9 @@ publishes results checks the store size. Above the cap it removes the least
 recently used actions and unreachable objects until the store is at 80 % of the
 cap. Entries used or published within the grace period (`FO_CACHE_GRACE`,
 default 3600 seconds) are never removed, so the cap is soft while more than
-that is in active use. Staging files left by killed builds are removed after a
-day.
+that is in active use. Actions unused for `FO_CACHE_MAX_AGE` seconds (default
+30 days, `0` disables) are removed at the same check even below the cap.
+Staging files left by killed builds are removed after a day.
 
 The source scan cache has its own cap, `FO_SCAN_CACHE_MAX_SIZE` (default `1G`,
 same suffixes, `0` disables eviction), enforced the same way. Scans of CMake
