@@ -292,6 +292,8 @@ contains
         options = compiler_frontend_options_t()
         options%input_mode = INPUT_MODE_STANDARD
         options%run_semantics = .false.
+        ! The scan reads program units and USE statements only.
+        options%skip_simple_statements = .true.
         call compile_frontend_from_file(filename, result, options)
         if (.not. result%parse_ok) then
             call compiler_diagnostic(result, diagnostic)
