@@ -782,7 +782,8 @@ static int fo_trim_older(const void *left, const void *right) {
     return strcmp(a->name, b->name);
 }
 
-/* Bound a flat cache directory of regular files. Temporaries ("*.tmp-*")
+/* Bound a flat cache directory of regular files. Temporaries ("*.tmp-*",
+   "*.tmp.*")
    older than an hour are removed; when the remaining files exceed max_bytes,
    the least recently used (oldest mtime) go until at most 80 % remain. Runs
    at most once per period seconds, gated by the mtime of <dir>/.trim-stamp.
@@ -821,7 +822,8 @@ int fo_c_dir_trim_lru(const char *dir, long long max_bytes, int period) {
         if (snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) >=
             (int)sizeof(path)) continue;
         if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        if (strstr(entry->d_name, ".tmp-") != NULL) {
+        if (strstr(entry->d_name, ".tmp-") != NULL ||
+            strstr(entry->d_name, ".tmp.") != NULL) {
             if (st.st_mtime <= now - 3600 && unlink(path) == 0) ++removed;
             continue;
         }

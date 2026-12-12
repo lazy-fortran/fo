@@ -1038,6 +1038,18 @@ contains
         removed = fs_dir_trim_lru(dir, 0_c_long_long, 0)
         call assert(removed == 0 .and. exists(trim(dir)//'/d'), &
             'cache trim: a zero cap disables trimming')
+
+        ! A dead mkstemp writer's temporary goes even far below the cap.
+        call remove_tree(dir)
+        call make_dir(dir)
+        call write_file(trim(dir)//'/memo', payload, 1)
+        call write_file(trim(dir)//'/memo.tmp.AbC123', payload, 1)
+        call set_mtime(trim(dir)//'/memo.tmp.AbC123', &
+            (now - 7200_c_long_long)*1000000000_c_long_long)
+        removed = fs_dir_trim_lru(dir, 1000000_c_long_long, 300)
+        call assert(removed == 1 .and. .not. exists(trim(dir)//'/memo.tmp.AbC123') &
+            .and. exists(trim(dir)//'/memo'), &
+            'cache trim: an old mkstemp temporary goes below the cap')
         call remove_tree(dir)
     end subroutine test_cache_dir_trim
 
