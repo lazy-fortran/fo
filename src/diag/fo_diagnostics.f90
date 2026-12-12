@@ -270,6 +270,8 @@ contains
         if (len_trim(clean) == 0) return
         if (trim(clean) == 'STOP 1') return
         if (index(clean, 'Backtrace') > 0) return
+        ! fo's own wall-time record of a test run, never a cause.
+        if (index(clean, 'TEST_WALL ') == 1) return
 
         fallback = clean
         priority = 0
