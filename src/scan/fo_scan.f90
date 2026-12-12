@@ -24,7 +24,7 @@ module fo_scan
     public :: MAX_NAME, MAX_PATH, MAX_UNITS, scan_file_parse_count
 
     integer, save :: parsed_files = 0
-    type(string_t), save :: failed_scans(MAX_UNITS)
+    type(string_t), allocatable, save :: failed_scans(:)
 
     character(len=32), dimension(10), parameter :: INTRINSIC_MODULES = [ &
         'iso_fortran_env  ', &
@@ -254,16 +254,20 @@ contains
         integer :: slot, probe
 
         ! Failed facts remain conservative and expire with this parser process.
-        !$omp critical (fo_failed_scan_cache)
-        slot = int(modulo(fnv1a_string(key), int(MAX_UNITS, int64))) + 1
-        do probe = 1, 16
-            if (.not. allocated(failed_scans(slot)%s)) exit
-            if (failed_scans(slot)%s == key .or. probe == 16) exit
-            slot = mod(slot, MAX_UNITS) + 1
-        end do
         hit = .false.
-        if (allocated(failed_scans(slot)%s)) hit = failed_scans(slot)%s == key
-        if (remember .and. .not. hit) failed_scans(slot)%s = key
+        !$omp critical (fo_failed_scan_cache)
+        ! The table exists only once a scan has failed.
+        if (remember .and. .not. allocated(failed_scans)) allocate (failed_scans(MAX_UNITS))
+        if (allocated(failed_scans)) then
+            slot = int(modulo(fnv1a_string(key), int(MAX_UNITS, int64))) + 1
+            do probe = 1, 16
+                if (.not. allocated(failed_scans(slot)%s)) exit
+                if (failed_scans(slot)%s == key .or. probe == 16) exit
+                slot = mod(slot, MAX_UNITS) + 1
+            end do
+            if (allocated(failed_scans(slot)%s)) hit = failed_scans(slot)%s == key
+            if (remember .and. .not. hit) failed_scans(slot)%s = key
+        end if
         !$omp end critical (fo_failed_scan_cache)
     end function failed_scan_cached
 

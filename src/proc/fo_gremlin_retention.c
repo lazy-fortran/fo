@@ -27,8 +27,8 @@ struct memo_entry {
     long long bytes;
 };
 
-static struct memo_entry memo[RETENTION_MEMO];
-static int memo_count;
+static struct memo_entry *memo;
+static int memo_count, memo_capacity;
 
 static int valid_id(const char *id) {
     size_t n = strlen(id), i;
@@ -75,7 +75,12 @@ static long long generation_bytes(const char *base, const char *id,
         return 0;
     bytes = walk_bytes(root, budget);
     if (*budget <= 0) *exact = 0;
-    if (*budget > 0 && memo_count < RETENTION_MEMO) {
+    if (*budget > 0 && memo_count < RETENTION_MEMO && memo_count == memo_capacity) {
+        int capacity = memo_capacity ? 2 * memo_capacity : 32;
+        struct memo_entry *grown = realloc(memo, (size_t)capacity * sizeof(*memo));
+        if (grown != NULL) { memo = grown; memo_capacity = capacity; }
+    }
+    if (*budget > 0 && memo_count < memo_capacity) {
         strncpy(memo[memo_count].id, id, sizeof(memo[0].id) - 1);
         memo[memo_count].id[sizeof(memo[0].id) - 1] = '\0';
         memo[memo_count].bytes = bytes;
