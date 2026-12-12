@@ -73,9 +73,10 @@ program test_project_scan_reuse
             call check(units(i)%uses(1)%s == 'newdep', 'same-size edit updates dependency')
     end do
     broken(1)%s = join_path(second, 'broken.f90')
+    ! Outside the module, so the line reader leaves the source to FortFront.
     call write_text(broken(1)%s, 'module broken_scan'//new_line('a')// &
         'use broken_dep, only: value'//new_line('a')// &
-        'integer :: value ='//new_line('a')//'end module broken_scan'//new_line('a'))
+        'end module broken_scan'//new_line('a')//'integer :: value ='//new_line('a'))
     call project_model_units(model, broken, units, second, second)
     before = scan_file_parse_count()
     call check(size(units) == 0, 'failed parse remains unscanned')

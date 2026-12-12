@@ -44,6 +44,7 @@ program test_scan
     call test_forced_regex_with_fallback_permission()
     call test_scan_module_def()
     call test_scan_mixed_units()
+    call test_scan_valid_source_fortfront_rejects()
     call test_scan_module_name_containing_procedure()
     call test_scan_submodule_def()
     call test_scan_external_subroutine_def()
@@ -98,6 +99,52 @@ contains
         end do
         close (u)
     end subroutine write_file
+
+    subroutine test_scan_valid_source_fortfront_rejects()
+        !! A coarray assignment is valid Fortran that FortFront does not parse:
+        !! the module, its uses and a following program are still read, and the
+        !! compiler stays the judge of the source.
+        type(scan_unit_t) :: info
+        integer :: ierr
+        character(len=512) :: path
+        character(len=80) :: lines(18)
+
+        lines(1) = 'module Image_Work'
+        lines(2) = '    use, intrinsic :: iso_fortran_env, only: dp => real64'
+        lines(3) = '    use first_dep, only: a, &'
+        lines(4) = '        ! a comment inside the continuation'
+        lines(5) = '        & b'
+        lines(6) = '    implicit none'
+        lines(7) = 'contains'
+        lines(8) = '    subroutine run()'
+        lines(9) = '        use second_dep'
+        lines(10) = '        integer :: x[*]'
+        lines(11) = '        if (this_image() == 1) then'
+        lines(12) = '            x[1] = 0'
+        lines(13) = '        end if'
+        lines(14) = '    end subroutine run'
+        lines(15) = 'end module Image_Work'
+        lines(16) = 'program driver'
+        lines(17) = '    use image_work'
+        lines(18) = 'end program driver'
+        call make_tmp_path('fo_test_coarray_module', path, '.f90')
+        call write_file(path, lines, 18)
+        call scan_file(path, info, ierr)
+        call assert(ierr == 0, 'coarray_module: scanned')
+        call assert(trim(info%module_name) == 'image_work', 'coarray_module: module')
+        call assert(info%is_program .and. trim(info%program_name) == 'driver', &
+            'coarray_module: program')
+        call assert(info%has_other_units, 'coarray_module: program is another unit')
+        call assert(info%n_deps == 3, 'coarray_module: three non-intrinsic uses')
+        if (info%n_deps == 3) then
+            call assert(trim(info%deps(1)) == 'first_dep' .and. &
+                info%dependency_lines(1) == 3 .and. info%dependency_columns(1) == 5, &
+                'coarray_module: continued use at its first line and column')
+            call assert(trim(info%deps(2)) == 'second_dep' .and. &
+                trim(info%deps(3)) == 'image_work', 'coarray_module: uses in order')
+        end if
+        call fs_remove_file(trim(path))
+    end subroutine test_scan_valid_source_fortfront_rejects
 
     subroutine test_scan_mixed_units()
         type(scan_unit_t) :: info
@@ -239,10 +286,12 @@ contains
         character(len=512) :: path, diagnostic
         character(len=80) :: lines(4)
 
+        ! The broken statement stands outside the module, so the line reader
+        ! leaves the source to FortFront.
         lines(1) = 'module broken_scan'
         lines(2) = '    use broken_dep, only: value'
-        lines(3) = '    integer :: value ='
-        lines(4) = 'end module broken_scan'
+        lines(3) = 'end module broken_scan'
+        lines(4) = 'integer :: value ='
         call make_tmp_path('fo_test_scan_failure', path, '.f90')
         call write_file(path, lines, 4)
 
