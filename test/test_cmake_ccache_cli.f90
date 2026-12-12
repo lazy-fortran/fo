@@ -34,6 +34,10 @@ program test_cmake_ccache_cli
         '#include <cstdio>'//nl//'int main() { std::puts("hi"); return 0; }'//nl)
     call list_add(env, 'FO_BACKEND=cmake')
     call list_add(env, 'CCACHE_DIR='//cache_dir)
+    ! Recent ccache keeps temporaries in /run/user; place them in the cache
+    ! directory, so a read-only one is the unwritable temporary directory
+    ! fo must bypass.
+    call list_add(env, 'CCACHE_TEMPDIR='//join_path(cache_dir, 'tmp'))
     call list_add(env, 'FO_CMAKE_DELEGATE_BUILD=1')
     call list_add(arguments, 'build')
 
