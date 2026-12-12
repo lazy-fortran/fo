@@ -1488,9 +1488,90 @@ static int spawn_direct(const char *cwd, char *const argv[], const char *log_fil
 }
 #endif
 
-static int run_argv(const char *cwd, char *const argv[], const char *log_file,
+#if defined(__APPLE__)
+/* Darwin has neither PR_SET_PDEATHSIG nor a subreaper. One guardian process
+   per fo run replaces a monitor per command: fo registers each command's
+   process group on a pipe, and when fo dies the pipe reaches end of file
+   and the guardian kills every group still registered. */
+#define FO_GUARDIAN_ARG "\037fo-lifeline-guardian-v1"
+#define FO_GUARDIAN_FD 198
+#include <pthread.h>
+static pthread_mutex_t guardian_lock = PTHREAD_MUTEX_INITIALIZER;
+static int guardian_fd = -1;
+
+static void guardian_start(void) {
+    char self[PATH_MAX];
+    int fds[2];
+    if (fo_c_self_executable(self, sizeof(self)) != 0) return;
+    if (pipe(fds) != 0) return;
+    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(fds[1], F_SETNOSIGPIPE, 1);
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attrs;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[0], FO_GUARDIAN_FD);
+    posix_spawnattr_init(&attrs);
+    /* Its own group: a terminal interrupt must not take the guardian down. */
+    posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attrs, 0);
+    char *argv[] = {self, FO_GUARDIAN_ARG, NULL};
+    pid_t pid;
+    if (posix_spawn(&pid, self, &actions, &attrs, argv, environ) == 0)
+        guardian_fd = fds[1];
+    else
+        close(fds[1]);
+    close(fds[0]);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attrs);
+}
+
+static void guardian_register(pid_t group, int add) {
+    char line[32];
+    int n = snprintf(line, sizeof(line), "%c%ld\n", add ? '+' : '-', (long)group);
+    pthread_mutex_lock(&guardian_lock);
+    if (guardian_fd < 0 && add) guardian_start();
+    if (guardian_fd >= 0) (void)write(guardian_fd, line, (size_t)n);
+    pthread_mutex_unlock(&guardian_lock);
+}
+
+static int guardian_run(void) {
+    pid_t groups[4096];
+    size_t count = 0;
+    char buffer[4096], line[64];
+    size_t used = 0;
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGINT, SIG_IGN);
+    for (;;) {
+        ssize_t n = read(FO_GUARDIAN_FD, buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            if (buffer[i] != '\n') {
+                if (used + 1 < sizeof(line)) line[used++] = buffer[i];
+                continue;
+            }
+            line[used] = '\0';
+            used = 0;
+            pid_t group = (pid_t)strtol(line + 1, NULL, 10);
+            if (group <= 1) continue;
+            if (line[0] == '+' && count < sizeof(groups) / sizeof(groups[0])) {
+                groups[count++] = group;
+            } else if (line[0] == '-') {
+                for (size_t k = 0; k < count; k++)
+                    if (groups[k] == group) { groups[k] = groups[--count]; break; }
+            }
+        }
+    }
+    /* fo is gone: stop whatever it left running. */
+    for (size_t k = 0; k < count; k++) (void)kill(-groups[k], SIGKILL);
+    return 0;
+}
+#endif
+
+static int run_argv_impl(const char *cwd, char *const argv[], const char *log_file,
                     int append, int jobs, int timeout_s, int heartbeat_s,
-                    const char *env_extra, struct run_budget *budget) {
+                    const char *env_extra, struct run_budget *budget,
+                         pid_t *spawned) {
     pid_t pid;
     int status;
     int pid_fd = -1;
@@ -1547,20 +1628,9 @@ static int run_argv(const char *cwd, char *const argv[], const char *log_file,
     if (spawn_error == 0) {
         /* Linux needs no monitor process per command: the child dies with fo
            (PR_SET_PDEATHSIG) and fo adopts the group's orphans as a subreaper.
-           Darwin has neither, so its monitor keeps the lifeline. */
+           Darwin uses one guardian per fo run (guardian_register). */
 #if defined(__linux__)
         spawn_error = spawn_direct(cwd, argv, log_file, append, child_env, &pid);
-#elif defined(__APPLE__)
-        char executable[PATH_MAX];
-        if (fo_c_self_executable(executable, sizeof(executable)) != 0)
-            spawn_error = ENOENT;
-        else
-            spawn_error = start_command_monitor(cwd, argv, log_file, append, 2,
-                child_env, executable, -1, -1, -1, &pid, &accounted_pid, &report_fd);
-        if (spawn_error == 0) {
-            lifeline_monitor = 1;
-            target_start = fo_sys_process_start(accounted_pid);
-        }
 #else
         spawn_error = posix_spawnp(&pid, argv[0], &actions, &attrs, argv,
                                    child_env ? child_env : environ);
@@ -1589,6 +1659,10 @@ static int run_argv(const char *cwd, char *const argv[], const char *log_file,
         return spawn_error == ENOENT ? 127 : 126;
     }
     if (accounted_pid == 0) accounted_pid = pid;
+    *spawned = pid;
+#if defined(__APPLE__)
+    if (!lifeline_monitor) guardian_register(pid, 1);
+#endif
 
 #if defined(__linux__) && defined(SYS_pidfd_open)
     pid_fd = (int)syscall(SYS_pidfd_open, pid, 0);
@@ -2013,6 +2087,21 @@ void fo_c_configure_pkg_config(void) {
 
 /* Absolute path of the running fo image. Test children receive it as FO so
    they exercise this driver, not whichever fo PATH would find. */
+
+static int run_argv(const char *cwd, char *const argv[], const char *log_file,
+                    int append, int jobs, int timeout_s, int heartbeat_s,
+                    const char *env_extra, struct run_budget *budget) {
+    pid_t spawned = 0;
+    int result = run_argv_impl(cwd, argv, log_file, append, jobs, timeout_s,
+                               heartbeat_s, env_extra, budget, &spawned);
+#if defined(__APPLE__)
+    /* Every return path has reaped the group; the guardian must forget it
+       before its number can be reused. */
+    if (spawned > 0) guardian_register(spawned, 0);
+#endif
+    return result;
+}
+
 int fo_c_self_executable(char *out, int capacity) {
     char resolved[PATH_MAX];
     size_t length;
@@ -4337,6 +4426,11 @@ int fo_c_start_capture_monitor(const char *monitor_executable, const char *cwd,
 __attribute__((constructor))
 static void fo_process_monitor_entry(int argc, char **argv, char **envp) {
     (void)envp;
+#if defined(__APPLE__)
+    if (argc >= 2 && argv[1] != NULL && strcmp(argv[1], FO_GUARDIAN_ARG) == 0 &&
+        fcntl(FO_GUARDIAN_FD, F_GETFD) >= 0)
+        _exit(guardian_run());
+#endif
     if (argc >= 6 && argv[1] != NULL &&
         strcmp(argv[1], FO_MONITOR_ARG) == 0 &&
         fcntl(FO_MONITOR_FD, F_GETFD) >= 0)
