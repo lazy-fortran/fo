@@ -16,7 +16,7 @@ module-naming = false
 library = false
 
 [dependencies]
-fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "b59992879318f2f5a0a20ff018dceedde0372cac" }
+fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "1503b60c2121affde55d33236556e5f9675166bd" }
 # Explicit arena defaults support the full Flang bootstrap.
 fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "03c8c5562afb345b19d5273124098db91233c823" }
 openmp = "*"
