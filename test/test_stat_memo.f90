@@ -136,6 +136,7 @@ program test_stat_memo
     call test_recomputes_on_change()
     call test_recomputes_after_same_size_restored_mtime()
     call test_persists_across_reset()
+    call test_save_drops_vanished_files(trim(temp_root))
     call test_malformed_rows_and_quoted_paths(trim(temp_root))
     call test_unstable_mutation(trim(temp_root))
     call test_cross_process_publication(trim(temp_root))
@@ -304,6 +305,49 @@ contains
         call assert(trim(h1) == trim(h2), 'reloaded hash matches pre-save')
         call fs_remove_file(trim(f))
     end subroutine test_persists_across_reset
+
+    subroutine test_save_drops_vanished_files(root)
+        !! Entries of deleted files (build scratch, removed sources) can never
+        !! hit again, so a save must not carry them forward.
+        character(len=*), intent(in) :: root
+        character(len=512) :: cache, gone, kept, fresh, memo_path
+        character(len=64) :: hash
+        character(len=:), allocatable :: text
+        integer :: ierr, u, ios, n
+
+        cache = trim(root)//'/vanish-cache'
+        gone = trim(root)//'/vanish-gone.dat'
+        kept = trim(root)//'/vanish-kept.dat'
+        fresh = trim(root)//'/vanish-fresh.dat'
+        memo_path = trim(cache)//'/stat/v3/memo'
+        call fs_make_dir(trim(cache))
+        call set_cache_root(trim(cache))
+        call memo_reset()
+        call write_text(trim(gone), 'scratch')
+        call write_text(trim(kept), 'source')
+        call memo_hash_file(trim(gone), hash, ierr)
+        call memo_hash_file(trim(kept), hash, ierr)
+        call memo_save()
+        call fs_remove_file(trim(gone))
+        call write_text(trim(fresh), 'new source')
+        call memo_hash_file(trim(fresh), hash, ierr)
+        call memo_save()
+        open (newunit=u, file=trim(memo_path), access='stream', form='unformatted', &
+            status='old', action='read', iostat=ios)
+        call assert(ios == 0, 'memo published after the second save')
+        if (ios /= 0) return
+        inquire (unit=u, size=n)
+        allocate (character(len=n) :: text)
+        read (u, iostat=ios) text
+        close (u)
+        call assert(index(text, 'vanish-gone.dat') == 0, &
+            'save drops the entry of a deleted file')
+        call assert(index(text, 'vanish-kept.dat') > 0 .and. &
+            index(text, 'vanish-fresh.dat') > 0, 'save keeps entries of present files')
+        call fs_remove_file(trim(kept))
+        call fs_remove_file(trim(fresh))
+        call memo_reset()
+    end subroutine test_save_drops_vanished_files
 
     subroutine test_malformed_rows_and_quoted_paths(root)
         character(len=*), intent(in) :: root

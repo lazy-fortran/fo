@@ -28,6 +28,19 @@
 #include <sys/sysctl.h>
 #endif
 #include "fo_sys.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+
+/* fo allocates and frees fixed-size manifest records of several hundred KiB
+   many times per command. glibc maps blocks of that size afresh on each
+   allocation, so every one faults its pages in again; keeping them on the
+   heap reuses those pages. The trim bound limits what a resident lane keeps. */
+__attribute__((constructor))
+static void fo_malloc_reuse_large_blocks(void) {
+    (void)mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+    (void)mallopt(M_TRIM_THRESHOLD, 64 * 1024 * 1024);
+}
+#endif
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096

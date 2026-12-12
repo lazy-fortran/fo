@@ -33,6 +33,7 @@ module fo_gfortran_build
     use fo_compdb, only: compdb_write
     use fo_diagnostics, only: COMPILE_DIRECTORY_LINE
     use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels, MAX_NODES
+    use fx_hash, only: sha256_string
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
         cache_restore_action, cache_store_action, hash_mod_file, &
         HASH_LEN, cache_digest, cache_file_digest, &
@@ -4005,19 +4006,17 @@ contains
 
         character(len=HASH_LEN) :: lib_hash, h
         character(len=1024) :: token
-        character(len=512) :: tmpfile, dirs(2*MAX_DEP_DIRS)
-        integer :: n_dirs, n_env, i, u, ios
+        character(len=512) :: dirs(2*MAX_DEP_DIRS)
+        character(len=:), allocatable :: text
+        integer :: n_dirs, n_env, i
         logical :: exists
 
         digest = ''
         call hash_lib_objs(lib_objs, n_lib, lib_hash)
-        call make_tmpfile('fo_link_base', tmpfile)
-        open (newunit=u, file=trim(tmpfile), status='replace', iostat=ios)
-        if (ios /= 0) return
-        write (u, '(a)') trim(lib_hash)
+        text = trim(lib_hash)//new_line('a')
         do i = 1, n_dep
             call hash_mod_file(dep_objs(i), h)
-            write (u, '(a)') trim(h)//' '//trim(dep_objs(i))
+            text = text//trim(h)//' '//trim(dep_objs(i))//new_line('a')
         end do
         call build_lib_search_dirs(dirs, n_dirs, n_env)
         do i = 1, n_link
@@ -4026,15 +4025,26 @@ contains
             inquire (file=trim(token), exist=exists)
             if (exists) then
                 call hash_mod_file(trim(token), h)
-                write (u, '(a)') trim(h)//' '//trim(token)
+                text = text//trim(h)//' '//trim(token)//new_line('a')
             else
-                write (u, '(a)') trim(token)
+                text = text//trim(token)//new_line('a')
             end if
         end do
-        close (u)
-        call hash_mod_file(tmpfile, digest)
-        call delete_tmpfile(tmpfile)
+        digest = text_content_key(text)
     end subroutine link_base_digest
+
+    function text_content_key(text) result(key)
+        !! hash_mod_file's key of a file holding exactly text, without the file:
+        !! a scratch file would enter the persistent stat memo once per build.
+        character(len=*), intent(in) :: text
+        character(len=HASH_LEN) :: key
+        character(len=512) :: parts(3)
+
+        parts(1) = 'fx-payload-schema-1'
+        parts(2) = 'mod'
+        parts(3) = sha256_string(text)
+        key = cache_digest(parts, 3)
+    end function text_content_key
 
     subroutine prefetch_project_dirs(project_dir, src_dir, config)
         !! Library and program sources parse in one parallel cold prefetch.
@@ -5969,22 +5979,18 @@ contains
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib_objs
         character(len=HASH_LEN), intent(out) :: combined
-        character(len=512) :: tmpfile
+        character(len=:), allocatable :: text
         character(len=HASH_LEN) :: h
-        integer :: i, u, ios
+        integer :: i
 
         combined = ''
         if (n_lib_objs <= 0) return
-        call make_tmpfile('fo_lib_hash', tmpfile)
-        open (newunit=u, file=trim(tmpfile), status='replace', iostat=ios)
-        if (ios /= 0) return
+        text = ''
         do i = 1, n_lib_objs
             call hash_mod_file(lib_objs(i), h)
-            write (u, '(a)') trim(h)//' '//trim(lib_objs(i))
+            text = text//trim(h)//' '//trim(lib_objs(i))//new_line('a')
         end do
-        close (u)
-        call hash_mod_file(tmpfile, combined)
-        call delete_tmpfile(tmpfile)
+        combined = text_content_key(text)
     end subroutine hash_lib_objs
 
     recursive subroutine make_obj_path(source_path, project_dir, obj_dir, obj_path)
