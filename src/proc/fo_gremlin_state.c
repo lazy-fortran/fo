@@ -99,23 +99,46 @@ int fo_gremlin_project_identity(const char *project, char *resolved,
     }
 }
 
+/* Base directory of all Gremlin state: FO_GREMLIN_STATE_DIR, else a per-user
+ * tmpfs directory (Gremlin snapshots and views are rebuilt after a reboot and
+ * must not wear the disk; FO_GREMLIN_RAM=0 opts out), else the cache home. */
+int fo_gremlin_state_base(char *out, size_t cap) {
+    const char *base = getenv("FO_GREMLIN_STATE_DIR");
+    if (base && *base) {
+        if (snprintf(out, cap, "%s", base) >= (int)cap) return ENAMETOOLONG;
+        return 0;
+    }
+#if !defined(_WIN32) || defined(__CYGWIN__)
+    const char *ram = getenv("FO_GREMLIN_RAM");
+    struct stat shm;
+    if (!(ram && strcmp(ram, "0") == 0) && stat("/dev/shm", &shm) == 0 &&
+        S_ISDIR(shm.st_mode) && access("/dev/shm", W_OK) == 0) {
+        if (snprintf(out, cap, "/dev/shm/fo-gremlin-%u", (unsigned)getuid()) >=
+            (int)cap) return ENAMETOOLONG;
+        return 0;
+    }
+#endif
+    base = getenv("XDG_CACHE_HOME");
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    if (!base || !*base) base = getenv("LOCALAPPDATA");
+#endif
+    if (base && *base) {
+        if (snprintf(out, cap, "%s", base) >= (int)cap) return ENAMETOOLONG;
+        return 0;
+    }
+    const char *home = getenv("HOME");
+    if (!home || !*home) return ENOENT;
+    if (snprintf(out, cap, "%s/.cache", home) >= (int)cap) return ENAMETOOLONG;
+    return 0;
+}
+
 static int state_path(const char *project, const char *lane, char *out,
                       size_t cap, char *canonical, size_t canonical_cap,
                       int create_dirs) {
     char resolved[PATH_MAX];
-    const char *base = getenv("FO_GREMLIN_STATE_DIR");
-    if (!base || !*base) base = getenv("XDG_CACHE_HOME");
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (!base || !*base) base = getenv("LOCALAPPDATA");
-#endif
-    char fallback[PATH_MAX];
-    if (!base || !*base) {
-        const char *home = getenv("HOME");
-        if (!home || !*home) return ENOENT;
-        if (snprintf(fallback, sizeof(fallback), "%s/.cache", home) >= (int)sizeof(fallback))
-            return ENAMETOOLONG;
-        base = fallback;
-    }
+    char base[PATH_MAX];
+    int be = fo_gremlin_state_base(base, sizeof(base));
+    if (be) return be;
     /* Only an existing project starts a lane. */
     int e = fo_gremlin_project_identity(project, resolved, !create_dirs);
     if (e) return e;
@@ -662,17 +685,9 @@ int fo_gremlin_process_matches(int pid, const char *start) {
 }
 
 static int lease_dir(const char *kind, char *dir, size_t cap) {
-    const char *base = getenv("FO_GREMLIN_STATE_DIR");
-    if (!base || !*base) base = getenv("XDG_CACHE_HOME");
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (!base || !*base) base = getenv("LOCALAPPDATA");
-#endif
-    char fallback[PATH_MAX];
-    if (!base || !*base) {
-        const char *home = getenv("HOME"); if (!home || !*home) return ENOENT;
-        if (snprintf(fallback, sizeof(fallback), "%s/.cache", home) >= (int)sizeof(fallback)) return ENAMETOOLONG;
-        base = fallback;
-    }
+    char base[PATH_MAX];
+    int be = fo_gremlin_state_base(base, sizeof(base));
+    if (be) return be;
     uint64_t h = fo_fnv1a_text(FO_FNV1A_SEED, kind);
     if (snprintf(dir, cap, "%s/fo/gremlin/leases/%016llx", base, (unsigned long long)h) >= (int)cap) return ENAMETOOLONG;
     return fo_sys_mkdirs(dir, 0700);

@@ -5,6 +5,7 @@ module fo_gremlin_retention
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
     use fo_cache, only: cache_env_size
     use, intrinsic :: iso_fortran_env, only: int64
+    use fx_tiered_store, only: tiered_ram_budget
     implicit none
     private
 
@@ -37,7 +38,8 @@ contains
         integer :: interval, age
         logical :: ok
 
-        limit = 8_int64 * 1024_int64**3
+        ! Gremlin's share of the user's RAM budget for build caches (fx).
+        limit = tiered_ram_budget() / 4_int64
         call cache_env_size('FO_GREMLIN_CACHE_MAX_SIZE', limit, ok)
         if (present(max_bytes)) limit = max_bytes
         interval = 300

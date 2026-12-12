@@ -147,8 +147,11 @@ contains
         call parse_manifest('name = "p"'//nl//'[librery]'//nl//'source-dir = "x"'//nl, &
             ierr)
         call assert_true(ierr /= 0, 'a misspelled table is an error')
+        call parse_manifest('name = "p"'//nl//'[features]'//nl//'a.flags = "-O2"'//nl, &
+            ierr)
+        call assert_true(ierr == 0, 'a [features] table is accepted')
         call parse_manifest('name = "p"'//nl//'[features]'//nl//'a = 1'//nl, ierr)
-        call assert_true(ierr == 0, '[features] may be accepted by fpm: warn only')
+        call assert_true(ierr /= 0, 'a feature without a property is an error')
         call parse_manifest('name = "p"'//nl//'[feature]'//nl//'a = 1'//nl, ierr)
         call assert_true(ierr /= 0, 'a misspelled feature table is an error')
         call test_dependency_subtables()

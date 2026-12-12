@@ -387,49 +387,44 @@ contains
     end subroutine observe_test_capture
 
     subroutine common_generation_cas_root(root, ierr, message)
+        !! <Gremlin state base>/fo; the base is fo_gremlin_state_base (C):
+        !! FO_GREMLIN_STATE_DIR, else per-user tmpfs, else the cache home.
+        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_size_t, c_null_char
         character(len=*), intent(out) :: root
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-
-        character(len=PATH_LEN) :: base
-        integer :: length, status
+        interface
+            integer(c_int) function c_state_base(out, cap) &
+                    bind(C, name='fo_gremlin_state_base')
+                import :: c_char, c_int, c_size_t
+                character(kind=c_char), intent(out) :: out(*)
+                integer(c_size_t), value :: cap
+            end function c_state_base
+        end interface
+        character(kind=c_char) :: buffer(PATH_LEN)
+        integer :: i, length
 
         root = ''
-        base = ''
-        call get_environment_variable('FO_GREMLIN_STATE_DIR', base, length, status)
-        if (status == -1 .or. length >= len(base)) then
-            ierr = 1
-            message = 'FO_GREMLIN_STATE_DIR exceeds the supported path length'
+        message = ''
+        ierr = 1
+        if (c_state_base(buffer, int(PATH_LEN, c_size_t)) /= 0_c_int) then
+            message = 'no shared Gremlin state base directory is available'
             return
         end if
-        if (length <= 0) then
-            base = ''
-            call get_environment_variable('XDG_CACHE_HOME', base, length, status)
-            if (status == -1 .or. length >= len(base)) then
-                ierr = 1
-                message = 'XDG_CACHE_HOME exceeds the supported path length'
-                return
-            end if
-        end if
-        if (length <= 0) then
-            base = ''
-            call get_environment_variable('HOME', base, length, status)
-            if (status /= 0 .or. length <= 0 .or. length >= len(base)) then
-                ierr = 1
-                message = 'no shared Gremlin state base directory is available'
-                return
-            end if
-            base = trim(base(:length))//'/.cache'
-            length = len_trim(base)
-        end if
+        length = 0
+        do i = 1, PATH_LEN
+            if (buffer(i) == c_null_char) exit
+            length = i
+        end do
         if (length + len('/fo') > len(root)) then
-            ierr = 1
             message = 'shared Gremlin generation CAS path exceeds the supported length'
             return
         end if
-        root = trim(base(:length))//'/fo'
+        do i = 1, length
+            root(i:i) = buffer(i)
+        end do
+        root = root(1:length)//'/fo'
         ierr = 0
-        message = ''
     end subroutine common_generation_cas_root
 
     subroutine capture_toolchain(project_dir, context, ierr, message)

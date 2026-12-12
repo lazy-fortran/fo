@@ -59,6 +59,13 @@ contains
                 cache_hit = .true.
             end if
         end if
+        if (.not. cache_hit) call read_section_memo(command, flags, supported, cache_hit)
+        if (cache_hit .and. .not. section_probe_done) then
+            section_probe_command = command
+            section_probe_flags = flags
+            section_probe_supported = supported
+            section_probe_done = .true.
+        end if
         if (.not. cache_hit) then
             call make_tmpfile('fo_cap_sections', tmpdir)
             call fs_make_dir(trim(tmpdir))
@@ -93,9 +100,75 @@ contains
             section_probe_flags = flags
             section_probe_supported = supported
             section_probe_done = .true.
+            call write_section_memo(command, flags, supported)
         end if
         !$omp end critical (fo_section_probe)
     end function compiler_supports_section_splitting
+
+    subroutine section_memo_path(command, flags, path, ok)
+        !! Memo file keyed by the resolved compiler file (path, size, mtime) and
+        !! the flags, so a compiler update probes again and other runs do not.
+        use fo_cache, only: cache_root
+        use fo_fs, only: fs_realpath, fs_stat
+        use fx_hash, only: sha256_string
+        use, intrinsic :: iso_c_binding, only: c_long_long
+        character(len=*), intent(in) :: command, flags
+        character(len=*), intent(out) :: path
+        logical, intent(out) :: ok
+        character(len=512) :: found, resolved, root
+        character(len=1200) :: identity
+        integer(c_long_long) :: mtime, size
+
+        path = ''
+        call fs_find_executable(trim(command), found, ok)
+        if (.not. ok) return
+        call fs_realpath(trim(found), resolved, ok)
+        if (.not. ok) return
+        call fs_stat(trim(resolved), mtime, size, ok)
+        if (.not. ok) return
+        write (identity, '(a,1x,i0,1x,i0,1x,a)') trim(resolved), size, mtime, trim(flags)
+        call cache_root(root)
+        path = trim(root)//'/compiler/sections-'//sha256_string(trim(identity))
+    end subroutine section_memo_path
+
+    subroutine read_section_memo(command, flags, supported, hit)
+        character(len=*), intent(in) :: command, flags
+        logical, intent(out) :: supported, hit
+        character(len=1200) :: path
+        character(len=1) :: value
+        integer :: unit, ios
+        logical :: ok
+
+        supported = .false.
+        hit = .false.
+        call section_memo_path(command, flags, path, ok)
+        if (.not. ok) return
+        open (newunit=unit, file=trim(path), status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        read (unit, '(a)', iostat=ios) value
+        close (unit)
+        if (ios /= 0 .or. (value /= 'T' .and. value /= 'F')) return
+        supported = value == 'T'
+        hit = .true.
+    end subroutine read_section_memo
+
+    subroutine write_section_memo(command, flags, supported)
+        character(len=*), intent(in) :: command, flags
+        logical, intent(in) :: supported
+        character(len=1200) :: path
+        integer :: unit, ios, slash
+        logical :: ok
+
+        call section_memo_path(command, flags, path, ok)
+        if (.not. ok) return
+        slash = index(path, '/', back=.true.)
+        call fs_make_dir(path(1:slash - 1))
+        open (newunit=unit, file=trim(path), status='replace', action='write', &
+            iostat=ios)
+        if (ios /= 0) return
+        write (unit, '(a)') merge('T', 'F', supported)
+        close (unit)
+    end subroutine write_section_memo
 
     subroutine detect_capabilities(cap)
         type(capabilities_t), intent(out) :: cap
