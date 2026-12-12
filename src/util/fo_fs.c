@@ -16,6 +16,8 @@
 
 #include "fo_sys.h"
 
+void fo_c_sleep_ms(int ms);
+
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #include "fx_win_store.h"
 extern int fx_c_rename(const char *source, const char *destination);
@@ -162,8 +164,25 @@ int fo_c_rm_rf(const char *path) {
             return -1;
         }
     }
-    if (rmdir(path) != 0 && errno != ENOENT) return -1;
-    return 0;
+    /* Network filesystems (AFS, NFS) can show an unlinked entry for a moment
+       or hold it while it closes, so rmdir sees a non-empty directory: remove
+       what is listed now and retry with a short, bounded backoff. */
+    for (int attempt = 0;; ++attempt) {
+        if (rmdir(path) == 0 || errno == ENOENT) return 0;
+        if ((errno != ENOTEMPTY && errno != EEXIST) || attempt >= 10) return -1;
+        dir = opendir(path);
+        if (dir != NULL) {
+            while ((ent = readdir(dir)) != NULL) {
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+                    continue;
+                if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) <
+                    (int)sizeof(child))
+                    (void)fo_c_rm_rf(child);
+            }
+            closedir(dir);
+        }
+        fo_c_sleep_ms(1 << attempt);
+    }
 }
 
 /* Delete a single file. Missing file is success (mirrors rm -f). */
