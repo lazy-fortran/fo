@@ -47,9 +47,18 @@ contains
         character(len=:), allocatable :: packed
         integer :: unit, io_status, exitcode, n_args
         logical :: object_exists, cache_hit
+        type(compiler_dialect_t) :: dialect
 
         supported = .false.
         if (len_trim(flags) == 0) return
+        ! GNU Fortran has accepted the section flags for decades; only other
+        ! families, or other flags, need the probe compile.
+        dialect = compiler_dialect(command)
+        if (dialect%kind == COMPILER_GFORTRAN .and. &
+            trim(flags) == '-ffunction-sections -fdata-sections') then
+            supported = .true.
+            return
+        end if
         !$omp critical (fo_section_probe)
         cache_hit = .false.
         if (section_probe_done) then

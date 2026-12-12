@@ -28,6 +28,13 @@ module fo_build_stamp
 
     public :: build_stamp_matches, build_stamp_quick_matches, build_stamp_save
 
+    ! Input fingerprint taken by the quick check before a build. Saving the
+    ! stamp reuses it: a source edited during the build then differs from the
+    ! stamp, so the next run rebuilds instead of trusting the edit.
+    logical, save :: start_known = .false.
+    character(len=:), allocatable, save :: start_project, start_roots
+    integer(c_long_long), save :: start_sum, start_mixed, start_count
+
 contains
 
     subroutine build_stamp_matches(project_dir, compiler, flags, dep_roots, &
@@ -96,6 +103,12 @@ contains
         call input_fingerprint(project_dir, stamp%roots, size(stamp%roots), &
             in_sum, in_mixed, in_count, ok)
         if (.not. ok) return
+        start_known = .true.
+        start_project = trim(project_dir)
+        start_roots = joined_roots(stamp%roots, size(stamp%roots))
+        start_sum = in_sum
+        start_mixed = in_mixed
+        start_count = in_count
         call fs_tree_fingerprint(trim(project_dir)//'/build/fo', .false., &
             out_sum, out_mixed, out_count, ok)
         if (.not. ok .or. out_count == 0) return
@@ -121,8 +134,18 @@ contains
         integer :: u, ios, rc
         logical :: ok
 
-        call input_fingerprint(project_dir, dep_roots, n_dep_roots, in_sum, &
-            in_mixed, in_count, ok)
+        ok = .false.
+        if (start_known) then
+            if (start_project == trim(project_dir) .and. &
+                start_roots == joined_roots(dep_roots, n_dep_roots)) then
+                in_sum = start_sum
+                in_mixed = start_mixed
+                in_count = start_count
+                ok = .true.
+            end if
+        end if
+        if (.not. ok) call input_fingerprint(project_dir, dep_roots, n_dep_roots, &
+            in_sum, in_mixed, in_count, ok)
         if (.not. ok) return
         call fs_tree_fingerprint(trim(project_dir)//'/build/fo', .false., &
             out_sum, out_mixed, out_count, ok)
@@ -162,6 +185,18 @@ contains
         rc = fs_rename(tmpfile, file)
         if (rc /= 0) call delete_tmpfile(tmpfile)
     end subroutine build_stamp_save
+
+    function joined_roots(roots, n) result(text)
+        character(len=*), intent(in) :: roots(:)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: text
+        integer :: i
+
+        text = ''
+        do i = 1, n
+            text = text//trim(roots(i))//achar(10)
+        end do
+    end function joined_roots
 
     subroutine read_stamp(project_dir, stamp, ok)
         character(len=*), intent(in) :: project_dir

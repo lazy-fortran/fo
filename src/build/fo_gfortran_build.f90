@@ -2504,6 +2504,7 @@ contains
             all_units = declared_units
             n_deps_resolved = 0
         else
+            if (include_apps) call prefetch_project_dirs(project_dir, src_dir, config)
             call scan_dir(trim(project_dir)//'/'//trim(src_dir), units_a, na, ierr)
             if (include_apps) then
                 call scan_project_app_units(project_dir, config, units_b, nb, ierr)
@@ -2793,7 +2794,13 @@ contains
 
                     call make_obj_path(filenames(node_id), project_dir, obj_dir, &
                         level_obj_path)
-                    if (cache_ierr == 0 .and. smod_cacheable(node_id)) then
+                    ! The outputs on disk are still those of this action.
+                    if (ledger_hit(level_obj_path, level_source_key, &
+                        interfaces(node_id), node_mod_dir(node_id)%s, &
+                        new_mod_keys(node_id))) then
+                        level_hit = .true.
+                        call progress_step()
+                    else if (cache_ierr == 0 .and. smod_cacheable(node_id)) then
                         call cache_restore_action(c, level_source_key, &
                             level_obj_path, node_mod_dir(node_id)%s, level_hit, &
                             required_mod_names=interfaces(node_id)%modules, &
@@ -2801,6 +2808,9 @@ contains
                         if (level_hit) then
                             call get_interface_key(interfaces(node_id), &
                                 node_mod_dir(node_id)%s, new_mod_keys(node_id))
+                            call ledger_write(level_obj_path, level_source_key, &
+                                interfaces(node_id), node_mod_dir(node_id)%s, &
+                                new_mod_keys(node_id))
                             call progress_step()
                         end if
                     end if
@@ -2915,6 +2925,8 @@ contains
                             interfaces(node_id)%modules, output_id, cache_ierr, &
                             smod_names=interfaces(node_id)%submodules)
                     end if
+                    call ledger_write(obj_path, compile_keys(ii), interfaces(node_id), &
+                        node_mod_dir(node_id)%s, new_mod_keys(node_id))
                 end do
                 !$omp end parallel do
                 do ii = 1, n_compile
@@ -3618,6 +3630,95 @@ contains
         end do
     end subroutine source_module_names
 
+    subroutine ledger_files(obj_path, interfaces, mod_dir, files, n)
+        !! The object and the module files a unit's result consists of.
+        character(len=*), intent(in) :: obj_path, mod_dir
+        type(source_interfaces_t), intent(in) :: interfaces
+        character(len=MAX_PATH), allocatable, intent(out) :: files(:)
+        integer, intent(out) :: n
+        integer :: i
+
+        n = 1 + size(interfaces%modules) + size(interfaces%submodules)
+        allocate (files(n))
+        files(1) = obj_path
+        do i = 1, size(interfaces%modules)
+            files(1 + i) = trim(mod_dir)//'/'//trim(interfaces%modules(i))//'.mod'
+        end do
+        do i = 1, size(interfaces%submodules)
+            files(1 + size(interfaces%modules) + i) = trim(mod_dir)//'/'// &
+                trim(interfaces%submodules(i))//'.smod'
+        end do
+    end subroutine ledger_files
+
+    logical function ledger_hit(obj_path, key, interfaces, mod_dir, iface_key)
+        !! The unit's outputs are the ones the action `key` produced and have
+        !! not changed since (same status), so no cache restore is needed.
+        use fo_fs, only: fs_stat
+        use, intrinsic :: iso_c_binding, only: c_long_long
+        character(len=*), intent(in) :: obj_path, key, mod_dir
+        type(source_interfaces_t), intent(in) :: interfaces
+        character(len=HASH_LEN), intent(out) :: iface_key
+        character(len=MAX_PATH), allocatable :: files(:)
+        character(len=HASH_LEN) :: stored
+        integer(c_long_long) :: mtime, size, want_mtime, want_size
+        integer :: unit, ios, n, i
+        logical :: ok
+
+        ledger_hit = .false.
+        iface_key = ''
+        open (newunit=unit, file=trim(obj_path)//'.fokey', status='old', &
+            action='read', iostat=ios)
+        if (ios /= 0) return
+        read (unit, '(a)', iostat=ios) stored
+        if (ios == 0) read (unit, '(a)', iostat=ios) iface_key
+        if (ios /= 0 .or. stored /= key) then
+            close (unit)
+            return
+        end if
+        call ledger_files(obj_path, interfaces, mod_dir, files, n)
+        do i = 1, n
+            read (unit, *, iostat=ios) want_mtime, want_size
+            if (ios /= 0) exit
+            call fs_stat(trim(files(i)), mtime, size, ok)
+            if (.not. ok .or. mtime /= want_mtime .or. size /= want_size) then
+                ios = 1
+                exit
+            end if
+        end do
+        close (unit)
+        ledger_hit = ios == 0
+        if (.not. ledger_hit) iface_key = ''
+    end function ledger_hit
+
+    subroutine ledger_write(obj_path, key, interfaces, mod_dir, iface_key)
+        !! Record which action produced a unit's outputs and their status.
+        use fo_fs, only: fs_stat
+        use, intrinsic :: iso_c_binding, only: c_long_long
+        character(len=*), intent(in) :: obj_path, key, mod_dir, iface_key
+        type(source_interfaces_t), intent(in) :: interfaces
+        character(len=MAX_PATH), allocatable :: files(:)
+        integer(c_long_long) :: mtime, size
+        integer :: unit, ios, n, i
+        logical :: ok
+
+        if (len_trim(key) == 0) return
+        call ledger_files(obj_path, interfaces, mod_dir, files, n)
+        open (newunit=unit, file=trim(obj_path)//'.fokey', status='replace', &
+            action='write', iostat=ios)
+        if (ios /= 0) return
+        write (unit, '(a)') trim(key)
+        write (unit, '(a)') trim(iface_key)
+        do i = 1, n
+            call fs_stat(trim(files(i)), mtime, size, ok)
+            if (.not. ok) then
+                close (unit, status='delete')
+                return
+            end if
+            write (unit, '(i0,1x,i0)') mtime, size
+        end do
+        close (unit)
+    end subroutine ledger_write
+
     subroutine get_interface_key(interfaces, mod_dir, key)
         type(source_interfaces_t), intent(in) :: interfaces
         character(len=*), intent(in) :: mod_dir
@@ -3934,6 +4035,25 @@ contains
         call hash_mod_file(tmpfile, digest)
         call delete_tmpfile(tmpfile)
     end subroutine link_base_digest
+
+    subroutine prefetch_project_dirs(project_dir, src_dir, config)
+        !! Library and program sources parse in one parallel cold prefetch.
+        use fo_scan, only: prefetch_scan_dirs
+        character(len=*), intent(in) :: project_dir, src_dir
+        type(fpm_config_t), intent(in) :: config
+        character(len=MAX_PATH), allocatable :: dirs(:)
+        integer :: d
+
+        allocate (dirs(config%n_exes + 2))
+        dirs = ''
+        dirs(1) = trim(project_dir)//'/'//trim(src_dir)
+        dirs(2) = trim(project_dir)//'/'//trim(config%app_dir)
+        do d = 1, config%n_exes
+            if (trim(config%exes(d)%source_dir) == trim(config%app_dir)) cycle
+            dirs(d + 2) = trim(project_dir)//'/'//trim(config%exes(d)%source_dir)
+        end do
+        call prefetch_scan_dirs(dirs)
+    end subroutine prefetch_project_dirs
 
     subroutine scan_project_app_units(project_dir, config, units, n_units, ierr)
         !! Use the executable roots already declared and captured by the manifest.

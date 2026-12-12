@@ -1,4 +1,7 @@
 module fo_compdb
+    !! compile_commands.json. The document is assembled in memory and written
+    !! only when it changed, so an unchanged build neither spends time on it
+    !! nor touches the file that editors watch.
     use fo_process, only: argv_push, argv_push_split, argv_push_split_nl
     use fx_string, only: string_t
     implicit none
@@ -17,14 +20,10 @@ contains
         character(len=*), intent(in) :: includes_flag, user_flags
         character(len=*), intent(in), optional :: source_flags(:)
 
-        integer :: u, ios, i, n_args
-        character(len=:), allocatable :: packed
+        integer :: i, n_args
+        character(len=:), allocatable :: packed, doc
 
-        open (newunit=u, file=trim(output_path), status='replace', action='write', &
-            iostat=ios)
-        if (ios /= 0) return
-
-        write (u, '(a)') '['
+        doc = '['//new_line('a')
         do i = 1, n_sources
             n_args = 0
             if (allocated(packed)) deallocate (packed)
@@ -40,21 +39,10 @@ contains
             call argv_push(packed, n_args, '-o')
             call argv_push(packed, n_args, trim(objects(i)))
             call argv_push(packed, n_args, trim(sources(i)))
-
-            write (u, '(a)', advance='no') '  {"directory": '
-            call write_json_string(u, trim(project_dir))
-            write (u, '(a)', advance='no') ', "file": '
-            call write_json_string(u, trim(sources(i)))
-            write (u, '(a)', advance='no') ', "arguments": '
-            call write_json_argv(u, packed)
-            if (i < n_sources) then
-                write (u, '(a)') '},'
-            else
-                write (u, '(a)') '}'
-            end if
+            doc = doc//entry(trim(project_dir), trim(sources(i)), packed, i < n_sources)
         end do
-        write (u, '(a)') ']'
-        close (u)
+        doc = doc//']'//new_line('a')
+        call write_if_changed(output_path, doc)
     end subroutine compdb_write
 
     subroutine compdb_write_commands(output_path, directory, files, commands)
@@ -62,74 +50,113 @@ contains
         !! newline-separated tokens (compiler first).
         character(len=*), intent(in) :: output_path, directory
         type(string_t), intent(in) :: files(:), commands(:)
-        integer :: u, ios, i, n_args
-        character(len=:), allocatable :: packed
+        integer :: i, n_args
+        character(len=:), allocatable :: packed, doc
 
-        open (newunit=u, file=trim(output_path), status='replace', action='write', &
-            iostat=ios)
-        if (ios /= 0) return
-        write (u, '(a)') '['
+        doc = '['//new_line('a')
         do i = 1, size(files)
             n_args = 0
             if (allocated(packed)) deallocate (packed)
             call argv_push_split_nl(packed, n_args, commands(i)%s)
-            write (u, '(a)', advance='no') '  {"directory": '
-            call write_json_string(u, directory)
-            write (u, '(a)', advance='no') ', "file": '
-            call write_json_string(u, files(i)%s)
-            write (u, '(a)', advance='no') ', "arguments": '
-            call write_json_argv(u, packed)
-            if (i < size(files)) then
-                write (u, '(a)') '},'
-            else
-                write (u, '(a)') '}'
-            end if
+            doc = doc//entry(directory, files(i)%s, packed, i < size(files))
         end do
-        write (u, '(a)') ']'
-        close (u)
+        doc = doc//']'//new_line('a')
+        call write_if_changed(output_path, doc)
     end subroutine compdb_write_commands
 
-    subroutine write_json_argv(u, packed)
-        integer, intent(in) :: u
-        character(len=*), intent(in) :: packed
+    function entry(directory, file, packed, more) result(text)
+        character(len=*), intent(in) :: directory, file, packed
+        logical, intent(in) :: more
+        character(len=:), allocatable :: text
 
+        text = '  {"directory": '//json_string(directory)//', "file": '// &
+            json_string(file)//', "arguments": '//json_argv(packed)//'}'
+        if (more) text = text//','
+        text = text//new_line('a')
+    end function entry
+
+    function json_argv(packed) result(text)
+        character(len=*), intent(in) :: packed
+        character(len=:), allocatable :: text
         integer :: i, start, n_written
 
-        write (u, '(a)', advance='no') '['
+        text = '['
         start = 1
         n_written = 0
         do i = 1, len(packed)
             if (packed(i:i) /= achar(0)) cycle
             if (i > start) then
-                if (n_written > 0) write (u, '(a)', advance='no') ', '
-                call write_json_string(u, packed(start:i - 1))
+                if (n_written > 0) text = text//', '
+                text = text//json_string(packed(start:i - 1))
                 n_written = n_written + 1
             end if
             start = i + 1
         end do
-        write (u, '(a)', advance='no') ']'
-    end subroutine write_json_argv
+        text = text//']'
+    end function json_argv
 
-    subroutine write_json_string(u, text)
-        integer, intent(in) :: u
-        character(len=*), intent(in) :: text
+    function json_string(raw) result(text)
+        !! JSON string literal of raw up to its trailing blanks; control
+        !! characters other than tab are dropped.
+        character(len=*), intent(in) :: raw
+        character(len=:), allocatable :: text
+        integer :: i, n
+        logical :: plain
 
-        integer :: i
-
-        write (u, '(a)', advance='no') '"'
-        do i = 1, len_trim(text)
-            select case (text(i:i))
+        n = len_trim(raw)
+        plain = scan(raw(1:n), '"\'//char(9)) == 0
+        if (plain) then
+            do i = 1, n
+                if (iachar(raw(i:i)) < 32) then
+                    plain = .false.
+                    exit
+                end if
+            end do
+        end if
+        if (plain) then
+            text = '"'//raw(1:n)//'"'
+            return
+        end if
+        text = '"'
+        do i = 1, n
+            select case (raw(i:i))
             case ('"')
-                write (u, '(a)', advance='no') '\"'
+                text = text//'\"'
             case ('\')
-                write (u, '(a)', advance='no') '\\'
+                text = text//'\\'
             case (char(9))
-                write (u, '(a)', advance='no') '\t'
+                text = text//'\t'
             case default
-                if (iachar(text(i:i)) >= 32) write (u, '(a)', advance='no') text(i:i)
+                if (iachar(raw(i:i)) >= 32) text = text//raw(i:i)
             end select
         end do
-        write (u, '(a)', advance='no') '"'
-    end subroutine write_json_string
+        text = text//'"'
+    end function json_string
+
+    subroutine write_if_changed(path, doc)
+        character(len=*), intent(in) :: path, doc
+        character(len=:), allocatable :: existing
+        integer :: u, ios, n
+
+        open (newunit=u, file=trim(path), access='stream', form='unformatted', &
+            status='old', action='read', iostat=ios)
+        if (ios == 0) then
+            inquire (unit=u, size=n)
+            if (n == len(doc)) then
+                allocate (character(len=n) :: existing)
+                read (u, iostat=ios) existing
+                if (ios == 0 .and. existing == doc) then
+                    close (u)
+                    return
+                end if
+            end if
+            close (u)
+        end if
+        open (newunit=u, file=trim(path), access='stream', form='unformatted', &
+            status='replace', action='write', iostat=ios)
+        if (ios /= 0) return
+        write (u, iostat=ios) doc
+        close (u)
+    end subroutine write_if_changed
 
 end module fo_compdb

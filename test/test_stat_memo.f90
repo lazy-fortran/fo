@@ -311,10 +311,10 @@ contains
         character(len=512) :: second_path, scratch, line, stored_path
         character(len=64) :: memo_h, direct, stored_hash
         integer :: ierr, direct_ierr, u, v, ios, count
-        integer(c_long_long) :: mt, ct, sz
+        integer(c_long_long) :: mt, ct, sz, dev, ino
 
         cache = trim(root)//'/quoted-cache'
-        directory = trim(cache)//'/stat/v2'
+        directory = trim(cache)//'/stat/v3'
         memo_path = trim(directory)//'/memo'
         quoted_path = trim(root)//"/it's a quoted path.dat"
         second_path = trim(root)//'/second-source.dat'
@@ -335,7 +335,7 @@ contains
             'open memo files to insert malformed numeric row')
         if (ios == 0 .and. direct_ierr == 0) then
             write (v, '(a)', iostat=direct_ierr) &
-                'bad-number 1 2 '//repeat('0', 64)//" 'malformed path'"
+                'bad-number 1 2 3 4 '//repeat('0', 64)//" 'malformed path'"
             do
                 read (u, '(a)', iostat=ios) line
                 if (ios /= 0) exit
@@ -361,7 +361,7 @@ contains
         open (newunit=u, file=trim(memo_path), status='old', iostat=ios)
         if (ios == 0) then
             do
-                read (u, *, iostat=ios) mt, ct, sz, stored_hash, stored_path
+                read (u, *, iostat=ios) mt, ct, sz, dev, ino, stored_hash, stored_path
                 if (ios /= 0) exit
                 count = count + 1
                 if (trim(stored_path) == trim(quoted_path)) then
@@ -394,7 +394,7 @@ contains
 
         cache = trim(root)//'/unstable-cache'
         source = trim(root)//'/unstable-source.dat'
-        memo_path = trim(cache)//'/stat/v2/memo'
+        memo_path = trim(cache)//'/stat/v3/memo'
         call fs_make_dir(trim(cache))
         call write_text(trim(source), repeat('A', 4096))
         call set_cache_root(trim(cache))
@@ -431,7 +431,7 @@ contains
         character(len=:), allocatable :: packed
         integer :: pids(2), exits(2), start_status(2), i, group, n_args
         integer :: ierr, direct_ierr, status, u, ios, record_count
-        integer(c_long_long) :: mt, ct, sz
+        integer(c_long_long) :: mt, ct, sz, dev, ino
         logical :: done(2), exists
 
         data_root = trim(root)//'/cross-files'
@@ -486,7 +486,7 @@ contains
         call assert(all(done), 'both concurrent memo processes terminate')
         call assert(all(exits == 0), 'both concurrent memo processes read correct hashes')
 
-        memo_path = trim(cache)//'/stat/v2/memo'
+        memo_path = trim(cache)//'/stat/v3/memo'
         inquire (file=trim(memo_path), exist=exists)
         call assert(exists, 'concurrent writers publish a memo file')
         if (exists) then
@@ -494,7 +494,7 @@ contains
             record_count = 0
             if (ios == 0) then
                 do
-                    read (u, *, iostat=ios) mt, ct, sz, memo_h, alias
+                    read (u, *, iostat=ios) mt, ct, sz, dev, ino, memo_h, alias
                     if (ios /= 0) exit
                     record_count = record_count + 1
                     call sha256_file(trim(alias), direct, ierr)
@@ -534,14 +534,14 @@ contains
         character(len=512) :: stored_path
         integer :: pid, start_status, n_args, status, exitcode, ierr
         integer :: u, ios, record_count, kill_status, attempt
-        integer(c_long_long) :: temp_size, mt, ct, sz
+        integer(c_long_long) :: temp_size, mt, ct, sz, dev, ino
         logical :: exists, done
 
         data_root = trim(root)//'/killed-files'
         cache = trim(root)//'/killed-cache'
         gate = trim(root)//'/killed-save.go'
         ready = trim(gate)//'.ready'
-        directory = trim(cache)//'/stat/v2'
+        directory = trim(cache)//'/stat/v3'
         baseline = trim(root)//'/baseline-source.dat'
         memo_path = trim(directory)//'/memo'
         log_file = trim(root)//'/killed-writer.log'
@@ -610,7 +610,7 @@ contains
             open (newunit=u, file=trim(memo_path), status='old', iostat=ios)
             if (ios == 0) then
                 do
-                    read (u, *, iostat=ios) mt, ct, sz, stored_hash, stored_path
+                    read (u, *, iostat=ios) mt, ct, sz, dev, ino, stored_hash, stored_path
                     if (ios /= 0) exit
                     record_count = record_count + 1
                     call sha256_file(trim(stored_path), direct, ierr)
@@ -638,7 +638,7 @@ contains
         character(len=512) :: directory, stored_path, paths(8)
         character(len=64) :: memo_h, direct, stored_hash
         integer :: ierr, direct_ierr, env_status, u, ios, count, n_paths
-        integer(c_long_long) :: mt, ct, sz
+        integer(c_long_long) :: mt, ct, sz, dev, ino
         logical :: exists, found_prior
 
         cache = trim(root)//'/retry-cache'
@@ -646,7 +646,7 @@ contains
         prior = trim(root)//'/retry-prior.dat'
         source = trim(root)//'/retry-source.dat'
         later = trim(root)//'/retry-later.dat'
-        directory = trim(cache)//'/stat/v2'
+        directory = trim(cache)//'/stat/v3'
         memo_path = trim(directory)//'/memo'
         call fs_make_dir(trim(cache))
         call write_text(trim(blocker), 'blocks parent directory creation')
@@ -676,7 +676,7 @@ contains
             open (newunit=u, file=trim(memo_path), status='old', iostat=ios)
             if (ios == 0) then
                 do
-                    read (u, *, iostat=ios) mt, ct, sz, stored_hash, stored_path
+                    read (u, *, iostat=ios) mt, ct, sz, dev, ino, stored_hash, stored_path
                     if (ios /= 0) exit
                     count = count + 1
                     if (trim(stored_path) == trim(prior)) then
@@ -711,7 +711,7 @@ contains
             open (newunit=u, file=trim(memo_path), status='old', iostat=ios)
             if (ios == 0) then
                 do
-                    read (u, *, iostat=ios) mt, ct, sz, stored_hash, stored_path
+                    read (u, *, iostat=ios) mt, ct, sz, dev, ino, stored_hash, stored_path
                     if (ios /= 0) exit
                     count = count + 1
                 end do
@@ -743,7 +743,7 @@ contains
         character(len=64) :: hash, before, after, direct
         character(len=24) :: mode_text
         integer :: mode, ierr, direct_ierr, n_paths, u, ios, count
-        integer(c_long_long) :: mt, ct, sz
+        integer(c_long_long) :: mt, ct, sz, dev, ino
         character(len=512) :: stored_path
         character(len=64) :: stored_hash
 
@@ -752,7 +752,7 @@ contains
             cache = trim(root)//'/io-cache-'//trim(mode_text)
             prior = trim(root)//'/io-prior-'//trim(mode_text)
             source = trim(root)//'/io-source-'//trim(mode_text)
-            directory = trim(cache)//'/stat/v2'
+            directory = trim(cache)//'/stat/v3'
             memo_path = trim(directory)//'/memo'
             call fs_make_dir(trim(cache))
             call write_text(trim(prior), 'prior complete snapshot')
@@ -783,7 +783,7 @@ contains
             count = 0
             if (ios == 0) then
                 do
-                    read (u, *, iostat=ios) mt, ct, sz, stored_hash, stored_path
+                    read (u, *, iostat=ios) mt, ct, sz, dev, ino, stored_hash, stored_path
                     if (ios /= 0) exit
                     count = count + 1
                     call sha256_file(trim(stored_path), direct, direct_ierr)

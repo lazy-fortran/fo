@@ -1,6 +1,7 @@
 module fo_stat_memo
     !! File hashes reused within a process under a complete change fingerprint.
-    !! Persisted observations are revalidated once before they can be reused.
+    !! Persisted observations carry the complete fingerprint (times, size,
+    !! device, inode), so another process reuses them without rehashing.
     !!
     !! The memo lives under the shared cache root so it survives a project-scoped
     !! `fo clean` and is reused across builds. Access is guarded by a named
@@ -274,9 +275,10 @@ contains
                     do i = 1, CAP
                         if (.not. t_used(i)) cycle
                         quoted_path = quote_path(trim(t_path(i)))
-                        write (line, '(i0,1x,i0,1x,i0,1x,a,1x,a)', &
+                        write (line, '(i0,1x,i0,1x,i0,1x,i0,1x,i0,1x,a,1x,a)', &
                             iostat=ios) t_mtime(i), t_ctime(i), &
-                            t_size(i), trim(t_hash(i)), trim(quoted_path)
+                            t_size(i), t_device(i), t_inode(i), trim(t_hash(i)), &
+                            trim(quoted_path)
                         if (ios /= 0) exit
                         call write_record(fd, trim(line)//achar(10), ios)
                         if (ios /= 0) exit
@@ -336,7 +338,7 @@ contains
         character(len=PATH_LEN) :: file, path
         character(len=HASH_LEN) :: h
         character(len=PATH_LEN * 2 + 256) :: line
-        integer(c_long_long) :: mt, ct, sz
+        integer(c_long_long) :: mt, ct, sz, dev, ino
         integer :: u, ios, line_ios, slot
 
         loaded = .true.
@@ -351,7 +353,7 @@ contains
             if (ios /= 0) exit
             h = ''
             path = ''
-            read (line, *, iostat=line_ios) mt, ct, sz, h, path
+            read (line, *, iostat=line_ios) mt, ct, sz, dev, ino, h, path
             if (line_ios /= 0) cycle
             if (len_trim(h) /= HASH_LEN) cycle
             if (verify(trim(h), '0123456789abcdefABCDEF') /= 0) cycle
@@ -363,6 +365,8 @@ contains
                 t_mtime(slot) = mt
                 t_ctime(slot) = ct
                 t_size(slot) = sz
+                t_device(slot) = dev
+                t_inode(slot) = ino
                 t_hash(slot) = h
             end if
         end do
@@ -370,7 +374,7 @@ contains
     end subroutine load_impl
 
     subroutine memo_file(path)
-        !! <cache_root>/stat/v2/memo, honoring FO_CACHE_DIR like fo_cache does.
+        !! <cache_root>/stat/v3/memo, honoring FO_CACHE_DIR like fo_cache does.
         !! Resolved here (not via fo_cache) to keep this module dependency-free.
         character(len=*), intent(out) :: path
         character(len=PATH_LEN) :: root
@@ -384,7 +388,7 @@ contains
             end if
             root = trim(root)//'/.cache/fo'
         end if
-        path = trim(root)//'/stat/v2/memo'
+        path = trim(root)//'/stat/v3/memo'
     end subroutine memo_file
 
     subroutine sweep_dead_temps(file)

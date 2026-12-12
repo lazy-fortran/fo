@@ -11,6 +11,7 @@ module fo_scan
         query_program_units, query_program_unit, query_use_statements, &
         program_unit_query_t, use_statement_query_t, INPUT_MODE_STANDARD
     use fx_hash, only: sha256_file, fnv1a_string
+    use fo_stat_memo, only: memo_hash_file
     use fx_string, only: to_lower, string_t
     implicit none
     private
@@ -18,7 +19,7 @@ module fo_scan
     public :: scan_unit_t, scan_file, scan_file_regex, scan_dir, scan_dir_regex, &
         scan_file_preprocessed, scan_file_cached, &
         scan_dir_cached
-    public :: scan_shard_main, prefetch_scan_cache
+    public :: scan_shard_main, prefetch_scan_cache, prefetch_scan_dirs
     public :: is_slow_test, source_defines_module, scan_provides_name
     public :: MAX_NAME, MAX_PATH, MAX_UNITS, scan_file_parse_count
 
@@ -236,7 +237,9 @@ contains
         character(len=:), allocatable, intent(out) :: key
         integer :: status, dot
 
-        call sha256_file(filename, digest, status)
+        ! Memoised by file status: the prefetch, the scan and the cache key
+        ! ask for the same file's hash several times per build.
+        call memo_hash_file(filename, digest, status)
         key = ''
         if (status /= 0) return
         key = '/content-v1/'//digest
@@ -670,7 +673,7 @@ contains
         !! a worker failure only leaves its files to the serial parse.
         character(len=*), intent(in) :: paths(:)
         logical, intent(in), optional :: allow_regex_fallback
-        integer, parameter :: MIN_FILES = 48, FILES_PER_SHARD = 12
+        integer, parameter :: MIN_FILES = 48, FILES_PER_SHARD = 4
         character(len=MAX_PATH), allocatable :: lists(:)
         character(len=MAX_PATH) :: self
         integer :: n, n_shards, shard, i, unit, ios, cpus
@@ -701,16 +704,43 @@ contains
         cpus = omp_cpus()
         n_shards = max(2, min(cpus, n / FILES_PER_SHARD))
         allocate (lists(n_shards))
-        do shard = 1, n_shards
-            call make_tmpfile('fo_scan_shard', lists(shard))
-            open (newunit=unit, file=trim(lists(shard)), status='replace', &
-                action='write', iostat=ios)
-            if (ios /= 0) return
-            do i = shard, n, n_shards
-                write (unit, '(a)') trim(misses(i))
+        ! Largest files first, each to the lightest shard: one large program
+        ! (a main using every module) must not share a shard with many others.
+        block
+            integer(int64), allocatable :: sizes(:), load(:)
+            integer, allocatable :: order(:), owner(:)
+            integer :: j, best
+            allocate (sizes(n), order(n), owner(n), load(n_shards))
+            do i = 1, n
+                inquire (file=trim(misses(i)), size=sizes(i))
+                if (sizes(i) < 0) sizes(i) = 0
+                order(i) = i
             end do
-            close (unit)
-        end do
+            do i = 2, n
+                j = i
+                do while (j > 1)
+                    if (sizes(order(j - 1)) >= sizes(order(j))) exit
+                    order([j - 1, j]) = order([j, j - 1])
+                    j = j - 1
+                end do
+            end do
+            load = 0
+            do i = 1, n
+                best = minloc(load, 1)
+                owner(order(i)) = best
+                load(best) = load(best) + sizes(order(i)) + 2048_int64
+            end do
+            do shard = 1, n_shards
+                call make_tmpfile('fo_scan_shard', lists(shard))
+                open (newunit=unit, file=trim(lists(shard)), status='replace', &
+                    action='write', iostat=ios)
+                if (ios /= 0) return
+                do i = 1, n
+                    if (owner(i) == shard) write (unit, '(a)') trim(misses(i))
+                end do
+                close (unit)
+            end do
+        end block
         !$omp parallel do num_threads(n_shards) schedule(static, 1)
         do shard = 1, n_shards
             call run_scan_shard(trim(self), trim(lists(shard)), fallback)
@@ -720,6 +750,39 @@ contains
             call delete_tmpfile(lists(shard))
         end do
     end subroutine prefetch_scan_cache
+
+    subroutine prefetch_scan_dirs(dirs)
+        !! One cold-scan prefetch over several source directories, so a
+        !! directory too small to shard (app/main.f90 using every module)
+        !! still parses in parallel with the others.
+        character(len=*), intent(in) :: dirs(:)
+        character(len=MAX_PATH), allocatable :: paths(:)
+        character(len=MAX_PATH) :: tmpfile, line
+        integer :: d, unit, ios, status, n
+
+        allocate (paths(0))
+        n = 0
+        do d = 1, size(dirs)
+            if (len_trim(dirs(d)) == 0) cycle
+            call make_tmpfile('fo_prefetch_files', tmpfile)
+            call process_scan_sources(trim(dirs(d)), tmpfile, status)
+            if (status == 0) then
+                open (newunit=unit, file=trim(tmpfile), status='old', action='read', &
+                    iostat=ios)
+                if (ios == 0) then
+                    do
+                        read (unit, '(a)', iostat=ios) line
+                        if (ios /= 0) exit
+                        paths = [paths, line]
+                        n = n + 1
+                    end do
+                    close (unit)
+                end if
+            end if
+            call delete_tmpfile(tmpfile)
+        end do
+        if (n > 0) call prefetch_scan_cache(paths(1:n))
+    end subroutine prefetch_scan_dirs
 
     subroutine run_scan_shard(self, list, fallback)
         character(len=*), intent(in) :: self, list
