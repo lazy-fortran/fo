@@ -1,5 +1,5 @@
 program test_gremlin_case_inventory
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_project_model, only: project_model_t, model_listing_t, model_init, &
         model_add_case, model_expand_cases, model_find_case
     use fo_project_load, only: project_inventory_cases

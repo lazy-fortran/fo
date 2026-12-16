@@ -4,17 +4,17 @@ module fo_mcp
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
     use fo_json_object, only: json_object_member, json_value_raw, &
         json_text_has_control, json_skip_value
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
         json_value_string, json_value_bool, &
         json_key_string, json_key_int, json_key_bool, json_to_string
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, EV_OBJECT_START => JSON_OBJECT_START, &
         EV_OBJECT_END => JSON_OBJECT_END, EV_ARRAY_START => JSON_ARRAY_START, &
         EV_ARRAY_END => JSON_ARRAY_END, EV_KEY => JSON_KEY, &
         JSON_STRING, JSON_INTEGER, JSON_REAL, JSON_BOOL, &
         JSON_NULL_VAL, JSON_ERROR, JSON_END_OF_INPUT
-    use fx_mcp, only: mcp_read_message, mcp_send_response, MCP_FRAME_UNKNOWN, &
+    use fortmcp, only: mcp_read_message, mcp_send_response, MCP_FRAME_UNKNOWN, &
         mcp_input_buffered
     use fo_check, only: check_result_t, fo_check_run
     use fo_check_output, only: check_result_compact_json
@@ -32,7 +32,7 @@ module fo_mcp
     use fo_fs, only: fs_sleep_ms, fs_canonical_path
     use fo_gremlin_status_json, only: gremlin_error_response
     use fo_gremlin_supervisor, only: gremlin_handle
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
     private
     public :: mcp_serve
@@ -931,7 +931,7 @@ contains
         use fo_project_load, only: project_has_model, project_select, &
             project_list_expand
         use fo_test_cache, only: test_cache_run
-        use fx_string, only: string_t
+        use fortstd_string, only: string_t
         use fo_test_results, only: test_result_entry_t, parse_test_results, &
             format_test_results_json
         character(len=*), intent(in) :: line, id_str, dir, tmpfile

@@ -28,8 +28,7 @@ module fo_commands
         SELECT_OK
     use fo_util, only: strip_path_prefix_in_str
     use fx_path, only: path_normalize, path_is_absolute
-    use fx_string, only: string_t, builder_t, builder_new, builder_append, &
-        builder_to_string
+    use fortstd_string, only: string_t, builder_t
     implicit none
     private
     public :: command_graph, command_info, command_changed, command_clean
@@ -43,8 +42,8 @@ contains
         type(builder_t), intent(inout) :: b
         character(len=*), intent(in) :: line
 
-        call builder_append(b, line)
-        call builder_append(b, LF)
+        call b%add(line)
+        call b%add(LF)
     end subroutine add_line
 
     subroutine add_count(b, label, n, suffix)
@@ -106,7 +105,7 @@ contains
             text = trim(dot_out)//LF
             return
         end if
-        out = builder_new(4096)
+        call out%clear()
         do i = 1, dag%n_nodes
             if (dag%nodes(i)%n_edges == 0) then
                 call add_line(out, trim(dag%nodes(i)%label))
@@ -117,7 +116,7 @@ contains
                 end do
             end if
         end do
-        text = builder_to_string(out)
+        text = out%str()
     end subroutine command_graph
 
     subroutine command_info(dir, capabilities, text, exitcode)
@@ -144,7 +143,7 @@ contains
         end if
         allocate (units(MAX_UNITS))
         b = detect_backend(trim(dir))
-        out = builder_new(512)
+        call out%clear()
         select case (b%kind)
         case (BACKEND_NATIVE)
             call add_line(out, 'backend: native')
@@ -164,7 +163,7 @@ contains
             call add_count(out, 'files: ', n_units, '')
             call add_count(out, 'modules: ', dag%n_nodes, '')
         end if
-        text = builder_to_string(out)
+        text = out%str()
     end subroutine command_info
 
     subroutine command_changed(dir, text, err_text, exitcode)
@@ -196,10 +195,10 @@ contains
             return
         end if
         exitcode = 0
-        out = builder_new(1024)
+        call out%clear()
         if (n_changed == 0) then
             call add_count(out, 'all ', n_cached, ' modules cached')
-            text = builder_to_string(out)
+            text = out%str()
             return
         end if
         call add_count(out, 'changed (', n_changed, '):')
@@ -239,7 +238,7 @@ contains
                 end do
             end if
         end if
-        text = builder_to_string(out)
+        text = out%str()
     end subroutine command_changed
 
     subroutine command_clean(dir, purge_store, text, exitcode)
@@ -257,7 +256,7 @@ contains
         b = detect_backend(trim(dir))
         call backend_clean(trim(b%project_dir), purge_store, build_removed, &
             store_removed)
-        out = builder_new(256)
+        call out%clear()
         if (build_removed) call add_line(out, 'build tree cleared: '// &
             trim(b%project_dir)//'/build')
         if (store_removed) then
@@ -266,7 +265,7 @@ contains
             call add_line(out, &
                 'cache kept (shared store); use `fo clean --cache` to purge it')
         end if
-        text = builder_to_string(out)
+        text = out%str()
         exitcode = 0
     end subroutine command_clean
 
@@ -333,7 +332,7 @@ contains
         call fo_check_run(trim(dir), res)
         if (quiet) call progress_suppress(.false.)
 
-        err = builder_new(256)
+        call err%clear()
         frontend_had_error = .false.
         if (should_report_frontend_diagnostics(res)) &
             call frontend_report(trim(dir), err, frontend_had_error)
@@ -347,7 +346,7 @@ contains
         case (2)
             text = check_result_full_json(res, cap_json)//LF
         case default
-            out = builder_new(256)
+            call out%clear()
             if (frontend_had_error) then
                 call add_line(out, 'Frontend: FAIL')
             else if (ok) then
@@ -361,12 +360,12 @@ contains
                     res%n_changed, ' changed, ', res%n_affected, ' affected'
                 call add_line(out, 'Build: OK ('//trim(elapsed)//') Tests: FAIL '// &
                     trim(res%error_msg))
-                call builder_append(err, failed_tests_text(res%failed_tests, &
+                call err%add(failed_tests_text(res%failed_tests, &
                     res%n_failed_tests))
             end if
-            text = builder_to_string(out)
+            text = out%str()
         end select
-        err_text = builder_to_string(err)
+        err_text = err%str()
         call strip_dir(text, dir)
         call strip_dir(err_text, dir)
     end subroutine command_check
@@ -556,7 +555,7 @@ contains
         else if (n_findings + n_warnings + deep_count == 0 .and. deep_status == 0) then
             text = 'no issues found'//LF
         else
-            out = builder_new(1024)
+            call out%clear()
             do i = 1, n_findings
                 write (scratch, '(a,a,i0,a,a,a,a)') trim(findings(i)%file), ':', &
                     findings(i)%line, ': unused import ', trim(findings(i)%symbol), &
@@ -569,10 +568,10 @@ contains
                     trim(warnings(i)%message)
                 call add_line(out, trim(scratch))
             end do
-            text = builder_to_string(out)
+            text = out%str()
             if (deep_count > 0) deep_report = deep_json
             if (len(deep_error) > 0) err_text = deep_error//LF
-            out = builder_new(256)
+            call out%clear()
             if (any_unused_dummy(warnings, n_warnings)) call add_line(out, &
                 'hint: an intentionally unused dummy argument (e.g. an interface'// &
                 '-mandated callback parameter) can be silenced with'// &
@@ -584,7 +583,7 @@ contains
                 write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
                 call add_line(out, trim(scratch))
             end if
-            tail = builder_to_string(out)
+            tail = out%str()
         end if
         if (deep_status > 1) then
             exitcode = 2

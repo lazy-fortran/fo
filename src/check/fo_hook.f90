@@ -27,10 +27,10 @@ module fo_hook
         fs_make_dir, fs_remove_file
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc, &
         wall_time_seconds, int_text
-    use fx_hash, only: sha256_file, sha256_string
-    use fx_string, only: string_t
+    use fortstd_hash, only: sha256_file, sha256_string
+    use fortstd_string, only: string_t
     use fx_path, only: path_dirname, path_basename
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_key_string, json_key_int, json_key_bool, &
         json_key, json_array_start, json_array_end, json_value_string, json_to_string
     implicit none

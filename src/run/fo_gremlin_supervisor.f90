@@ -53,7 +53,7 @@ module fo_gremlin_supervisor
         process_scope_begin, process_scope_end
     use fo_util, only: int_text
     use fx_dag, only: MAX_NODES
-    use fx_json_build, only: json_builder_t, json_new, &
+    use fortstd_json_build, only: json_builder_t, json_new, &
         array_open => json_array_start, array_close => json_array_end
     implicit none
     private

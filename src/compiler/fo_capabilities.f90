@@ -119,7 +119,7 @@ contains
         !! the flags, so a compiler update probes again and other runs do not.
         use fo_cache, only: cache_root
         use fo_fs, only: fs_realpath, fs_stat
-        use fx_hash, only: sha256_string
+        use fortstd_hash, only: sha256_string
         use, intrinsic :: iso_c_binding, only: c_long_long
         character(len=*), intent(in) :: command, flags
         character(len=*), intent(out) :: path

@@ -7,7 +7,7 @@ program test_cache
         cache_store_root, HASH_LEN
     use fo_process, only: process_getpid
     use fo_fs, only: fs_make_dir, fs_remove_file, fs_remove_tree, fs_write_text
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     implicit none
 
     integer :: n_pass, n_fail

@@ -9,8 +9,8 @@ module fo_lint
     use fo_lint_testfail, only: testfail_scan_file
     use fo_fpm_config, only: fpm_config_t, fpm_config_init, fpm_config_parse
     use fo_compiler_flags, only: ARRAY_TEMPORARY_WARNING_FLAG
-    use fx_json_build, only: json_escape_string
-    use fx_string, only: to_lower
+    use fortstd_json_build, only: json_escape_string
+    use fortstd_string, only: to_lower
     use fo_lint_lex, only: is_ident_char
     implicit none
     private

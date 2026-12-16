@@ -1,5 +1,5 @@
 module fo_format
-    use fx_string, only: to_lower
+    use fortstd_string, only: to_lower
     implicit none
     private
     public :: format_lines, format_file, format_file_with_indent, MAX_LINE_LEN

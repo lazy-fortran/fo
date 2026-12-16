@@ -30,8 +30,8 @@ module fo_fpm_model
     !!    still attached to slow-named cases.
     !!  * sources of no layer are returned in `unlayered` (project-relative)
     !!    when layers are declared, never dropped silently.
-    use fx_string, only: string_t, to_lower
-    use fx_hash, only: sha256_string
+    use fortstd_string, only: string_t, to_lower
+    use fortstd_hash, only: sha256_string
     use fo_fpm_config, only: fpm_config_t, fpm_string_t, fpm_config_parse, &
         fpm_config_allocate, dep_kind, DEP_GIT
     use fo_pattern, only: pattern_glob

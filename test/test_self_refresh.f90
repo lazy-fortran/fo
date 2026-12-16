@@ -3,7 +3,7 @@ program test_self_refresh
     !! `FO_RUN_SELF_REFRESH_ORACLE=1 FO_BIN=<worktree>/build/fo/app/fo fo test
     !! test_self_refresh`. Child commands use a temporary HOME and cache.
     use fo_util, only: temporary_root, wall_time_seconds
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_test_harness, only: set_mode
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
         c_null_char

@@ -18,7 +18,7 @@ program test_mcp_gremlin
     use fo_test_json, only: json_size, json_string_value, json_number_value
     use fo_test_json, only: json_boolean_value, json_object, json_array
     use fo_gremlin_session, only: gremlin_get_session_journal_path
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_test_gremlin_oracle, only: gremlin_gate_read_source, gremlin_pid_binding
     implicit none
 

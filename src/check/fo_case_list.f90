@@ -4,8 +4,8 @@ module fo_case_list
     !! `cases[].closure_digest` are read. A digest given in the list is the
     !! one the caller planned with; a case whose digest differs at run time
     !! is not run.
-    use fx_string, only: string_t
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_string, only: string_t
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, JSON_ARRAY_START, JSON_ARRAY_END, JSON_OBJECT_START
     use fo_json_object, only: json_object_member, json_skip_value
     implicit none

@@ -17,8 +17,8 @@ module fo_cmake_build
     !! twice across targets, other generators) is delegated to
     !! `cmake --build --target`, which runs first so that generated inputs
     !! exist. The decision is written to the build log.
-    use fx_string, only: string_t, ends_with
-    use fx_hash, only: fnv1a_string
+    use fortstd_string, only: string_t, ends_with
+    use fortstd_hash, only: fnv1a_string
     use fo_cmake_context, only: cmake_context_t, cmake_context_read_file, &
         cmake_context_build_path
     use fo_cmake_model, only: cmake_plan_t, cmake_target_t, cmake_group_t, &

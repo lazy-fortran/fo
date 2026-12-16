@@ -42,7 +42,7 @@ module fo_gremlin_campaign
         ctest_default_timeout_seconds
     use fo_util, only: json_bool, int_text
     use fx_dag, only: MAX_NODES
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
     private
 

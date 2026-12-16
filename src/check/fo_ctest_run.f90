@@ -20,7 +20,7 @@ module fo_ctest_run
     !! the same lines, so verdicts and names need no console scraping.
     use, intrinsic :: iso_fortran_env, only: int64, error_unit
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_util, only: make_tmpfile, read_text_file_alloc
     use fo_fs, only: fs_sleep_ms, fs_find_executable, fs_append_file, fs_remove_file
     use fo_pattern, only: pattern_t, pattern_compile, pattern_matches

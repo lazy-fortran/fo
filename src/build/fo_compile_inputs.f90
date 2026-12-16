@@ -5,7 +5,7 @@ module fo_compile_inputs
     use fo_cache, only: HASH_LEN, cache_file_digest
     use fo_fs, only: fs_collect_files
     use fo_util, only: read_text_file_alloc
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     implicit none
     private
 

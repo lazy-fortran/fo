@@ -26,11 +26,11 @@ module fo_gremlin_receipts
     use fo_project_model, only: model_find_case
     use fo_json_object, only: json_value_raw, json_object_member
     use fx_dag, only: MAX_NODES
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_key, json_value_string, json_key_string, json_key_int, &
         json_key_bool, json_to_string, array_open => json_array_start, &
         array_close => json_array_end
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, EV_OBJECT_START => JSON_OBJECT_START, &
         EV_OBJECT_END => JSON_OBJECT_END, EV_ARRAY_START => JSON_ARRAY_START, &
         EV_ARRAY_END => JSON_ARRAY_END, EV_KEY => JSON_KEY, JSON_STRING, JSON_ERROR, &

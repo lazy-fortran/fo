@@ -20,7 +20,7 @@ module fo_gremlin_context
     use fo_change_watch, only: change_watch_t, change_watch_add_context, change_watch_add_root
     use fo_process, only: argv_push, process_cancel_pid, process_poll_pid, &
         process_start_argv_logged, process_self_executable
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_compiler_memo, only: compiler_memo_load
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
     use fo_fs, only: fs_find_executable, fs_sleep_ms, fs_tree_fingerprint, fs_rename, &

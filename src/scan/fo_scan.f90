@@ -11,9 +11,9 @@ module fo_scan
         compiler_frontend_result_t, compile_frontend_from_file, &
         query_program_units, query_program_unit, query_use_statements, &
         program_unit_query_t, use_statement_query_t, INPUT_MODE_STANDARD
-    use fx_hash, only: sha256_file, fnv1a_string
+    use fortstd_hash, only: sha256_file, fnv1a_string
     use fo_stat_memo, only: memo_hash_file
-    use fx_string, only: to_lower, string_t
+    use fortstd_string, only: to_lower, string_t
     implicit none
     private
 

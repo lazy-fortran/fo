@@ -6,9 +6,9 @@ module fo_gremlin_lifecycle
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_gremlin_request, only: gremlin_json_text_valid
     use fo_json_object, only: json_object_member
-    use fx_json_parse, only: json_event_t, JSON_INTEGER
+    use fortstd_json_parse, only: json_event_t, JSON_INTEGER
     use fo_util, only: json_bool, json_int
-    use fx_json_build, only: json_escape_string
+    use fortstd_json_build, only: json_escape_string
     implicit none
     private
 

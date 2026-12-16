@@ -1,11 +1,10 @@
 module fo_json_object
     !! One strict top-level JSON member lookup shared by the MCP server and
     !! the Gremlin request/status readers, plus the control-character test.
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, JSON_OBJECT_START, JSON_OBJECT_END, JSON_ARRAY_START, &
         JSON_ARRAY_END, JSON_KEY, JSON_ERROR, JSON_END_OF_INPUT
-    use fx_json_build, only: json_builder_t
-    use fx_string, only: builder_append
+    use fortstd_json_build, only: json_builder_t
     implicit none
     private
     public :: json_object_member, json_text_has_control, json_skip_value
@@ -104,10 +103,10 @@ contains
 
         if (jb%depth > 0) then
             if (jb%needs_comma_stack(jb%depth) .and. &
-                .not. jb%in_object_stack(jb%depth)) call builder_append(jb%buf, ',')
+                .not. jb%in_object_stack(jb%depth)) call jb%buf%add(',')
             jb%needs_comma_stack(jb%depth) = .true.
         end if
-        call builder_append(jb%buf, raw)
+        call jb%buf%add(raw)
     end subroutine json_value_raw
 
     logical function json_text_has_control(text)

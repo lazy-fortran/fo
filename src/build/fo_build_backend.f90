@@ -12,7 +12,7 @@ module fo_build_backend
         delete_tmpfile
     use fo_ctest_run, only: ctest_import_junit, ctest_log_note
     use fo_diagnostics, only: BUILD_FAILED_LINE
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_project_model, only: project_model_t, model_find_case
     use fo_test_budget, only: ctest_default_timeout_seconds
     use fo_compiler_dialect, only: compiler_dialect, compiler_dialect_t, &

@@ -8,10 +8,10 @@ module fo_gremlin_cli
     use fo_json_object, only: json_value_raw
     use fo_process, only: process_exit
     use fo_util, only: read_text_file_alloc
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
         json_value_string, json_value_bool, json_to_string
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
     private
     public :: gremlin_cli_run, print_gremlin_usage

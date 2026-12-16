@@ -1,7 +1,7 @@
 module fo_compiler_memo
     use fo_fs, only: fs_find_executable, fs_make_dir, fs_rename, fs_stat
     use fo_util, only: make_sibling_tmpfile, delete_tmpfile
-    use fx_hash, only: fnv1a_string
+    use fortstd_hash, only: fnv1a_string
     use, intrinsic :: iso_c_binding, only: c_long_long
     implicit none
     private

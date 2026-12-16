@@ -15,8 +15,8 @@ module fo_gremlin_generation
         generation_manifest_materialize, generation_manifest_execution_identity, &
         generation_manifest_release
     use fo_project_model, only: project_model_t, model_unit_t
-    use fx_string, only: string_t
-    use fx_hash, only: sha256_string
+    use fortstd_string, only: string_t
+    use fortstd_hash, only: sha256_string
     use fo_util, only: int_text
     use fo_generation_manifest, only: value_or_empty
     implicit none

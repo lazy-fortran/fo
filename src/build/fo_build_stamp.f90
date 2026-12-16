@@ -1,7 +1,7 @@
 module fo_build_stamp
     use fo_fs, only: fs_make_dir, fs_rename, fs_tree_fingerprint
     use fo_util, only: make_sibling_tmpfile, delete_tmpfile
-    use fx_hash, only: fnv1a_string
+    use fortstd_hash, only: fnv1a_string
     use, intrinsic :: iso_c_binding, only: c_long_long
     implicit none
     private

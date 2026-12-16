@@ -18,8 +18,8 @@ module fo_project_model
     !! lookups are hashed; selection is linear in cases times patterns and a
     !! plan is O(targets + link edges).
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_string, only: string_t, builder_t, builder_append, builder_to_string, to_lower
-    use fx_hash, only: sha256_string, fnv1a_string
+    use fortstd_string, only: string_t, builder_t, to_lower
+    use fortstd_hash, only: sha256_string, fnv1a_string
     use fo_pattern, only: pattern_t, pattern_compile, pattern_compile_glob, &
         pattern_matches, pattern_is_glob
     use fo_util, only: int_text
@@ -295,7 +295,7 @@ contains
         call field(b, preset)
         call field(b, configuration)
         call field(b, input_digest)
-        key = sha256_string(builder_to_string(b))
+        key = sha256_string(b%str())
     end function model_cache_key
 
     subroutine model_init(model, backend, input_digest, build_dir, preset, &
@@ -1837,9 +1837,9 @@ contains
                 end select
                 if (.not. mapped .and. any_input(f)) covered(f) = .true.
                 if (.not. covered(f)) cycle
-                call builder_append(b, file_fields(f)%s)
+                call b%add(file_fields(f)%s)
             end do
-            digests(k) = sha256_string(builder_to_string(b))
+            digests(k) = sha256_string(b%str())
         end do
 
     contains
@@ -2316,7 +2316,7 @@ contains
                 end if
             end associate
         end do
-        digest = sha256_string(builder_to_string(b))
+        digest = sha256_string(b%str())
 
     contains
 
@@ -2338,7 +2338,7 @@ contains
         type(builder_t), intent(inout) :: b
         character(len=*), intent(in) :: text
 
-        call builder_append(b, int_text(len(text))//':'//text)
+        call b%add(int_text(len(text))//':'//text)
     end subroutine field
 
     integer function first_unmatched(patterns, labels) result(index)

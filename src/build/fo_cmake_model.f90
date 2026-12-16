@@ -44,9 +44,9 @@ module fo_cmake_model
     !! stays unknown, which widens the plan. CTest before 3.30 leaves custom
     !! properties out of json-v1, so the fo runner properties (FO_RETRIES,
     !! FO_SLOW_*) it lacks are taken from their set_tests_properties there.
-    use fx_string, only: string_t
-    use fx_hash, only: fnv1a_string
-    use fx_json_parse, only: json_parser_t, json_event_t, &
+    use fortstd_string, only: string_t
+    use fortstd_hash, only: fnv1a_string
+    use fortstd_json_parse, only: json_parser_t, json_event_t, &
         json_parser_init_strict, json_parser_next, JSON_OBJECT_START, &
         JSON_OBJECT_END, JSON_ARRAY_START, JSON_ARRAY_END, JSON_KEY, &
         JSON_STRING, JSON_INTEGER, JSON_REAL, JSON_BOOL, JSON_ERROR, &

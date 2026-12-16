@@ -9,7 +9,7 @@ program test_hook_precommit
     use fo_test_cli, only: resolve_driver, run_fo, run_external
     use fo_project_model, only: project_model_t, model_request_t, model_init, model_finalize
     use fo_hook_evidence, only: hook_prepared_key
-    use fx_string, only: strip
+    use fortstd_string, only: strip
     use, intrinsic :: iso_fortran_env, only: int64
     implicit none
     character(len=*), parameter :: nl = new_line('a')

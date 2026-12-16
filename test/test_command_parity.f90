@@ -12,7 +12,7 @@ program test_command_parity
     use fo_test_json, only: json_size, json_string_value, json_boolean_value
     use fo_test_mcp, only: mcp_request, mcp_call, mcp_quote, mcp_exchange
     use fo_fs, only: fs_realpath
-    use fx_string, only: replace_str
+    use fortstd_string, only: replace_str => replace_all
     implicit none
 
     character(len=1), parameter :: nl = achar(10)

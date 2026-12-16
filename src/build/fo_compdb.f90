@@ -3,7 +3,7 @@ module fo_compdb
     !! only when it changed, so an unchanged build neither spends time on it
     !! nor touches the file that editors watch.
     use fo_process, only: argv_push, argv_push_split, argv_push_split_nl
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
     private
 

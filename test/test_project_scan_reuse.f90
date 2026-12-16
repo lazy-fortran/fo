@@ -1,7 +1,7 @@
 program test_project_scan_reuse
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_long_long
     use, intrinsic :: iso_fortran_env, only: error_unit
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_scan, only: scan_file_parse_count, scan_dir, scan_unit_t
     use fo_project_model, only: project_model_t, model_unit_t, model_init
     use fo_project_load, only: project_model_units

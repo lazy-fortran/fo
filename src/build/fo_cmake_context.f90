@@ -5,7 +5,7 @@ module fo_cmake_context
         fs_realpath
     use fo_process, only: process_run_argv_logged, process_setenv_default, argv_push
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
-    use fx_json_parse, only: json_parser_t, json_event_t, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, &
         json_parser_init_strict, json_parser_next, JSON_OBJECT_START, &
         JSON_OBJECT_END, JSON_ARRAY_START, JSON_ARRAY_END, JSON_KEY, &
         JSON_STRING, JSON_BOOL, JSON_ERROR, JSON_END_OF_INPUT

@@ -6,7 +6,7 @@ program test_hook_cmake_registration
         make_scratch, write_text, read_text, remove_tree, assert_process_ok, &
         assert_true, assert_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, run_external
-    use fx_string, only: replace_str
+    use fortstd_string, only: replace_str => replace_all
     implicit none
     character(len=*), parameter :: nl = new_line('a')
     character(:), allocatable :: driver, scratch, project, listfile
