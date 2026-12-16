@@ -17,7 +17,7 @@ program test_relocatable_fpm_cache_cli
     !!    diagnostic names its file so that it opens from any directory;
     !!  - a fetched dependency and a path dependency outside the project are
     !!    reused by a moved consumer, a moved dependency is compiled again.
-    use fo_fs, only: fs_find_executable
+    use fo_fs, only: fs_find_executable, fs_canonical_path
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree, set_mode
     use fo_test_harness, only: make_symlink, move_path, read_text, file_exists, run_git
@@ -383,8 +383,10 @@ contains
             '    integer :: broken = undeclared'//nl//'end module'//nl)
         call fo(join_path(root, 'src'), 'check --json=full', relocatable, result, &
             own_cache, may_fail=.true.)
-        call assert_contains(result%stdout, '"file":"'//join_path(root, 'src/m.F90')//'"', &
-            'the diagnostic names the source by its absolute path')
+        ! fo names the canonical path; on macOS /var is a link to /private/var.
+        call assert_contains(result%stdout, '"file":"'// &
+            fs_canonical_path(join_path(root, 'src/m.F90'))//'"', &
+            'the diagnostic names the source by its absolute path: '//result%stdout)
     end subroutine switching_the_mode_rebuilds
 
     subroutine write_library(root, name)

@@ -42,10 +42,19 @@ contains
             call truncate_archive(trim(archive_path), exit_code)
         case ('corrupt-member')
             call corrupt_object(trim(object_path), exit_code)
-        case ('extra-object')
-            exit_code = append_member(real_ar, trim(archive_path), 'injected-extra.o')
-        case ('extra-payload')
-            exit_code = append_member(real_ar, trim(archive_path), 'injected-payload.dat')
+        case ('extra-object', 'extra-payload')
+            ! Apple ar drops or rejects a member that is not Mach-O, so the
+            ! member is appended to the archive directly there.
+            if (trim(mode) == 'extra-object') then
+                object_path = 'injected-extra.o'
+            else
+                object_path = 'injected-payload.dat'
+            end if
+            if (trim(platform) == 'Darwin') then
+                call append_raw_member(trim(archive_path), trim(object_path), exit_code)
+            else
+                exit_code = append_member(real_ar, trim(archive_path), trim(object_path))
+            end if
         case ('apple-index')
             ! Apple ar writes this index member itself; elsewhere add one.
             if (trim(platform) /= 'Darwin') exit_code = append_member(real_ar, &
@@ -120,6 +129,36 @@ contains
         exit_code = run_ar(real_ar, 'q', archive_path, directory//'/'//name)
         call remove_tree(directory)
     end function append_member
+
+    subroutine append_raw_member(archive_path, name, status)
+        !! Append a BSD archive member "#1/<length>" whose name precedes its data.
+        character(len=*), intent(in) :: archive_path, name
+        integer, intent(out) :: status
+        character(len=*), parameter :: data = 'not an object'//achar(10)
+        character(len=60) :: header
+        character(len=16) :: field
+        integer :: unit, io_status, size
+
+        size = len(name) + len(data)
+        header = repeat(' ', 60)
+        write (field, '(a,i0)') '#1/', len(name)
+        header(1:16) = field
+        header(17:28) = '0'
+        header(29:34) = '0'
+        header(35:40) = '0'
+        header(41:48) = '100644'
+        write (header(49:58), '(i0)') size
+        header(59:60) = '`'//achar(10)
+        status = 125
+        open (newunit=unit, file=archive_path, access='stream', form='unformatted', &
+              status='old', position='append', action='write', iostat=io_status)
+        if (io_status /= 0) return
+        write (unit, iostat=io_status) header, name, data
+        if (io_status == 0 .and. mod(size, 2) == 1) &
+            write (unit, iostat=io_status) achar(10)
+        close (unit)
+        if (io_status == 0) status = 0
+    end subroutine append_raw_member
 
     function base_name(path) result(name)
         character(len=*), intent(in) :: path

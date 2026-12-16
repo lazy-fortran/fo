@@ -12,6 +12,8 @@ program test_gremlin_cmake_external_build
     use fo_fs, only: fs_canonical_path
     implicit none
 
+    character(:), allocatable :: cache_text
+
     character(:), allocatable :: driver, scratch, project, cache, state, session
     character(:), allocatable :: external, before_cache, before_registration
     character(:), allocatable :: active_lane, original_generation, absent, before_count
@@ -96,8 +98,11 @@ program test_gremlin_cmake_external_build
     end do
     call assert_true(passed, 'native CTest reports PASS for the active generation')
     ! A view configured into the caller's tree would rewrite its source home.
-    call assert_contains(read_text(external//'/CMakeCache.txt'), &
-        'CMAKE_HOME_DIRECTORY:INTERNAL='//fs_canonical_path(project)//nl, &
+    ! CMake keeps the path as given; on macOS /var is a link to /private/var.
+    cache_text = read_text(external//'/CMakeCache.txt')
+    call assert_true(index(cache_text, 'CMAKE_HOME_DIRECTORY:INTERNAL='// &
+        fs_canonical_path(project)//nl) > 0 .or. &
+        index(cache_text, 'CMAKE_HOME_DIRECTORY:INTERNAL='//project//nl) > 0, &
         'the external build tree still belongs to the authored project')
     call assert_equal_string(read_text(external//'/CMakeCache.txt'), before_cache, &
         'capture preserves every byte of the caller cache')

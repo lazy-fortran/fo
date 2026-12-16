@@ -7,11 +7,12 @@ program test_build_as_init
     implicit none
 
     character(:), allocatable :: fo, scratch
-    integer :: stat
+    integer :: stat, cstat
 
     fo = environment_value('FO_BIN')
-    call execute_command_line('unshare -Urpf --mount-proc true >/dev/null 2>&1', exitstat=stat)
-    if (stat /= 0) then
+    call execute_command_line('unshare -Urpf --mount-proc true >/dev/null 2>&1', &
+                              exitstat=stat, cmdstat=cstat)
+    if (cstat /= 0 .or. stat /= 0) then
         print '(a)', 'SKIP: no unprivileged PID namespaces on this host'
         stop
     end if
