@@ -4,11 +4,11 @@ module fo_fmt
     use fo_fs, only: fs_make_dir, fs_write_text, fs_append_file, fs_collect_files
     use fo_build_backend, only: backend_t, detect_backend, BACKEND_NONE
     use fo_cache, only: cache_store_root, HASH_LEN
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_format, only: format_file_with_indent
     use fo_lint, only: skip_generated_source
     use fo_process, only: process_run_argv_logged, argv_push
-    use fx_string, only: to_lower
+    use fortstd_string, only: to_lower
     use fx_path, only: path_dirname
     implicit none
     private

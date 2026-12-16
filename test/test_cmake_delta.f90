@@ -5,7 +5,7 @@ program test_cmake_delta
     !! the shapes of real test registrations: appended foreach items (outer
     !! and nested loops), literal add_test blocks, new executables inside an
     !! if block and new nested loops.
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_cmake_delta, only: cmake_registration_delta, cmake_template_matches
     use fo_test_harness, only: assert_true, finish_assertions
     implicit none

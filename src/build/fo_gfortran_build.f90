@@ -33,7 +33,7 @@ module fo_gfortran_build
     use fo_compdb, only: compdb_write
     use fo_diagnostics, only: COMPILE_DIRECTORY_LINE
     use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels, MAX_NODES
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
         cache_restore_action, cache_store_action, hash_mod_file, &
         HASH_LEN, cache_digest, cache_file_digest, &

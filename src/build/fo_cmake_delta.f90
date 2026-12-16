@@ -18,7 +18,7 @@ module fo_cmake_delta
     !! Tests and targets are returned as name templates in which '*' stands
     !! for any text: a superset of the names the edit creates.
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_string, only: string_t, to_lower
+    use fortstd_string, only: string_t, to_lower
     implicit none
     private
 

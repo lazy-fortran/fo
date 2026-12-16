@@ -3,7 +3,7 @@ program test_json_build_threads
     !! keys and string values must keep their own lengths: gfortran keeps the
     !! length of a deferred-length function result passed on as an argument
     !! in a static of the caller, which concurrent calls would share.
-    use fx_json_build, only: json_builder_t, json_reset, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_reset, json_object_start, &
         json_object_end, json_key, json_value_string
     use fo_test_harness, only: assert_true, finish_assertions
     implicit none
@@ -37,6 +37,6 @@ contains
         call json_object_end(jb)
         ! The buffer itself: a deferred-length result here would share
         ! the static this test is about.
-        record_ok = jb%buf%buf(:jb%buf%len) == '{"'//name//'":"'//val//'"}'
+        record_ok = jb%buf%buf(:jb%buf%n) == '{"'//name//'":"'//val//'"}'
     end function record_ok
 end program test_json_build_threads

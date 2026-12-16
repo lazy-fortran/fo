@@ -4,7 +4,7 @@ module fo_scan_cache
         fs_dir_trim_lru
     use fo_cache, only: cache_env_size
     use fo_util, only: make_sibling_tmpfile, delete_tmpfile
-    use fx_hash, only: fnv1a_string
+    use fortstd_hash, only: fnv1a_string
     use, intrinsic :: iso_c_binding, only: c_long_long
     use, intrinsic :: iso_fortran_env, only: int64
     implicit none

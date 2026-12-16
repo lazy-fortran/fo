@@ -4,7 +4,7 @@ module fo_cmake_diagnostics
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_cache, only: cache_file_digest, HASH_LEN
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_realpath
-    use fx_json_build, only: json_escape_string
+    use fortstd_json_build, only: json_escape_string
     use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
     implicit none
     private

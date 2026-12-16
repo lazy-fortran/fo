@@ -6,7 +6,7 @@ module fo_stat_memo
     !! The memo lives under the shared cache root so it survives a project-scoped
     !! `fo clean` and is reused across builds. Access is guarded by a named
     !! critical so the parallel link loop can hash program objects safely.
-    use fx_hash, only: sha256_file, fnv1a_string
+    use fortstd_hash, only: sha256_file, fnv1a_string
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
         c_size_t, c_intptr_t
     implicit none

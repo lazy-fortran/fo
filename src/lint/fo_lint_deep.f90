@@ -4,9 +4,9 @@ module fo_lint_deep
     use fo_fs, only: fs_find_executable
     use fo_process, only: process_run_argv_logged, argv_push, process_getcwd
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc, json_int
-    use fx_hash, only: sha256_file, sha256_string
-    use fx_json_build, only: json_escape_string
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_hash, only: sha256_file, sha256_string
+    use fortstd_json_build, only: json_escape_string
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
             json_parser_next, json_extract_string, json_extract_int, JSON_ARRAY_START, &
                          JSON_ARRAY_END, JSON_OBJECT_START, JSON_OBJECT_END, JSON_KEY, &
                              JSON_ERROR, JSON_END_OF_INPUT

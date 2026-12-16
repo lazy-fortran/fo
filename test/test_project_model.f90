@@ -4,7 +4,7 @@ program test_project_model
     !! origin, test-to-target mapping, build plans over the link closure,
     !! identity inputs and scaling to thousands of targets and cases.
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, int64
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_pattern, only: pattern_search, pattern_glob
     use fo_project_model, only: project_model_t, model_request_t, &
         model_selection_t, model_plan_t, model_attr_t, model_init, &

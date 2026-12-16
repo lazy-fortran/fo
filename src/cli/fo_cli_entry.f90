@@ -19,7 +19,7 @@ module fo_cli_entry
         parse_test_results, format_test_results_text, format_test_results_json, &
         test_results_set_durations
     use fo_test_random, only: select_random_tests
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_project_model, only: model_request_t, model_selection_t, &
         project_model_t, model_find_case, model_select, SELECT_EMPTY, SELECT_OK, &
         CASE_SELECTED, model_case_t
@@ -54,7 +54,7 @@ module fo_cli_entry
     use fo_test_cache, only: test_cache_run, test_case_digests
     use fo_case_list, only: case_list_read, case_list_parse
     use fo_json_object, only: json_object_member
-    use fx_json_build, only: json_escape_string
+    use fortstd_json_build, only: json_escape_string
     use fo_junit, only: junit_write
     use fo_case_filter, only: partition_parse, partition_keep
     use fo_doc, only: doc_cli, doc_print_usage

@@ -104,7 +104,7 @@ program test_gremlin_manifest
     use fx_immutable_tree, only: immutable_store_verify_tree
     use fx_immutable_gc, only: immutable_store_collect
     use fo_process, only: process_getpid
-    use fx_hash, only: sha256_string, sha256_file
+    use fortstd_hash, only: sha256_string, sha256_file
     implicit none
 
     interface

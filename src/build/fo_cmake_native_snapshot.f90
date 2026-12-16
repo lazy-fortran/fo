@@ -3,10 +3,10 @@ module fo_cmake_native_snapshot
     use fo_cmake_context, only: cmake_context_t
     use fo_compiler_dialect, only: selected_compiler_command
     use fo_util, only: read_text_file_alloc
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
                          json_object_end, json_key_string, json_key, json_array_start, &
                              json_array_end, json_value_string, json_to_string
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, PARSE_OBJECT_START => JSON_OBJECT_START, &
         PARSE_OBJECT_END => JSON_OBJECT_END, PARSE_ARRAY_START => JSON_ARRAY_START, &
         PARSE_ARRAY_END => JSON_ARRAY_END, PARSE_KEY => JSON_KEY, &

@@ -11,7 +11,7 @@ module fo_test_cache
     !! can never be reused. An unknown or global input (incomplete
     !! inventory, no model digest, no toolchain or driver identity) leaves
     !! the digest empty: the case always runs.
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fo_stat_memo, only: memo_hash_file
     use fo_build_backend, only: backend_t
     use fo_project_model, only: project_model_t, model_selection_t, model_find_case

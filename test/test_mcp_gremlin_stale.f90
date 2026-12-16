@@ -15,7 +15,7 @@ program test_mcp_gremlin_stale
     use fo_test_json, only: json_value_t, json_parse, json_member, json_element
     use fo_test_json, only: json_size
     use fo_test_json, only: json_string_value, json_number_value
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     implicit none
 
     character(:), allocatable :: driver, scratch, project, cache, state

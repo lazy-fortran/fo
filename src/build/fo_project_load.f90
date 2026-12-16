@@ -5,8 +5,8 @@ module fo_project_load
     !! -> adapter (fpm manifest + scan, or CMake configure + File API + CTest)
     !! -> project_model_t -> model_select. Backends then receive exact
     !! case indices, which project_run_cases builds and runs.
-    use fx_string, only: string_t, to_lower
-    use fx_json_build, only: json_builder_t, json_new, json_object_start, &
+    use fortstd_string, only: string_t, to_lower
+    use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
         json_value_string, json_key_string, json_key_bool, &
         json_to_string
@@ -36,7 +36,7 @@ module fo_project_load
     use fo_ctest_run, only: ctest_native_select, ctest_native_run, ctest_log_note
     use fo_scan, only: scan_unit_t, scan_file_cached
     use fo_process, only: process_has_fortran_source_ext
-    use fx_json_build, only: json_key_int
+    use fortstd_json_build, only: json_key_int
     use fo_case_filter, only: case_filter_t, filter_parse
     use fo_test_index, only: test_index_t, test_index_dir, test_index_load, &
         test_index_find

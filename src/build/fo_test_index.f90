@@ -7,7 +7,7 @@ module fo_test_index
     !! per model case (test_index_retain drops removed cases), so it is
     !! bounded by the case count. A missing or damaged file is an empty
     !! index: nothing is reused and no failure is recalled.
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_project_model, only: project_model_t
     use fo_util, only: read_text_file_alloc, make_sibling_tmpfile, delete_tmpfile
     use fo_fs, only: fs_rename, fs_make_dir

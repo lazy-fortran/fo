@@ -2,7 +2,7 @@ module fo_gremlin_request
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_cache, only: HASH_LEN
     use fo_json_object, only: json_object_member, json_text_has_control
-    use fx_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
+    use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, JSON_OBJECT_START, JSON_OBJECT_END, JSON_ARRAY_START, &
         JSON_ARRAY_END, JSON_KEY, JSON_STRING, JSON_INTEGER, JSON_BOOL, &
         JSON_NULL_VAL, JSON_REAL, &

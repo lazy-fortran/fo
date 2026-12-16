@@ -1,5 +1,5 @@
 module fo_fpm_config
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fo_fs, only: fs_path_is_absolute, fs_native_path, fs_parent_path, &
         fs_realpath, fs_identity, fs_os_name
     use, intrinsic :: iso_c_binding, only: c_long_long

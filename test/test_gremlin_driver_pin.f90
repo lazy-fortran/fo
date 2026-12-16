@@ -4,7 +4,7 @@ program test_gremlin_driver_pin
     use fo_cache, only: HASH_LEN
     use fo_driver, only: driver_pin_t, driver_pin_current
     use fo_fs, only: fs_sleep_ms
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_directory, write_text, read_text, remove_path
     use fo_test_harness, only: file_exists, move_path, run_process, spawn_process

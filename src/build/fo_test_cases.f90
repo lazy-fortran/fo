@@ -20,7 +20,7 @@ module fo_test_cases
     !! An executable without a protocol, or whose listing fails, is one case
     !! with a reason. The list is cached beside the executable, keyed by its
     !! content digest, so listing runs once per build of the executable.
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_cache, only: HASH_LEN
     use fo_fs, only: fs_rename
     use fo_pattern, only: pattern_glob

@@ -5,7 +5,7 @@ program test_gremlin_large_case_inputs
     use fo_gremlin_generation, only: generation_t
     use fo_project_model, only: model_init, model_add_target, model_add_case, &
         model_finalize, TARGET_EXECUTABLE
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
 
     type(generation_t) :: initial, changed

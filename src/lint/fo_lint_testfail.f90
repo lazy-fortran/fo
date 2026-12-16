@@ -28,7 +28,7 @@ module fo_lint_testfail
         next_token, skip_blanks
     use fo_lint_failpath, only: failpath_line_exits_nonzero, &
         failpath_line_calls_helper, failpath_load_helpers
-    use fx_string, only: to_lower
+    use fortstd_string, only: to_lower
     implicit none
     private
     public :: testfail_scan_file

@@ -1,5 +1,5 @@
 module stat_memo_parallel_oracle
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_fs, only: fs_sleep_ms
     implicit none
     private
@@ -49,7 +49,7 @@ program test_stat_memo
     use fo_stat_memo, only: memo_hash_file, memo_save, memo_reset, &
         memo_hash_file_for_test
     use fo_test_harness, only: copy_mtime
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_process, only: process_getpid, process_getcwd, process_start_argv_logged, &
         process_poll_pid, process_cancel_pid, process_exit, argv_push
     use fo_fs, only: fs_make_dir, fs_remove_file, fs_remove_tree, fs_sleep_ms, &
@@ -1225,7 +1225,7 @@ subroutine hash_then_mutate(path, hash, ierr)
     !! Return an actual old-version SHA digest after the source has changed.
     !! This runs inside the production pre/post-stat bracket, with no libc
     !! interposition or timing assumptions on either Linux or macOS.
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use stat_memo_io_oracle, only: hash_calls, hash_mutations, hash_errors
     implicit none
     character(len=*), intent(in) :: path

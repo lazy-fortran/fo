@@ -2,7 +2,7 @@ module fo_driver
     !! Capture and retain the exact native fo image for one Gremlin session.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_fs, only: fs_stat
     implicit none
     private

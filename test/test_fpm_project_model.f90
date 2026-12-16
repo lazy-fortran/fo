@@ -10,7 +10,7 @@ program test_fpm_project_model
     use fo_scan, only: MAX_PATH
     use fo_check, only: fo_changed_modules
     use fo_gfortran_build, only: gfortran_selected_test_names
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_fpm_model, only: fpm_model_load
     use fo_project_model, only: model_find_layer
     use fo_project_model, only: project_model_t, model_request_t, &

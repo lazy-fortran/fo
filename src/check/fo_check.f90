@@ -9,7 +9,7 @@ module fo_check
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &
         BACKEND_NONE
     use fo_project_load, only: project_run_affected
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     use fo_cache, only: cache_t, cache_init, cache_lookup, cache_key_for, &
         cache_action_mod_key, hash_mod_file, HASH_LEN
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, is_runner_crash

@@ -13,8 +13,7 @@ module fo_external_modules
     !! distributions, this searches the system module directories for the
     !! declared module file itself and returns the directories that hold one.
 
-    use fx_string, only: to_lower
-
+    use fortstd_string, only: to_lower
     implicit none
     private
 

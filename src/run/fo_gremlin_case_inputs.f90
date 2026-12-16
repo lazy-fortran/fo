@@ -8,8 +8,8 @@ module fo_gremlin_case_inputs
     !! manifests and other global roles) as a widening/global input.
     use fo_cache, only: HASH_LEN
     use fo_fs, only: fs_realpath
-    use fx_hash, only: sha256_string
-    use fx_string, only: string_t, builder_t, builder_append, builder_to_string
+    use fortstd_hash, only: sha256_string
+    use fortstd_string, only: string_t, builder_t
     use fo_input_inventory, only: input_inventory_t, input_entry_t
     use fo_gremlin_generation, only: generation_t
     use fo_project_model, only: name_index_t, index_insert, index_lookup, &
@@ -167,7 +167,7 @@ contains
         call generation_model_roots(generation, project, roots)
         associate (inv => generation%input_inventory)
             allocate (files(inv%entry_count), contents(inv%entry_count))
-            call builder_append(global_inputs, 'fo-case-oracle-v1|'// &
+            call global_inputs%add('fo-case-oracle-v1|'// &
                 generation%toolchain_key//'|'//generation%driver_digest)
             n = 0
             have_oracle = .false.
@@ -198,7 +198,7 @@ contains
         end do
         call model_case_digests(generation%model, generation%units, roots, names, &
             files(1:n), contents(1:n), digests)
-        global = sha256_string(builder_to_string(global_inputs))
+        global = sha256_string(global_inputs%str())
         do k = 1, size(names)
             if (len_trim(digests(k)) == 0) cycle
             generation%oracle_digests(k) = sha256_string(global//digests(k))
@@ -245,7 +245,7 @@ contains
         call generation_model_roots(generation, project, roots)
         associate (inv => generation%input_inventory)
             allocate (files(inv%entry_count), contents(inv%entry_count))
-            call builder_append(global_inputs, 'fo-case-global-v1|'// &
+            call global_inputs%add('fo-case-global-v1|'// &
                 generation%toolchain_key//'|'//generation%driver_digest)
             n = 0
             do i = 1, inv%entry_count
@@ -264,7 +264,7 @@ contains
         end do
         call model_case_digests(generation%model, generation%units, roots, names, &
             files(1:n), contents(1:n), digests)
-        global = sha256_string(builder_to_string(global_inputs))
+        global = sha256_string(global_inputs%str())
         do k = 1, size(names)
             if (len_trim(digests(k)) == 0) cycle
             generation%case_digests(k) = sha256_string(global//digests(k))
@@ -275,12 +275,12 @@ contains
         type(builder_t), intent(inout) :: builder
         type(input_entry_t), intent(in) :: entry
 
-        call builder_append(builder, new_line('a'))
-        call builder_append(builder, trim(entry%root_alias))
-        call builder_append(builder, ':')
-        call builder_append(builder, trim(entry%relative_path))
-        call builder_append(builder, '|')
-        call builder_append(builder, entry_text(entry))
+        call builder%add(new_line('a'))
+        call builder%add(trim(entry%root_alias))
+        call builder%add(':')
+        call builder%add(trim(entry%relative_path))
+        call builder%add('|')
+        call builder%add(entry_text(entry))
     end subroutine append_global_input
 
     function generation_case_digest(generation, name) result(digest)

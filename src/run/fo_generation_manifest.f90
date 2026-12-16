@@ -18,7 +18,7 @@ module fo_generation_manifest
     use fx_immutable_tree, only: immutable_store_put_tree
     use fx_immutable_manifest, only: immutable_entries_canonical, &
         immutable_manifest_serialize
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_input_inventory, only: input_inventory_t, input_root_t, &
         input_entry_t, input_declaration_t, INPUT_FILE, INPUT_DIRECTORY, &

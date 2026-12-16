@@ -19,8 +19,8 @@ module fo_case_filter
     use fo_pattern, only: pattern_t, pattern_compile, pattern_compile_glob, &
         pattern_matches
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_hash, only: sha256_string
-    use fx_string, only: string_t
+    use fortstd_hash, only: sha256_string
+    use fortstd_string, only: string_t
     implicit none
     private
 

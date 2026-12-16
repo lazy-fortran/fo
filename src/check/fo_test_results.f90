@@ -5,7 +5,7 @@ module fo_test_results
     use fo_util, only: json_int, read_text_file_alloc, temporary_root
     use fo_util, only: make_tmpfile
     use fo_fs, only: fs_make_dir, fs_collect_files, fs_stat, fs_remove_file
-    use fx_json_build, only: json_escape_string
+    use fortstd_json_build, only: json_escape_string
     implicit none
     private
     public :: test_result_entry_t, MAX_TEST_RESULTS_ENTRIES

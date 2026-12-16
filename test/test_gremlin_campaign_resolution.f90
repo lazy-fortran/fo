@@ -18,7 +18,7 @@ program test_gremlin_campaign_resolution
         gremlin_lifecycle_append, LIFECYCLE_OK
     use fo_project_model, only: model_init, model_add_target, model_add_case, &
         model_finalize, TARGET_EXECUTABLE, TARGET_LIBRARY
-    use fx_string, only: string_t
+    use fortstd_string, only: string_t
     implicit none
 
     type(generation_t) :: initial, changed

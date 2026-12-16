@@ -1,7 +1,7 @@
 program test_install_help
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
     use, intrinsic :: iso_fortran_env, only: output_unit
-    use fx_hash, only: sha256_file
+    use fortstd_hash, only: sha256_file
     use fo_fs, only: fs_identity, fs_stat, fs_tree_fingerprint, fs_remove_tree, fs_is_windows, fs_find_executable
     use fo_test_harness, only: string_list_t, process_result_t, list_add, run_process
     use fo_test_harness, only: make_scratch, join_path, write_text, make_directory
