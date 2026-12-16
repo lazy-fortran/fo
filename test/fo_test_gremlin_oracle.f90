@@ -5,7 +5,8 @@ module fo_test_gremlin_oracle
     use fo_test_harness, only: make_scratch, join_path, make_directory, write_text
     use fo_test_harness, only: read_text, file_exists, run_process, assert_true
     use fo_test_harness, only: terminate_process_group, set_teardown_hook
-    use fo_fs, only: fs_is_windows
+    use fo_fs, only: fs_is_windows, fs_find_executable
+    use fo_test_harness, only: environment_value
     use fo_test_cli, only: resolve_driver
     use fo_test_json, only: json_value_t, json_parse, json_member, json_string_value
     implicit none
@@ -172,6 +173,15 @@ contains
         deallocate (started_lanes)
     end subroutine stop_started_lanes
 
+    subroutine default_fortran_compiler()
+        character(len=4096) :: gfortran
+        logical :: found
+
+        if (len_trim(environment_value('FC')) > 0) return
+        call fs_find_executable('gfortran', gfortran, found)
+        if (found) call set_env('FC', trim(gfortran))
+    end subroutine default_fortran_compiler
+
     subroutine gremlin_setup(driver, scratch, project, cache, state, capture_counter)
         character(:), allocatable, intent(out) :: driver, scratch, project, cache, state
         character(:), allocatable, optional, intent(out) :: capture_counter
@@ -195,6 +205,9 @@ contains
         call set_env('FO_CACHE_DIR', cache)
         call set_env('FO_GREMLIN_STATE_DIR', state)
         call set_env('FO_JOBS', '1')
+        ! fo hands its gfortran to CMake; a CMake run of the fixture itself must
+        ! use the same compiler, not its own pick such as Homebrew's flang.
+        call default_fortran_compiler()
         ! Outer fixture budgets must not override the fixture children's own budgets.
         call set_env('FO_TEST_TIMEOUT', '')
         call set_env('FO_TEST_WALL_TIMEOUT', '')

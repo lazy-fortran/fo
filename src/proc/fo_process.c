@@ -718,9 +718,29 @@ static void meter_finish(struct run_budget *budget, const struct rusage *usage) 
         budget->peak_rss_kb = peak;
 }
 
+#if defined(__APPLE__)
+/* macOS counterpart of tree_meter: the lifetime peak physical footprint and
+   the bytes written to storage of pid and its descendants. */
+static void tree_meter(pid_t pid, int depth, long long *hwm_kb,
+                       long long *written) {
+    struct rusage_info_v4 info;
+    pid_t children[256];
+    int count;
+
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&info) == 0) {
+        *hwm_kb += (long long)(info.ri_lifetime_max_phys_footprint / 1024);
+        *written += (long long)info.ri_diskio_byteswritten;
+    }
+    if (depth > 64) return;
+    count = proc_listchildpids(pid, children, (int)sizeof(children));
+    for (int i = 0; i < count && i < 256; i++)
+        tree_meter(children[i], depth + 1, hwm_kb, written);
+}
+#endif
+
 static void meter_sample(struct run_budget *budget, pid_t pid) {
     if (budget == NULL) return;
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     {
         long long hwm = 0, written = 0;
         tree_meter(pid, 0, &hwm, &written);
@@ -2103,8 +2123,10 @@ void fo_c_detect_nproc(int *nproc) {
 #if defined(__APPLE__)
 /* /usr/bin/as and /usr/bin/ld are xcrun shims that locate the toolchain on
    every call; a build of 200 sources spends a fifth of its time there. Put
-   the selected toolchain's own bin directory first, so compiler drivers run
-   the same tools directly. */
+   the selected toolchain's own bin directory first in COMPILER_PATH, where
+   the GCC driver looks for as and ld before PATH. PATH itself stays as the
+   user set it: the toolchain directory also holds a cc without the SDK and
+   an ar that would shadow the user's tools. */
 static void configure_darwin_toolchain_path(void) {
     char developer[PATH_MAX], candidate[PATH_MAX], tool[PATH_MAX + 8];
     const char *selected = getenv("DEVELOPER_DIR");
@@ -2122,13 +2144,13 @@ static void configure_darwin_toolchain_path(void) {
         snprintf(candidate, sizeof(candidate), "%s%s", developer, suffixes[i]);
         snprintf(tool, sizeof(tool), "%s/as", candidate);
         if (access(tool, X_OK) != 0) continue;
-        const char *path = getenv("PATH");
+        const char *path = getenv("COMPILER_PATH");
         if (path && strstr(path, candidate) == path) return;
         size_t length = strlen(candidate) + (path ? strlen(path) : 0) + 2;
         char *joined = malloc(length);
         if (!joined) return;
         snprintf(joined, length, "%s%s%s", candidate, path ? ":" : "", path ? path : "");
-        setenv("PATH", joined, 1);
+        setenv("COMPILER_PATH", joined, 1);
         free(joined);
         return;
     }

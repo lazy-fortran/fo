@@ -93,9 +93,12 @@ program test_case_meter_cli
     call assert_true(heavy_listed >= 280000.0d0, &
         'the plan lists the recorded peak of the large case: '//result%stdout)
     inquire (file='/proc/self/io', exist=linux)
-    if (linux .and. .not. on_tmpfs(project)) then
-        call assert_true(heavy_written >= 8.0d6, &
-            'the case that writes 8 MB reports those bytes: '//result%stdout)
+    ! Fortran evaluates both operands of .and., so on_tmpfs stays inside.
+    if (linux) then
+        if (.not. on_tmpfs(project)) then
+            call assert_true(heavy_written >= 8.0d6, &
+                'the case that writes 8 MB reports those bytes: '//result%stdout)
+        end if
     end if
 
     call write_text(join_path(project, 'fpm.toml'), 'name = "meter"'//nl// &
