@@ -315,6 +315,9 @@ contains
         character(:), allocatable :: target, digest
         character(len=4096) :: evidence_dir
         character(:), allocatable :: evidence_copy
+        ! gfortran <= 16 would pass [character(len=4096) :: target, ...] with
+        ! the length of target and overflow it (GCC PR85547).
+        character(len=4096) :: copy_args(2)
         type(process_result_t) :: inspected
         integer :: env_status
 
@@ -340,9 +343,8 @@ contains
         if (env_status /= 0 .or. len_trim(evidence_dir) == 0 .or. len(digest) /= 64) &
             return
         evidence_copy = join_path(trim(evidence_dir), 'failed-exec-' // digest)
-        call run_external('/bin/cp', &
-            words([character(len=4096) :: target, evidence_copy]), &
-            scratch, inspected)
+        copy_args = [character(len=4096) :: target, evidence_copy]
+        call run_external('/bin/cp', words(copy_args), scratch, inspected)
         call assert_process_ok(inspected, 'retain exact failed publication image')
     end subroutine describe_launch_failure
 
