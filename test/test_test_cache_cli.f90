@@ -17,7 +17,8 @@ program test_test_cache_cli
     !!    digest it ran under, the CHANGED cases and the targets built;
     !!    a listed case that could not be built is in it with the build
     !!    log, an empty list runs nothing, a changed case is reported in
-    !!    one partition and an unknown name is an error object.
+    !!    one partition and an unknown name is an error object;
+    !!  - an executable without a listing protocol gets no cached case list.
     !! Runs the driver named by FO.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, read_text
@@ -87,7 +88,7 @@ contains
 
     subroutine check_case_list()
         type(process_result_t) :: result
-        type(string_list_t) :: arguments, private_tmp
+        type(string_list_t) :: arguments, private_tmp, finder
         character(:), allocatable :: listed, plan, digest_a, digest_b, digest_c
         character(:), allocatable :: digest_d, tmp
         integer :: a0, b0, c0, part
@@ -234,6 +235,16 @@ contains
         call fo_test([character(len=256) :: '--json=full', '--cases', plan], result)
         call assert_contains(result%stdout, '"error":"unknown test: no_such_case"', &
             'an unknown case is a JSON error: '//result%stdout//result%stderr)
+
+        ! The cases are plain programs: listing finds no protocol and runs
+        ! nothing, so no case list is cached beside them.
+        call list_add(finder, 'find')
+        call list_add(finder, project)
+        call list_add(finder, '-name')
+        call list_add(finder, '*.fo-cases')
+        call run_process(finder, project, result)
+        call assert_equal_string(trim(result%stdout), '', &
+            'no case list is cached for an executable without a protocol')
     end subroutine check_case_list
 
     subroutine check_named_driver()

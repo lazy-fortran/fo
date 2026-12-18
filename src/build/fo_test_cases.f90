@@ -18,8 +18,9 @@ module fo_test_cases
     !! listing. Their executables stay one case, or implement the fo protocol.
     !!
     !! An executable without a protocol, or whose listing fails, is one case
-    !! with a reason. The list is cached beside the executable, keyed by its
-    !! content digest, so listing runs once per build of the executable.
+    !! with a reason. A list that came from running the executable is cached
+    !! beside it, keyed by its content digest, so listing runs once per build
+    !! of the executable.
     use fortstd_string, only: string_t
     use fo_cache, only: HASH_LEN
     use fo_fs, only: fs_rename
@@ -147,7 +148,10 @@ contains
             call list_testdrive(bin, cwd, listing)
         end if
         if (size(listing%names) == 0) listing%adapter = ADAPTER_NONE
-        call cache_write(sidecar, digest, listing)
+        ! Only a listing that ran an executable is worth keeping. Without a
+        ! protocol nothing ran, and a test command may be a script in the
+        ! source tree, where a hidden file would be left behind.
+        if (listing%adapter /= ADAPTER_NONE) call cache_write(sidecar, digest, listing)
     end subroutine case_list
 
     function marker(reversed) result(text)
