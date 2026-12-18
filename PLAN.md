@@ -37,6 +37,19 @@ test-only build scope. `test_gremlin_execution_view` exercises the production
 generation command and independently runs the copied application;
 `test_targeted_materialization_cli` checks named-test selection.
 
+## Remote tier of the compile cache
+
+A local compile-cache miss can ask an HTTP store (`FO_REMOTE_CACHE`, see
+[doc/user/cache.md](doc/user/cache.md#remote-store)) and a writing build uploads
+what it compiles. `test_remote_cache_cli` covers the store as a directory and,
+with a stand-in for curl, token scope, checksum refusal, a rejecting store and,
+with `FO_CACHE_RELOCATABLE=1`, a copy of an fpm project at another path that
+compiles nothing. Limits: checkouts at different paths share only with that
+variable set on reader and writer, and then not test programs and the other
+path-bound actions of the section below; results with a path-bound key are
+uploaded although no other checkout can use them; one sh and curl per lookup;
+serial uploads; only the `shared` namespace is read.
+
 ## Relocatable fpm compile keys (2026-11-11)
 
 - With `FO_CACHE_RELOCATABLE=1`, gfortran compiles the library and program
