@@ -155,6 +155,18 @@ contains
                 return
             end if
             dep_dir = trim(root)//'/build/dependencies/'//trim(dep%name)
+            ! Where two packages pin one dependency apart, the first declaration
+            ! wins, as in fpm: acquiring the later one too replaced the checkout,
+            ! and the next run (the hook's offline build) found it moved again.
+            if (trim(package_dir) /= trim(root)) then
+                do i = 1, n_visited
+                    if (trim(visited(i)) == 'git:'//trim(dep%name)) return
+                end do
+            end if
+            if (n_visited < size(visited)) then
+                n_visited = n_visited + 1
+                visited(n_visited) = 'git:'//trim(dep%name)
+            end if
             call acquire_git_checkout(dep, package_dir, package_key, dep_dir, ierr)
             if (ierr /= 0) return
             call acquire_package(trim(dep_dir), root, .false., visited, &

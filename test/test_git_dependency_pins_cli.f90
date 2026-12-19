@@ -68,6 +68,21 @@ program test_git_dependency_pins_cli
     call fo('update')
     call probe('43', 'fo update resolves a rev pin')
 
+    ! Two packages pin the provider apart: the first declaration wins, as in
+    ! fpm, and a second build needs no clone, even with the provider gone.
+    call two_pins('first', commit2)
+    call two_pins('second', commit3)
+    call write_text(join_path(consumer, 'fpm.toml'), 'name = "pin_probe"' // new_line('a') // &
+        '[dependencies]' // new_line('a') // 'first = { path = "first" }' // new_line('a') // &
+        'second = { path = "second" }' // new_line('a'))
+    call remove_tree(join_path(consumer, 'build'))
+    call remove_tree(cache)
+    call fo('build')
+    call probe('42', 'of two pins of one dependency the first declared wins')
+    call remove_tree(bare)
+    call fo('build')
+    call probe('42', 'and building again needs no clone')
+
     call remove_tree(scratch)
     call finish_assertions()
 
@@ -82,6 +97,19 @@ contains
         call fo('build')
         call probe(expected, label // ' pin builds the pinned content on a clean cache')
     end subroutine expect_pin
+
+    subroutine two_pins(name, commit)
+        !! A package `name` beside the consumer that pins the provider at `commit`.
+        character(len=*), intent(in) :: name, commit
+
+        call write_text(join_path(consumer, name // '/fpm.toml'), 'name = "' // name // '"' // &
+            new_line('a') // '[dependencies]' // new_line('a') // &
+            'pin_provider = { git = "file://' // bare // '", rev = "' // commit // '" }' // &
+            new_line('a'))
+        call write_text(join_path(consumer, name // '/src/' // name // '_m.f90'), &
+            'module ' // name // '_m' // new_line('a') // 'end module ' // name // '_m' // &
+            new_line('a'))
+    end subroutine two_pins
 
     subroutine write_manifest(selector)
         character(len=*), intent(in) :: selector
