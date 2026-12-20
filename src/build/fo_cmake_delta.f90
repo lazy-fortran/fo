@@ -10,10 +10,14 @@ module fo_cmake_delta
     !! TEST, add_dependencies, and project commands the caller declares).
     !! Such an edit cannot change an existing target or test except through
     !! configure-time enumeration of all targets or tests, whose consumers
-    !! callers keep (model_affected). Every other edit, including any edit
-    !! inside a function or macro body, a removed command, a changed
-    !! argument, a fixture setup or cleanup property or an unparsable file,
-    !! is not a registration and widens the selection.
+    !! callers keep (model_affected). An edit may also append literal source
+    !! paths to an existing add_executable, add_library or target_sources;
+    !! callers accept it only when each appended source is new and provides
+    !! no module another unit provides, so that the module-use and link
+    !! closures of the changed sources capture its effect. Every other edit,
+    !! including any edit inside a function or macro body, a removed command,
+    !! another changed argument, a fixture setup or cleanup property or an
+    !! unparsable file, is not a registration and widens the selection.
     !!
     !! Tests and targets are returned as name templates in which '*' stands
     !! for any text: a superset of the names the edit creates.
@@ -28,11 +32,14 @@ module fo_cmake_delta
         !! Changed build descriptions (relative to the project root) whose
         !! edits only register tests and targets, and the name templates of
         !! the tests and targets those edits create. scripts: changed *.cmake
-        !! files that no listfile includes, read only by `cmake -P`.
-        type(string_t), allocatable :: paths(:), tests(:), targets(:), scripts(:)
+        !! files that no listfile includes, read only by `cmake -P`. sources:
+        !! the new sources (relative to the project root) that those edits
+        !! append to existing targets.
+        type(string_t), allocatable :: paths(:), tests(:), targets(:), scripts(:), &
+            sources(:)
     end type cmake_delta_t
 
-    integer, parameter :: KEPT = 0, INSERTED = 1, MODIFIED = 2
+    integer, parameter :: KEPT = 0, INSERTED = 1, MODIFIED = 2, APPENDED = 3
     integer, parameter :: KIND_TEST = 1, KIND_TARGET = 2
     !! Largest middle section (old x new commands) the alignment compares.
     integer, parameter :: MAX_CELLS = 25000000
@@ -50,21 +57,24 @@ module fo_cmake_delta
 contains
 
     subroutine cmake_registration_delta(old_text, new_text, commands, tests, &
-            targets, ok, reason, context)
+            targets, ok, reason, context, sources)
         !! ok: the edit from old_text to new_text only registers tests and
         !! targets; tests and targets hold their name templates. Otherwise
         !! reason says which command prevents it. commands are project
         !! commands whose first argument names a test the edit creates and
         !! which change only that test. context holds the other CMake files
         !! of the project, whose commands must not name what the edit creates.
+        !! sources: the source paths, as written, that the edit appends to
+        !! existing targets; without it such an edit is no registration.
         character(len=*), intent(in) :: old_text, new_text
         type(string_t), intent(in) :: commands(:)
         type(string_t), allocatable, intent(out) :: tests(:), targets(:)
         logical, intent(out) :: ok
         character(len=:), allocatable, intent(out) :: reason
         type(string_t), intent(in), optional :: context(:)
+        type(string_t), allocatable, intent(out), optional :: sources(:)
         type(command_t), allocatable :: old(:), new(:)
-        type(string_t), allocatable :: added(:)
+        type(string_t), allocatable :: added(:), new_sources(:)
         type(creation_t), allocatable :: made(:)
         integer, allocatable :: status(:), offsets(:), stack(:)
         logical, allocatable :: fresh(:), wild(:)
@@ -73,7 +83,8 @@ contains
         integer :: j, k, top, opener, item
         logical :: parsed
 
-        allocate(tests(0), targets(0), made(0), added(0), offsets(0))
+        allocate(tests(0), targets(0), made(0), added(0), offsets(0), new_sources(0))
+        if (present(sources)) allocate(sources(0))
         ok = .false.
         reason = ''
         call parse_commands(old_text, old, parsed)
@@ -82,8 +93,12 @@ contains
             reason = 'cannot parse the CMake commands'
             return
         end if
-        call align(old, new, status, added, offsets, reason)
+        call align(old, new, status, added, offsets, new_sources, reason)
         if (len(reason) > 0) return
+        if (size(new_sources) > 0 .and. .not. present(sources)) then
+            reason = 'edit appends sources to an existing target'
+            return
+        end if
 
         ! Context of each new command: commands inserted or executed by an
         ! inserted or extended loop are fresh; wild ones have no old instance.
@@ -105,7 +120,7 @@ contains
                 top = top - 1
                 cycle
             end select
-            fresh(j) = status(j) /= KEPT
+            fresh(j) = status(j) == INSERTED .or. status(j) == MODIFIED
             wild(j) = status(j) == INSERTED
             do k = 1, top
                 if (new(stack(k))%name /= 'foreach') cycle
@@ -113,7 +128,11 @@ contains
                 if (status(stack(k)) /= KEPT) fresh(j) = .true.
                 if (status(stack(k)) == INSERTED) wild(j) = .true.
             end do
-            if (fresh(j)) then
+            if (fresh(j) .and. status(j) == APPENDED) then
+                reason = 'edit appends sources inside a changed loop'
+                return
+            end if
+            if (fresh(j) .or. status(j) == APPENDED) then
                 do k = 1, top
                     select case (new(stack(k))%name)
                     case ('function', 'macro')
@@ -187,6 +206,7 @@ contains
                 end do
             end do
         end if
+        if (present(sources)) sources = new_sources
         ok = .true.
 
     contains
@@ -372,14 +392,16 @@ contains
 
     end subroutine cmake_registration_delta
 
-    subroutine align(old, new, status, added, offsets, reason)
-        !! status(j) of each new command: KEPT, INSERTED or MODIFIED (a
+    subroutine align(old, new, status, added, offsets, new_sources, reason)
+        !! status(j) of each new command: KEPT, INSERTED, MODIFIED (a
         !! literal foreach whose old items are a subsequence of its new items;
-        !! its new items are added(offsets(j)+1:) up to the next MODIFIED).
-        !! reason is set when an old command is removed or changed otherwise.
+        !! its new items are added(offsets(j)+1:) up to the next MODIFIED) or
+        !! APPENDED (a source list with literal sources appended to it, which
+        !! new_sources collects). reason is set when an old command is removed
+        !! or changed otherwise.
         type(command_t), intent(in) :: old(:), new(:)
         integer, allocatable, intent(out) :: status(:), offsets(:)
-        type(string_t), allocatable, intent(inout) :: added(:)
+        type(string_t), allocatable, intent(inout) :: added(:), new_sources(:)
         character(len=:), allocatable, intent(inout) :: reason
         integer, allocatable :: lcs(:, :), old_hash(:), new_hash(:), gap_old(:), gap_new(:)
         integer :: m, n, p, s, mo, mn, a, b, n_old, n_new
@@ -466,7 +488,8 @@ contains
 
         subroutine close_gap()
             !! Each removed old command must be a literal foreach that a new
-            !! foreach of the same gap extends.
+            !! foreach of the same gap extends, or a source list that a new
+            !! command of the same gap appends literal sources to.
             integer :: d, i, from
             type(string_t), allocatable :: old_items(:), new_items(:), extra(:)
             logical :: literal
@@ -474,10 +497,26 @@ contains
             from = 1
             do d = 1, n_old
                 associate (o => old(gap_old(d)))
-                    if (o%name /= 'foreach') then
+                    select case (o%name)
+                    case ('foreach')
+                    case ('add_executable', 'add_library', 'target_sources')
+                        do i = from, n_new
+                            if (.not. appends(o, new(gap_new(i)))) cycle
+                            status(gap_new(i)) = APPENDED
+                            new_sources = [new_sources, &
+                                new(gap_new(i))%args(size(o%args) + 1:)]
+                            from = i + 1
+                            exit
+                        end do
+                        if (i > n_new) then
+                            reason = 'edit removes or changes '//o%name
+                            return
+                        end if
+                        cycle
+                    case default
                         reason = 'edit removes or changes '//o%name
                         return
-                    end if
+                    end select
                     call loop_items(o, old_items, literal)
                     if (.not. literal) then
                         reason = 'edit changes a foreach without literal items'
@@ -509,6 +548,24 @@ contains
         end subroutine close_gap
 
     end subroutine align
+
+    logical function appends(old, new) result(yes)
+        !! new is old with literal paths appended to its arguments. Only an
+        !! append keeps every old argument in its role (a library type or a
+        !! target_sources scope keyword).
+        type(command_t), intent(in) :: old, new
+        integer :: k, n
+
+        n = size(old%args)
+        yes = .false.
+        if (new%name /= old%name .or. n < 2 .or. size(new%args) <= n) return
+        if (new%key(1:len(old%key) - 1) /= old%key(1:len(old%key) - 1)) return
+        do k = n + 1, size(new%args)
+            if (len(new%args(k)%s) == 0) return
+            if (scan(new%args(k)%s, '$;<>') > 0) return
+        end do
+        yes = .true.
+    end function appends
 
     subroutine loop_items(command, items, literal)
         !! Items of foreach(var item...) or foreach(var IN ITEMS item...).

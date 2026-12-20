@@ -4,7 +4,8 @@ program test_cmake_delta
     !! returns cover every test and target the edit creates. The edits follow
     !! the shapes of real test registrations: appended foreach items (outer
     !! and nested loops), literal add_test blocks, new executables inside an
-    !! if block and new nested loops.
+    !! if block and new nested loops, and new sources appended to an existing
+    !! target, which a caller that accepts them receives as written.
     use fortstd_string, only: string_t
     use fo_cmake_delta, only: cmake_registration_delta, cmake_template_matches
     use fo_test_harness, only: assert_true, finish_assertions
@@ -113,6 +114,26 @@ program test_cmake_delta
             'add_test(NAME island_tail COMMAND test_island tail)'//nl// &
             'label_test(island_tail fast CLASSES mhd)'), &
         [string_t('label_test')], 'island_tail', 'island_decimal')
+
+    call appends('new source appended to a library with a new test', &
+        edit('add_executable(test_island test/test_island.f90'//nl// &
+            '    test/support/leaves.f90)', &
+            'add_executable(test_island test/test_island.f90'//nl// &
+            '    test/support/leaves.f90 test/support/wells.f90)'//nl// &
+            'add_test(NAME island_wells COMMAND test_island wells)'), &
+        'test/support/wells.f90', 'island_wells')
+    call appends('sources appended to a library', &
+        edit('add_library(core src/core.f90)', &
+            'add_library(core src/core.f90 src/more.f90 src/c_shim.c)'), &
+        'src/more.f90 src/c_shim.c', '')
+    call appends_not('source inserted before the library sources', &
+        edit('add_library(core src/core.f90)', 'add_library(core src/more.f90 src/core.f90)'))
+    call appends_not('appended source named by a variable', &
+        edit('add_library(core src/core.f90)', 'add_library(core src/core.f90 ${MORE})'))
+    call appends_not('source appended in every iteration of an extended loop', &
+        edit('foreach(t alpha beta)'//nl//'    add_executable(unit_${t} test/unit_${t}.f90)', &
+            'foreach(t alpha beta gamma)'//nl// &
+            '    add_executable(unit_${t} test/unit_${t}.f90 test/extra.f90)'))
 
     ! Edits that must widen.
     call widens('dependency pin changed', &
@@ -247,6 +268,44 @@ contains
             [string_t(other)])
         call assert_true(.not. ok, label//': widens')
     end subroutine widens_in_context
+
+    subroutine appends(label, new_text, sources, created)
+        !! A registration that also appends the given new sources; without
+        !! a caller that accepts them, the edit widens.
+        character(len=*), intent(in) :: label, new_text, sources, created
+        type(string_t), allocatable :: tests(:), made(:), got(:), words(:)
+        character(len=:), allocatable :: reason
+        logical :: ok
+        integer :: k
+
+        call cmake_registration_delta(base, new_text, none, tests, made, ok, reason, &
+            sources=got)
+        call assert_true(ok, label//': is a registration ('//reason//')')
+        if (.not. ok) return
+        call split_words(sources, words)
+        call assert_true(size(got) == size(words), label//': appends each source')
+        do k = 1, min(size(got), size(words))
+            call assert_true(got(k)%s == words(k)%s, label//': appends '//words(k)%s)
+        end do
+        call split_words(created, words)
+        do k = 1, size(words)
+            call assert_true(matches(tests, words(k)%s), &
+                label//': selects created test '//words(k)%s)
+        end do
+        call widens(label//' without a source-accepting caller', new_text)
+    end subroutine appends
+
+    subroutine appends_not(label, new_text)
+        character(len=*), intent(in) :: label, new_text
+        type(string_t), allocatable :: tests(:), made(:), got(:)
+        character(len=:), allocatable :: reason
+        logical :: ok
+
+        call cmake_registration_delta(base, new_text, none, tests, made, ok, reason, &
+            sources=got)
+        call assert_true(.not. ok, label//': widens')
+        call assert_true(len(reason) > 0, label//': says why')
+    end subroutine appends_not
 
     logical function matches(templates, name)
         type(string_t), intent(in) :: templates(:)

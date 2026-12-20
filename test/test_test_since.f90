@@ -45,6 +45,7 @@ program test_test_since
 
     call pin_bump()
     call cmake_pin_bump()
+    call cmake_appended_source()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -170,6 +171,60 @@ contains
         call assert_not_contains(result%stdout//result%stderr, 'affected selection widened', &
             'a CMake pin bump does not widen')
     end subroutine cmake_pin_bump
+
+    subroutine cmake_appended_source()
+        !! A new module source appended to an existing library with a new
+        !! test that uses it, as MILCA adds a stage: the new test is selected
+        !! without widening. Appending a source that already existed widens.
+        project = join_path(scratch, 'cmake-append')
+        call write_text(join_path(project, '.gitignore'), 'build/'//nl)
+        call module_source('a', 1)
+        call module_source('b', 2)
+        call test_source('a', 1)
+        call test_source('b', 2)
+        call append_lists('', '')
+        call git([character(len=32) :: 'init', '-q'])
+        call git([character(len=32) :: 'add', '-A'])
+        call git([character(len=32) :: 'commit', '-qm', 'Base'])
+        call module_source('c', 3)
+        call test_source('c', 3)
+        call append_lists(' src/c.f90', 'c')
+        call git([character(len=32) :: 'add', '-A'])
+        call git([character(len=32) :: 'commit', '-qm', 'Stage c'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_process_ok(result, 'fo test --since lists after an appended source')
+        call assert_contains(result%stdout, 'test_c', 'the new test is selected')
+        call assert_not_contains(result%stdout, 'test_a', &
+            'a test not using the appended module is not')
+        call assert_not_contains(result%stdout//result%stderr, 'affected selection widened', &
+            'an appended new source does not widen')
+
+        call module_source('d', 4)
+        call git([character(len=32) :: 'add', '-A'])
+        call git([character(len=32) :: 'commit', '-qm', 'Unlisted d'])
+        call append_lists(' src/c.f90 src/d.f90', 'c')
+        call git([character(len=32) :: 'commit', '-qam', 'List d'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_contains(result%stdout//result%stderr, 'affected selection widened', &
+            'appending a source that existed before widens')
+    end subroutine cmake_appended_source
+
+    subroutine append_lists(sources, extra)
+        character(len=*), intent(in) :: sources, extra
+        character(:), allocatable :: text
+        text = 'cmake_minimum_required(VERSION 3.20)'//nl// &
+            'project(app LANGUAGES Fortran)'//nl//'enable_testing()'//nl// &
+            'add_library(core src/a.f90 src/b.f90'//sources//')'//nl// &
+            'foreach(t a b)'//nl// &
+            '    add_executable(test_${t} test/test_${t}.f90)'//nl// &
+            '    target_link_libraries(test_${t} PRIVATE core)'//nl// &
+            '    add_test(NAME test_${t} COMMAND test_${t})'//nl//'endforeach()'//nl
+        if (len(extra) > 0) text = text// &
+            'add_executable(test_'//extra//' test/test_'//extra//'.f90)'//nl// &
+            'target_link_libraries(test_'//extra//' PRIVATE core)'//nl// &
+            'add_test(NAME test_'//extra//' COMMAND test_'//extra//')'//nl
+        call write_text(join_path(project, 'CMakeLists.txt'), text)
+    end subroutine append_lists
 
     subroutine cmake_lists(dep, rev)
         character(len=*), intent(in) :: dep, rev

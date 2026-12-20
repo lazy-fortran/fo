@@ -416,7 +416,11 @@ fo test --cases FILE|- [--rerun] [--junit PATH]
   command maps to no target is affected by any relevant change. A changed
   build description (`fpm.toml`, `CMakeLists.txt`, `*.cmake`, CMake presets),
   a changed Fortran/C source that belongs to no target, or a missing Git
-  baseline widens to the whole selection; fo prints why. Other files
+  baseline widens to the whole selection; fo prints why. A CMake listfile edit
+  that only registers new tests and targets, or appends new sources that
+  define no module another file defines to an existing target, does not
+  widen: it affects the cases it creates and the cases whose closures reach
+  the new sources. Other files
   (documentation, undeclared data) affect nothing. `--list` shows the reason
   per case; nothing affected prints `no affected tests` and exits 0.
 
