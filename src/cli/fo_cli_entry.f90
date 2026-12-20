@@ -411,6 +411,8 @@ contains
             write (output_unit, '(a)') '  lint --no-safety         skip the safe-profile checks'
             write (output_unit, '(a)') '  lint --library-roots     public module procedures as entry points'
             write (output_unit, '(a)') '  lint --unsafe-inventory  marked and unmarked unsafe sites per kind'
+            write (output_unit, '(a)') '  lint --possible=CODES    also report possible findings 802,804,...'
+            write (output_unit, '(a)') '  lint --all               report every possible finding'
             write (output_unit, '(a)') '  lint --guard [BASE]      weakened contracts, new unsafe markers since BASE'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
@@ -2223,6 +2225,7 @@ contains
             character(len=:), allocatable :: text, deep_report, tail, err_text, normalized
             integer :: exitcode
             logical :: ok, deep, fix, json_mode, safety, roots, inventory
+            character(len=:), allocatable :: possible
 
             if (has_arg('--guard')) then
                 call run_guard()
@@ -2233,6 +2236,8 @@ contains
             safety = .not. has_arg('--no-safety')
             roots = has_arg('--library-roots')
             inventory = has_arg('--unsafe-inventory')
+            possible = ''
+            if (has_arg('--all')) possible = 'all'
             json_mode = has_arg('--json') .or. has_arg('--json=compact') .or. &
                 has_arg('--json=full')
             allocate (selected(max(0, nargs - 1)))
@@ -2252,9 +2257,14 @@ contains
                 call get_command_argument(i, argument)
                 select case (trim(argument))
                 case ('--deep', '--fix', '--json', '--json=compact', '--json=full', &
-                      '--no-safety', '--library-roots', '--unsafe-inventory')
+                      '--no-safety', '--library-roots', '--unsafe-inventory', '--all')
                     cycle
                 case default
+                    if (index(argument, '--possible=') == 1) then
+                        if (possible /= 'all') possible = possible//','// &
+                            trim(argument(len('--possible=') + 1:))
+                        cycle
+                    end if
                     if (len_trim(argument) == 0) then
                         write (error_unit, '(a)') 'fo lint: empty source argument'
                         call process_exit(2)
@@ -2286,7 +2296,7 @@ contains
                 call process_exit(2)
             end if
             call command_lint('.', selected(:n_selected), deep, fix, json_mode, text, &
-                deep_report, tail, err_text, exitcode, safety, roots, inventory)
+                deep_report, tail, err_text, exitcode, safety, roots, inventory, possible)
             if (len(text) > 0) write (output_unit, '(a)', advance='no') text
             if (len(deep_report) > 0) call lint_deep_print(deep_report)
             call emit_command(tail, err_text, exitcode)
