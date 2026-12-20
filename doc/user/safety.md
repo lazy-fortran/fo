@@ -31,6 +31,16 @@ subroutine bump()
 end subroutine bump
 ```
 
+Contracts are comments as well, checked by the analysis and, when it cannot
+decide them, by z3 if it is on `PATH`:
+
+```fortran
+subroutine solve(m, lda, a)
+    !$fo require(lda >= max(1, m))
+```
+
+A violated contract is an error (817), an unproven one a warning (818).
+
 The kinds are `ffi` (C interoperability), `pointer`, `global` (unprotected
 mutable module state) and `omp` (a parallel region whose safety is not
 provable). `--unsafe-inventory` reports the markers and the sites that would
