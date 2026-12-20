@@ -1,0 +1,97 @@
+program test_lint_safety_cli
+    !! `fo lint` checks a project file by file in module dependency order:
+    !! a module allocatable that a program uses before any call allocates it
+    !! on every path is reported at the call with its call chain, a definite
+    !! finding fails the run, and the unsafe inventory counts markers.
+    use fo_test_harness, only: string_list_t, process_result_t, list_add
+    use fo_test_harness, only: make_scratch, make_directory, join_path, write_text
+    use fo_test_harness, only: assert_equal_integer, assert_contains, &
+        assert_not_contains, finish_assertions
+    use fo_test_cli, only: resolve_driver, run_fo
+    implicit none
+
+    character(len=1), parameter :: nl = new_line('a')
+    character(:), allocatable :: driver, scratch, project, cache
+    type(process_result_t) :: result
+
+    call resolve_driver(driver)
+    call make_scratch('fo-lint-safety-cli', scratch)
+    project = join_path(scratch, 'project')
+    cache = join_path(scratch, 'cache')
+    call make_directory(join_path(project, 'src'))
+    call make_directory(join_path(project, 'app'))
+    call write_text(join_path(project, 'fpm.toml'), 'name = "safety_oracle"'//nl)
+    call write_text(join_path(project, 'src/fields.f90'), &
+        'module fields'//nl// &
+        '    implicit none'//nl// &
+        '    real, allocatable :: m_e(:)'//nl// &
+        'contains'//nl// &
+        '    subroutine alloc_fields(n)'//nl// &
+        '        integer, intent(in) :: n'//nl// &
+        '        allocate (m_e(n))'//nl// &
+        '    end subroutine alloc_fields'//nl// &
+        'end module fields'//nl)
+    call write_text(join_path(project, 'src/physics.f90'), &
+        'module physics'//nl// &
+        '    use fields, only: m_e, alloc_fields'//nl// &
+        '    implicit none'//nl// &
+        'contains'//nl// &
+        '    subroutine update(ideal)'//nl// &
+        '        logical, intent(in) :: ideal'//nl// &
+        '        !$fo unsafe(global): fields are shared by design'//nl// &
+        '        if (.not. ideal) call alloc_fields(8)'//nl// &
+        '        m_e = 0.0'//nl// &
+        '    end subroutine update'//nl// &
+        'end module physics'//nl)
+    call write_text(join_path(project, 'app/main.f90'), &
+        'program main'//nl// &
+        '    use physics, only: update'//nl// &
+        '    implicit none'//nl// &
+        '    logical :: ideal'//nl// &
+        '    read (*, *) ideal'//nl// &
+        '    call update(ideal)'//nl// &
+        'end program main'//nl)
+
+    call lint([character(len=32) :: 'lint'])
+    call assert_contains(result%stdout, 'main.f90:6:5: warning [802 allocation] m_e may &
+        &not be allocated when update uses it at physics.f90:9 (call chain main > &
+        &update)', 'whole-program finding at the call with its chain')
+    call assert_contains(result%stdout, '0 safety error(s), 1 safety warning(s)', &
+        'summary line')
+    call assert_equal_integer(result%exit_code, 0, 'possible findings do not fail')
+
+    call lint([character(len=32) :: 'lint', '--no-safety'])
+    call assert_not_contains(result%stdout, '802', 'safety checks can be skipped')
+
+    call lint([character(len=32) :: 'lint', '--unsafe-inventory'])
+    call assert_contains(result%stdout, 'global        1               1', &
+        'one marked and one unmarked procedure writing module state')
+    call assert_contains(result%stdout, 'fields are shared by design', &
+        'inventory lists the reason')
+
+    call write_text(join_path(project, 'app/main.f90'), &
+        'program main'//nl// &
+        '    use fields, only: m_e'//nl// &
+        '    implicit none'//nl// &
+        '    m_e = 1.0'//nl// &
+        'end program main'//nl)
+    call lint([character(len=32) :: 'lint'])
+    call assert_contains(result%stdout, 'main.f90:4:5: error [801 allocation] m_e is &
+        &assigned but not allocated', 'definite finding in the program')
+    call assert_equal_integer(result%exit_code, 1, 'a definite finding fails')
+    call finish_assertions()
+
+contains
+
+    subroutine lint(words)
+        character(len=*), intent(in) :: words(:)
+        type(string_list_t) :: arguments
+        integer :: k
+
+        do k = 1, size(words)
+            call list_add(arguments, trim(words(k)))
+        end do
+        call run_fo(driver, arguments, project, cache, result)
+    end subroutine lint
+
+end program test_lint_safety_cli

@@ -1,0 +1,37 @@
+# Safety checks
+
+`fo lint` runs FortFront's static safety analysis over every project source in
+module dependency order. Each file reads the summaries of the modules it uses,
+so a program is checked from its entry point through all its calls. Results are
+cached by file content, the summaries read and the fo executable. The design,
+the diagnostic codes and the Rust and Go comparison are in FortFront's
+[safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
+gfortran, flang or ifx build the code as before; directives are comments.
+
+```text
+app/main.f90:6:5: warning [802 allocation] m_e may not be allocated when update uses it at physics.f90:9 (call chain main > update)
+0 safety error(s), 1 safety warning(s)
+```
+
+| Option | Effect |
+| --- | --- |
+| (default) | definite findings are errors and fail `fo lint`; possible findings are warnings |
+| `--no-safety` | skip the safety checks |
+| `--library-roots` | public module procedures are also entry points |
+| `--unsafe-inventory` | count marked and unmarked unsafe sites per kind, with reasons |
+| `--json` | findings under `"safety"` |
+
+Code that is safe only by an argument the analysis cannot make carries a marker
+with a mandatory reason, like a Rust `SAFETY:` comment:
+
+```fortran
+subroutine bump()
+    !$fo unsafe(global): counter shared by design, called outside parallel regions
+    hits = hits + 1
+end subroutine bump
+```
+
+The kinds are `ffi` (C interoperability), `pointer`, `global` (unprotected
+mutable module state) and `omp` (a parallel region whose safety is not
+provable). `--unsafe-inventory` reports the markers and the sites that would
+still need one.
