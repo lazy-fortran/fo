@@ -14,7 +14,7 @@ fo verify                  static checks, build, tests, lint, format check
 fo check --json=compact    one bounded JSON object with build and test status
 fo changed                 changed modules and their reverse dependents
 fo graph [--dot]           module dependency graph
-fo lint                    native source checks and compiler warnings
+fo lint                    native source checks, compiler warnings, safety
 fo fmt [--check]           format sources or check formatting
 fo clean [--cache]         remove the build tree (and the shared cache)
 fo install [--prefix DIR]  install release builds of the applications
@@ -51,6 +51,7 @@ owner's final state and diagnostic.
 - [fpm and CMake projects](fpm-compatibility.md): supported manifest features
 - [Cache, parallelism and linking](cache.md)
 - [Documentation sites](documentation.md): `fo doc` and GitHub Pages
+- [Safety checks](safety.md): `fo lint` safe profile and unsafe inventory
 
 ## Related projects
 

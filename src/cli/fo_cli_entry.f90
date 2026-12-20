@@ -405,9 +405,12 @@ contains
             write (output_unit, '(a)') '  fmt --check  check formatting without modifying files'
             write (output_unit, '(a)') '  watch      rebuild on file changes (shared provider)'
             write (output_unit, '(a)') '  watch --fmt  auto-format changed files before rebuild'
-            write (output_unit, '(a)') '  lint       unused imports + gfortran warnings'
+            write (output_unit, '(a)') '  lint       unused imports, gfortran warnings, safety checks'
             write (output_unit, '(a)') '  lint --json  lint results as JSON'
             write (output_unit, '(a)') '  lint --fix   remove unused imports in place'
+            write (output_unit, '(a)') '  lint --no-safety         skip the safe-profile checks'
+            write (output_unit, '(a)') '  lint --library-roots     public module procedures as entry points'
+            write (output_unit, '(a)') '  lint --unsafe-inventory  marked and unmarked unsafe sites per kind'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
             write (output_unit, '(a)') '  update     re-fetch git/registry dependencies on the next build'
@@ -2218,10 +2221,13 @@ contains
             character(len=4096) :: resolved, cwd
             character(len=:), allocatable :: text, deep_report, tail, err_text, normalized
             integer :: exitcode
-            logical :: ok, deep, fix, json_mode
+            logical :: ok, deep, fix, json_mode, safety, roots, inventory
 
             deep = has_arg('--deep')
             fix = has_arg('--fix')
+            safety = .not. has_arg('--no-safety')
+            roots = has_arg('--library-roots')
+            inventory = has_arg('--unsafe-inventory')
             json_mode = has_arg('--json') .or. has_arg('--json=compact') .or. &
                 has_arg('--json=full')
             allocate (selected(max(0, nargs - 1)))
@@ -2240,7 +2246,8 @@ contains
                 end if
                 call get_command_argument(i, argument)
                 select case (trim(argument))
-                case ('--deep', '--fix', '--json', '--json=compact', '--json=full')
+                case ('--deep', '--fix', '--json', '--json=compact', '--json=full', &
+                      '--no-safety', '--library-roots', '--unsafe-inventory')
                     cycle
                 case default
                     if (len_trim(argument) == 0) then
@@ -2274,7 +2281,7 @@ contains
                 call process_exit(2)
             end if
             call command_lint('.', selected(:n_selected), deep, fix, json_mode, text, &
-                deep_report, tail, err_text, exitcode)
+                deep_report, tail, err_text, exitcode, safety, roots, inventory)
             if (len(text) > 0) write (output_unit, '(a)', advance='no') text
             if (len(deep_report) > 0) call lint_deep_print(deep_report)
             call emit_command(tail, err_text, exitcode)

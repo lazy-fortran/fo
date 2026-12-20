@@ -458,13 +458,18 @@ contains
     end subroutine frontend_report
 
     subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
-            err_text, exitcode)
+            err_text, exitcode, safety, library_roots, inventory_report)
         !! `sources` are absolute normalized paths; none selects the project.
         !! Human output is text, then the deep diagnostics in `deep_report`
         !! (rendered by fo_lint_deep, which writes to stdout), then tail.
+        !! safety (the default) adds the safe-profile checks: definite
+        !! findings fail the run, possible ones are reported.
+        use fo_lint_safety, only: safety_finding_t, unsafe_inventory_t, &
+            lint_safety_run, safety_text, safety_json, safety_inventory_text
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: sources(:)
         logical, intent(in) :: deep, fix, json
+        logical, intent(in), optional :: safety, library_roots, inventory_report
         character(len=:), allocatable, intent(out) :: text, deep_report, tail, err_text
         integer, intent(out) :: exitcode
 
@@ -478,7 +483,11 @@ contains
         type(builder_t) :: out
         integer :: n_findings, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
-        logical :: matched
+        logical :: matched, run_safety, roots, show_inventory
+        type(safety_finding_t), allocatable :: safety_findings(:)
+        type(unsafe_inventory_t) :: inventory
+        character(len=:), allocatable :: safety_error
+        integer :: n_safety, n_safety_errors
 
         text = ''
         deep_report = ''
@@ -544,15 +553,41 @@ contains
         deep_error = ''
         if (deep) call lint_deep_run(root, selected, n_selected, deep_json, &
             deep_count, deep_status, deep_error)
+        run_safety = .true.
+        if (present(safety)) run_safety = safety
+        roots = .false.
+        if (present(library_roots)) roots = library_roots
+        show_inventory = .false.
+        if (present(inventory_report)) show_inventory = inventory_report
+        n_safety = 0
+        n_safety_errors = 0
+        allocate (safety_findings(0))
+        safety_error = ''
+        if (run_safety .or. show_inventory) then
+            call lint_safety_run(files(:n_files), n_files, wanted, roots, &
+                safety_findings, n_safety, inventory, safety_error)
+            do i = 1, n_safety
+                if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
+            end do
+        end if
+        if (show_inventory) then
+            text = safety_inventory_text(inventory)
+            call strip_dir(text, dir)
+            return
+        end if
 
         if (json) then
             if (deep) then
                 text = lint_all_json(findings, n_findings, warnings, n_warnings, &
-                    deep_json, deep_count, deep_error)//LF
+                    deep_json, deep_count, deep_error)
             else
-                text = lint_all_json(findings, n_findings, warnings, n_warnings)//LF
+                text = lint_all_json(findings, n_findings, warnings, n_warnings)
             end if
-        else if (n_findings + n_warnings + deep_count == 0 .and. deep_status == 0) then
+            if (run_safety) text = text(1:len(text) - 1)//',"safety":'// &
+                safety_json(safety_findings, n_safety)//'}'
+            text = text//LF
+        else if (n_findings + n_warnings + deep_count + n_safety == 0 .and. &
+            deep_status == 0) then
             text = 'no issues found'//LF
         else
             call out%clear()
@@ -568,7 +603,7 @@ contains
                     trim(warnings(i)%message)
                 call add_line(out, trim(scratch))
             end do
-            text = out%str()
+            text = out%str()//safety_text(safety_findings, n_safety)
             if (deep_count > 0) deep_report = deep_json
             if (len(deep_error) > 0) err_text = deep_error//LF
             call out%clear()
@@ -583,11 +618,18 @@ contains
                 write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
                 call add_line(out, trim(scratch))
             end if
+            if (run_safety) then
+                write (scratch, '(i0,a,i0,a)') n_safety_errors, ' safety error(s), ', &
+                    n_safety - n_safety_errors, ' safety warning(s)'
+                call add_line(out, trim(scratch))
+            end if
             tail = out%str()
         end if
+        if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_findings + n_warnings > 0 .or. deep_status == 1) then
+        else if (n_findings + n_warnings + n_safety_errors > 0 .or. &
+            deep_status == 1) then
             exitcode = 1
         end if
         call strip_dir(text, dir)
