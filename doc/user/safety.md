@@ -18,7 +18,9 @@ app/main.f90:6:5: warning [802 allocation] m_e may not be allocated when update 
 
 | Option | Effect |
 | --- | --- |
-| (default) | definite findings are errors and fail `fo lint`; possible findings are warnings |
+| (default) | definite findings are errors and fail `fo lint`; possible findings of codes that meet the precision target are warnings |
+| `--possible=CODES` | also report possible findings 802, 804, 806, 808, 810 and 812 (comma-separated codes); off by default until their sampled precision reaches 90 % |
+| `--all` | report every possible finding |
 | `--no-safety` | skip the safety checks |
 | `--library-roots` | public module procedures are also entry points |
 | `--unsafe-inventory` | count marked and unmarked unsafe sites per kind, with reasons |

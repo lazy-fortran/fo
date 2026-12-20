@@ -459,7 +459,7 @@ contains
     end subroutine frontend_report
 
     subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
-            err_text, exitcode, safety, library_roots, inventory_report)
+            err_text, exitcode, safety, library_roots, inventory_report, possible)
         !! `sources` are absolute normalized paths; none selects the project.
         !! Human output is text, then the deep diagnostics in `deep_report`
         !! (rendered by fo_lint_deep, which writes to stdout), then tail.
@@ -471,6 +471,9 @@ contains
         character(len=*), intent(in) :: sources(:)
         logical, intent(in) :: deep, fix, json
         logical, intent(in), optional :: safety, library_roots, inventory_report
+        !! Possible findings shown besides the default ones: codes separated
+        !! by commas, or 'all'.
+        character(len=*), intent(in), optional :: possible
         character(len=:), allocatable, intent(out) :: text, deep_report, tail, err_text
         integer, intent(out) :: exitcode
 
@@ -488,7 +491,7 @@ contains
         type(safety_finding_t), allocatable :: safety_findings(:)
         type(unsafe_inventory_t) :: inventory
         character(len=:), allocatable :: safety_error
-        integer :: n_safety, n_safety_errors, n_dep
+        integer :: n_safety, n_safety_errors, n_dep, n_hidden
 
         text = ''
         deep_report = ''
@@ -561,6 +564,7 @@ contains
         show_inventory = .false.
         if (present(inventory_report)) show_inventory = inventory_report
         n_safety = 0
+        n_hidden = 0
         n_safety_errors = 0
         allocate (safety_findings(0))
         safety_error = ''
@@ -575,6 +579,17 @@ contains
                 if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
                 safety_findings(i)%file = repo_relative(safety_findings(i)%file, root)
             end do
+            ! Possible findings of codes whose sampled precision is below 90 %
+            ! are reported only on request.
+            j = 0
+            do i = 1, n_safety
+                if (.not. gated(safety_findings(i)%code, possible)) then
+                    j = j + 1
+                    safety_findings(j) = safety_findings(i)
+                end if
+            end do
+            n_hidden = n_safety - j
+            n_safety = j
         end if
         if (show_inventory) then
             text = safety_inventory_text(inventory)
@@ -595,6 +610,7 @@ contains
         else if (n_findings + n_warnings + deep_count + n_safety == 0 .and. &
             deep_status == 0) then
             text = 'no issues found'//LF
+            if (n_hidden > 0) tail = hidden_note(n_hidden)
         else
             call out%clear()
             do i = 1, n_findings
@@ -630,6 +646,7 @@ contains
                 call add_line(out, trim(scratch))
             end if
             tail = out%str()
+            if (n_hidden > 0) tail = tail//hidden_note(n_hidden)
         end if
         if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
@@ -640,6 +657,39 @@ contains
         end if
         call strip_dir(text, dir)
     end subroutine command_lint
+
+    logical function gated(code, possible)
+        !! Possible findings of codes whose sampled precision is still below
+        !! 90 % are reported only when --possible=CODE or --all asks for them.
+        integer, intent(in) :: code
+        character(len=*), intent(in), optional :: possible
+        character(len=8) :: word
+
+        gated = .false.
+        select case (code)
+        case (802, 804, 806, 808, 810, 812)
+            gated = .true.
+        case default
+            return
+        end select
+        if (.not. present(possible)) return
+        if (possible == 'all') then
+            gated = .false.
+            return
+        end if
+        write (word, '(i0)') code
+        gated = index(','//possible//',', ','//trim(word)//',') == 0
+    end function gated
+
+    function hidden_note(n) result(text)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: text
+        character(len=96) :: line
+
+        write (line, '(i0,a)') n, ' possible finding(s) not shown; --possible=CODE '// &
+            'or --all shows them'
+        text = trim(line)//LF
+    end function hidden_note
 
     function repo_relative(path, root) result(relative)
         !! path relative to the project root, also when one of them went
