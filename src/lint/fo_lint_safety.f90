@@ -37,6 +37,9 @@ module fo_lint_safety
         integer :: files = 0, parsed = 0
     end type unsafe_inventory_t
 
+    character(len=12), parameter :: ffi_tokens(4) = [character(len=12) :: &
+        'bind(c', 'type(c_ptr)', 'c_f_pointer', 'c_loc(']
+
     type :: string_box_t
         character(len=:), allocatable :: s
     end type string_box_t
@@ -102,6 +105,7 @@ contains
                 call count_inventory(trim(files(i)), r%summary, inventory)
                 if (.not. wanted(i)) cycle
                 call collect(trim(files(i)), r)
+                call ffi_convention(trim(files(i)), findings, n_findings)
             end do
         end block
     contains
@@ -244,6 +248,142 @@ contains
         end do
         res%diagnostics = pack(res%diagnostics, keep)
     end subroutine discharge
+
+    subroutine ffi_convention(path, findings, n_findings)
+        !! C interoperability lives in modules named *_ffi that carry
+        !! `!$fo unsafe(ffi): reason`; such a module is used only by its
+        !! wrapper module (the name without _ffi) or other *_ffi modules.
+        !! Violations in code without the marker are errors (831), in code
+        !! with it warnings (832).
+        character(len=*), intent(in) :: path
+        type(safety_finding_t), allocatable, intent(inout) :: findings(:)
+        integer, intent(inout) :: n_findings
+        character(len=:), allocatable :: text, line, unit_name, used
+        integer :: status, start, number, k, module_line
+        logical :: in_ffi, marked, file_marked, unit_is_module
+
+        call read_text_file_alloc(path, text, status)
+        if (status /= 0) return
+        file_marked = index(lower(text), '!$fo unsafe(ffi)') > 0
+        unit_name = ''
+        unit_is_module = .false.
+        in_ffi = .false.
+        marked = .false.
+        module_line = 0
+        number = 0
+        start = 1
+        do while (start <= len(text))
+            call next_line(text, start, line)
+            number = number + 1
+            line = lower(adjustl(line))
+            if (index(line, 'module ') == 1 .and. index(line, 'procedure') == 0) then
+                if (in_ffi .and. .not. marked) call add('module '//unit_name// &
+                    ' holds C interoperability without !$fo unsafe(ffi): reason', &
+                    module_line, .true.)
+                unit_name = word_after(line, 'module ')
+                unit_is_module = .true.
+                in_ffi = ends_with(unit_name, '_ffi')
+                marked = .false.
+                module_line = number
+                cycle
+            else if (index(line, 'program ') == 1 .or. index(line, 'submodule') == 1) then
+                if (in_ffi .and. .not. marked) call add('module '//unit_name// &
+                    ' holds C interoperability without !$fo unsafe(ffi): reason', &
+                    module_line, .true.)
+                unit_name = word_after(line, 'program ')
+                unit_is_module = .false.
+                in_ffi = .false.
+                cycle
+            end if
+            if (index(line, '!$fo unsafe(ffi)') == 1) then
+                marked = .true.
+                cycle
+            end if
+            if (index(line, '!') == 1) cycle
+            if (index(line, 'use ') == 1 .or. index(line, 'use,') == 1) then
+                used = used_module_name(line)
+                if (ends_with(used, '_ffi') .and. .not. in_ffi) then
+                    if (.not. (unit_is_module .and. unit_name//'_ffi' == used)) &
+                        call add('only the wrapper module '// &
+                        used(1:len(used) - 4)//' may use '//used, number, &
+                        .not. file_marked)
+                end if
+                cycle
+            end if
+            if (in_ffi) cycle
+            do k = 1, 4
+                if (index(line, trim(ffi_tokens(k))) > 0) then
+                    call add(trim(ffi_tokens(k))//' outside a module named *_ffi', &
+                        number, .not. file_marked)
+                    exit
+                end if
+            end do
+        end do
+        if (in_ffi .and. .not. marked) call add('module '//unit_name// &
+            ' holds C interoperability without !$fo unsafe(ffi): reason', &
+            module_line, .true.)
+    contains
+        subroutine add(message, line_number, definite)
+            character(len=*), intent(in) :: message
+            integer, intent(in) :: line_number
+            logical, intent(in) :: definite
+            type(safety_finding_t), allocatable :: grown(:)
+
+            if (n_findings == size(findings)) then
+                allocate (grown(2*size(findings)))
+                grown(1:n_findings) = findings(1:n_findings)
+                call move_alloc(grown, findings)
+            end if
+            n_findings = n_findings + 1
+            findings(n_findings)%file = path
+            findings(n_findings)%line = line_number
+            findings(n_findings)%column = 1
+            findings(n_findings)%definite = definite
+            findings(n_findings)%code = merge(831, 832, definite)
+            findings(n_findings)%category = 'ffi'
+            findings(n_findings)%message = message
+        end subroutine add
+    end subroutine ffi_convention
+
+    pure logical function ends_with(text, suffix)
+        character(len=*), intent(in) :: text, suffix
+
+        ends_with = .false.
+        if (len(text) < len(suffix)) return
+        ends_with = text(len(text) - len(suffix) + 1:) == suffix
+    end function ends_with
+
+    function word_after(line, keyword) result(word)
+        character(len=*), intent(in) :: line, keyword
+        character(len=:), allocatable :: word
+        integer :: k
+
+        word = adjustl(line(len(keyword) + 1:))
+        k = scan(word, ' !')
+        if (k > 0) word = word(1:k - 1)
+        word = trim(word)
+    end function word_after
+
+    function used_module_name(line) result(name)
+        character(len=*), intent(in) :: line
+        character(len=:), allocatable :: name
+        integer :: k
+
+        name = adjustl(line(4:))
+        if (name(1:1) == ',') then
+            k = index(name, '::')
+            if (k == 0) then
+                name = ''
+                return
+            end if
+            name = adjustl(name(k + 2:))
+        else if (index(name, '::') == 1) then
+            name = adjustl(name(3:))
+        end if
+        k = scan(name, ' ,!')
+        if (k > 0) name = name(1:k - 1)
+        name = trim(name)
+    end function used_module_name
 
     logical function provides(unit, name)
         type(scan_unit_t), intent(in) :: unit

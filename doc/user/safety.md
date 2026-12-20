@@ -20,6 +20,7 @@ app/main.f90:6:5: warning [802 allocation] m_e may not be allocated when update 
 | `--library-roots` | public module procedures are also entry points |
 | `--unsafe-inventory` | count marked and unmarked unsafe sites per kind, with reasons |
 | `--json` | findings under `"safety"` |
+| `--guard [BASE]` | fail on contracts removed or changed, assumptions or `unsafe` markers added and test tolerances loosened since BASE (default `origin/main`), unless a commit in BASE..HEAD has the trailer `Safety-sign-off: NAME` |
 
 Code that is safe only by an argument the analysis cannot make carries a marker
 with a mandatory reason, like a Rust `SAFETY:` comment:
@@ -40,6 +41,11 @@ subroutine solve(m, lda, a)
 ```
 
 A violated contract is an error (817), an unproven one a warning (818).
+
+C interoperability (`bind(c)`, `type(c_ptr)`, `c_loc`, `c_f_pointer`) belongs
+in modules named `*_ffi` that carry `!$fo unsafe(ffi): reason`, and only the
+wrapper module of the same name without `_ffi` uses them; other places are
+errors (831), or warnings (832) in a file marked `unsafe(ffi)`.
 
 The kinds are `ffi` (C interoperability), `pointer`, `global` (unprotected
 mutable module state) and `omp` (a parallel region whose safety is not
