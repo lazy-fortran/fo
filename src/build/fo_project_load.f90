@@ -1177,19 +1177,21 @@ contains
     subroutine project_cmake_delta(repo_dir, base, new_dir, changed, delta)
         !! The changed CMake listfiles (paths relative to repo_dir and new_dir)
         !! whose edit from revision base of repo_dir to the file below new_dir
-        !! only registers tests and targets (fo_cmake_delta). Git config
+        !! only registers tests and targets (fo_cmake_delta), or appends new
+        !! sources (fresh_sources) to existing targets. Git config
         !! fo.cmakeTestCommands names project commands that only label or
         !! configure the test their first argument names (comma-separated).
         character(len=*), intent(in) :: repo_dir, base, new_dir
         type(string_t), intent(in) :: changed(:)
         type(cmake_delta_t), intent(out) :: delta
         type(string_t), allocatable :: commands(:), listfiles(:), context(:), &
-            tests(:), targets(:)
+            tests(:), targets(:), sources(:)
         character(len=:), allocatable :: text, old_text, new_text, reason, path
         integer :: k, j, status, n
         logical :: ok, exists, any_cmake
 
-        allocate(delta%paths(0), delta%tests(0), delta%targets(0), delta%scripts(0))
+        allocate(delta%paths(0), delta%tests(0), delta%targets(0), delta%scripts(0), &
+            delta%sources(0))
         any_cmake = .false.
         do k = 1, size(changed)
             if (cmake_listfile(changed(k)%s)) any_cmake = .true.
@@ -1239,13 +1241,61 @@ contains
                 cycle
             end if
             call cmake_registration_delta(old_text, new_text, commands, tests, &
-                targets, ok, reason, context(1:n))
+                targets, ok, reason, context(1:n), sources)
+            if (.not. ok) cycle
+            call fresh_sources(repo_dir, base, new_dir, &
+                path(:index(path, '/', back=.true.)), sources, ok)
             if (.not. ok) cycle
             delta%paths = [delta%paths, string_t(path)]
             delta%tests = [delta%tests, tests]
             delta%targets = [delta%targets, targets]
+            delta%sources = [delta%sources, sources]
         end do
     end subroutine project_cmake_delta
+
+    subroutine fresh_sources(repo_dir, base, new_dir, directory, sources, ok)
+        !! ok: each source appended to an existing target (relative to
+        !! directory, the listfile's, and made relative to the project root
+        !! in place) is new since base and provides no module that a file at
+        !! base provides. Its effect on the cases is then that of a changed
+        !! source of its target (model_affected checks the other providers).
+        character(len=*), intent(in) :: repo_dir, base, new_dir, directory
+        type(string_t), intent(inout) :: sources(:)
+        logical, intent(out) :: ok
+        type(model_unit_t), allocatable :: units(:)
+        type(string_t), allocatable :: unscanned(:)
+        character(len=:), allocatable :: text, rel
+        integer :: k, m, status
+        logical :: exists
+
+        ok = .false.
+        do k = 1, size(sources)
+            rel = sources(k)%s
+            if (index(rel, './') == 1) rel = rel(3:)
+            if (len(rel) == 0) return
+            if (rel(1:1) == '/' .or. index('/'//rel, '/../') > 0) return
+            rel = directory//rel
+            sources(k)%s = rel
+            inquire(file=new_dir//'/'//rel, exist=exists)
+            if (.not. exists) return
+            call git_capture(repo_dir, [string_t('cat-file'), string_t('-e'), &
+                string_t(base//':./'//rel)], text, status)
+            if (status == 0) return
+            call scan_units([string_t(new_dir//'/'//rel)], units, unscanned)
+            if (size(unscanned) > 0) return
+            if (size(units) == 0) cycle
+            do m = 1, size(units(1)%provides)
+                ! git grep exits 1 when no file at base defines the module
+                call git_capture(repo_dir, [string_t('grep'), string_t('-q'), &
+                    string_t('-i'), string_t('-E'), &
+                    string_t('^[[:space:]]*module[[:space:]]+'// &
+                    units(1)%provides(m)%s//'([^[:alnum:]_]|$)'), string_t(base), &
+                    string_t('--')], text, status)
+                if (status /= 1) return
+            end do
+        end do
+        ok = .true.
+    end subroutine fresh_sources
 
     logical function included_listfile(path, texts) result(yes)
         !! CMakeLists.txt, or a *.cmake file whose name (with or without the

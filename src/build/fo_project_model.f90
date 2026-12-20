@@ -1410,7 +1410,9 @@ contains
         !! case's link closure), the cases without a known command target, and
         !! the cases whose command or attributes name the build tree, because
         !! configure-time enumerations of all targets or tests reach a case only
-        !! through a script or a generated file.
+        !! through a script or a generated file. The new sources such an edit
+        !! appends to existing targets are changed sources like any other; one
+        !! that is no changed file or shares a module with another unit widens.
         type(project_model_t), intent(in) :: model
         type(model_unit_t), intent(in) :: units(:)
         type(string_t), intent(in) :: roots(:), changed(:)
@@ -1439,6 +1441,9 @@ contains
         relevant = .false.
         registered = ''
         if (present(force_reason)) call widen(force_reason)
+        if (present(delta)) then
+            if (allocated(delta%sources)) call check_appended(delta%sources)
+        end if
         do i = 1, size(changed)
             call graph_classify(g, changed(i)%s, kinds(i), change_unit(i), &
                 change_source(i))
@@ -1569,6 +1574,32 @@ contains
             selection%disposition(ci) = CASE_NOT_AFFECTED
             selection%reasons(ci)%s = 'not affected by the changes'
         end subroutine drop
+
+        subroutine check_appended(sources)
+            !! An appended source counts through the closures only as a
+            !! changed file and the one provider of its modules.
+            type(string_t), intent(in) :: sources(:)
+            integer :: s, u, k, m, e, n
+
+            do s = 1, size(sources)
+                if (.not. any_text(changed, sources(s)%s)) &
+                    call widen('appended source is not a changed file: '//sources(s)%s)
+                u = index_lookup(g%unit_index, sources(s)%s)
+                if (u == 0) cycle
+                do k = 1, size(units(u)%provides)
+                    m = index_lookup(g%module_index, to_lower(units(u)%provides(k)%s))
+                    n = 0
+                    e = g%module_head(m)
+                    do while (e > 0)
+                        n = n + 1
+                        e = g%provider_next(e)
+                    end do
+                    if (n > 1) call widen('appended source '//sources(s)%s// &
+                        ' provides module '//units(u)%provides(k)%s// &
+                        ', which another unit provides')
+                end do
+            end do
+        end subroutine check_appended
 
         logical function closure_created(ci) result(found)
             !! A target of the last graph_closure matches a created target.
