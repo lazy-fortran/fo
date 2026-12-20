@@ -411,6 +411,7 @@ contains
             write (output_unit, '(a)') '  lint --no-safety         skip the safe-profile checks'
             write (output_unit, '(a)') '  lint --library-roots     public module procedures as entry points'
             write (output_unit, '(a)') '  lint --unsafe-inventory  marked and unmarked unsafe sites per kind'
+            write (output_unit, '(a)') '  lint --guard [BASE]      weakened contracts, new unsafe markers since BASE'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
             write (output_unit, '(a)') '  update     re-fetch git/registry dependencies on the next build'
@@ -2223,6 +2224,10 @@ contains
             integer :: exitcode
             logical :: ok, deep, fix, json_mode, safety, roots, inventory
 
+            if (has_arg('--guard')) then
+                call run_guard()
+                return
+            end if
             deep = has_arg('--deep')
             fix = has_arg('--fix')
             safety = .not. has_arg('--no-safety')
@@ -2286,6 +2291,26 @@ contains
             if (len(deep_report) > 0) call lint_deep_print(deep_report)
             call emit_command(tail, err_text, exitcode)
         end subroutine cmd_lint
+
+        subroutine run_guard()
+            use fo_lint_guard, only: contract_guard
+            character(len=512) :: argument, base
+            character(len=:), allocatable :: text
+            integer :: i, exitcode
+
+            base = 'origin/main'
+            do i = 2, nargs
+                call get_command_argument(i, argument)
+                if (trim(argument) /= '--guard') cycle
+                if (i < nargs) then
+                    call get_command_argument(i + 1, argument)
+                    if (argument(1:1) /= '-') base = argument
+                end if
+            end do
+            call contract_guard('.', trim(base), text, exitcode)
+            write (output_unit, '(a)', advance='no') text
+            call process_exit(exitcode)
+        end subroutine run_guard
 
         subroutine cmd_fmt()
             integer :: exitcode, selection
