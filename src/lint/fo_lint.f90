@@ -3,7 +3,7 @@ module fo_lint
     use fo_util, only: json_int, make_tmpfile, delete_tmpfile, &
         clean_root_build_artifacts
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_collect_files, &
-        fs_collect_mod_dirs
+        fs_collect_mod_dirs, fs_collect_git_checkouts
     use fo_process, only: process_run_argv_logged, argv_push, argv_push_split
     use fo_lint_shortcircuit, only: shortcircuit_scan_file
     use fo_lint_testfail, only: testfail_scan_file
@@ -19,7 +19,7 @@ module fo_lint
     public :: lint_testfail_files
     public :: lint_dedup_warnings
     public :: lint_fix_dir
-    public :: collect_fortran_sources
+    public :: collect_fortran_sources, collect_dependency_sources
     public :: skip_generated_source
     public :: MAX_FINDINGS, MAX_WARNINGS
 
@@ -518,6 +518,46 @@ contains
         end do
         deallocate (hits)
     end subroutine collect_fortran_sources
+
+    subroutine collect_dependency_sources(dir, files, n_files)
+        !! Sources of the dependencies fetched into build/dependencies (fpm)
+        !! and build/_deps/NAME-src (CMake FetchContent), without their own
+        !! build trees.
+        character(len=*), intent(in) :: dir
+        character(len=512), allocatable, intent(out) :: files(:)
+        integer, intent(out) :: n_files
+        character(len=512), allocatable :: roots(:), hits(:)
+        character(len=4), parameter :: suffixes(2) = ['.f90', '.F90']
+        character(len=*), parameter :: bases(2) = ['build/dependencies', &
+            'build/_deps       ']
+        integer :: b, k, s, i, n_roots, n_hits, at
+        logical :: ok
+
+        allocate (files(20000), roots(512), hits(20000))
+        n_files = 0
+        do b = 1, size(bases)
+            call fs_collect_git_checkouts(trim(dir)//'/'//trim(bases(b)), roots, &
+                n_roots, ok)
+            if (.not. ok) cycle
+            do k = 1, n_roots
+                if (b == 2) then
+                    at = len_trim(roots(k))
+                    if (at < 4) cycle
+                    if (roots(k)(at - 3:at) /= '-src') cycle
+                end if
+                do s = 1, size(suffixes)
+                    call fs_collect_files(trim(roots(k)), '', trim(suffixes(s)), '', &
+                        hits, n_hits)
+                    do i = 1, n_hits
+                        if (index(hits(i)(len_trim(roots(k)) + 1:), '/build/') > 0) cycle
+                        if (n_files >= size(files)) exit
+                        n_files = n_files + 1
+                        files(n_files) = hits(i)
+                    end do
+                end do
+            end do
+        end do
+    end subroutine collect_dependency_sources
 
     logical function skip_generated_source(root, path, nested_build_dirs)
         !! True for a path under a generated, vendored or hidden directory.

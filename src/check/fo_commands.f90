@@ -20,6 +20,7 @@ module fo_commands
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_finding_t, lint_warning_t, lint_files, lint_compiler, &
         lint_dedup_warnings, collect_fortran_sources, lint_all_json, lint_fix_dir, &
+        collect_dependency_sources, &
         MAX_FINDINGS, MAX_WARNINGS
     use fo_lint_deep, only: lint_deep_run
     use fo_progress, only: progress_suppress
@@ -476,7 +477,7 @@ contains
         type(backend_t) :: b
         type(lint_finding_t), allocatable :: findings(:)
         type(lint_warning_t), allocatable :: warnings(:)
-        character(len=512), allocatable :: files(:), selected(:)
+        character(len=512), allocatable :: files(:), selected(:), dep_files(:)
         logical, allocatable :: wanted(:)
         character(len=:), allocatable :: root, deep_json, deep_error, candidate
         character(len=512) :: scratch
@@ -487,7 +488,7 @@ contains
         type(safety_finding_t), allocatable :: safety_findings(:)
         type(unsafe_inventory_t) :: inventory
         character(len=:), allocatable :: safety_error
-        integer :: n_safety, n_safety_errors
+        integer :: n_safety, n_safety_errors, n_dep
 
         text = ''
         deep_report = ''
@@ -564,8 +565,12 @@ contains
         allocate (safety_findings(0))
         safety_error = ''
         if (run_safety .or. show_inventory) then
-            call lint_safety_run(files(:n_files), n_files, wanted, roots, &
-                safety_findings, n_safety, inventory, safety_error)
+            ! Summaries of the modules the project uses from its dependencies.
+            call collect_dependency_sources(root, dep_files, n_dep)
+            call lint_safety_run([files(:n_files), dep_files(:n_dep)], n_files + n_dep, &
+                [wanted, spread(.false., 1, n_dep)], roots, safety_findings, n_safety, &
+                inventory, safety_error, &
+                dependency=[spread(.false., 1, n_files), spread(.true., 1, n_dep)])
             do i = 1, n_safety
                 if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
                 safety_findings(i)%file = repo_relative(safety_findings(i)%file, root)

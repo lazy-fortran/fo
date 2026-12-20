@@ -44,6 +44,11 @@ module fo_lint_safety
         character(len=:), allocatable :: s
     end type string_box_t
 
+    type :: edges_t
+        !! Files providing the modules one file uses.
+        integer, allocatable :: to(:)
+    end type edges_t
+
     character(len=*), parameter :: KINDS(4) = ['ffi    ', 'pointer', 'global ', &
         'omp    ']
     character(len=*), parameter :: CACHE_SCHEMA = 'fo-safety-v1'
@@ -51,10 +56,14 @@ module fo_lint_safety
 contains
 
     subroutine lint_safety_run(files, n_files, wanted, library_roots, findings, &
-            n_findings, inventory, error)
+            n_findings, inventory, error, dependency)
+        !! dependency marks sources of fetched dependencies: they are
+        !! analysed only for the summaries of modules the wanted files use,
+        !! and never reported or counted.
         character(len=*), intent(in) :: files(:)
         integer, intent(in) :: n_files
         logical, intent(in) :: wanted(:), library_roots
+        logical, intent(in), optional :: dependency(:)
         type(safety_finding_t), allocatable, intent(out) :: findings(:)
         integer, intent(out) :: n_findings
         type(unsafe_inventory_t), intent(out) :: inventory
@@ -63,6 +72,8 @@ contains
         type(safety_options_t) :: options
         type(safety_result_t) :: r
         integer, allocatable :: order(:), state(:)
+        logical, allocatable :: is_dep(:), needed(:)
+        type(edges_t), allocatable :: uses(:)
         integer :: i, k, n_order, ierr
         character(len=64) :: exe_digest
         character(len=4096) :: cache_dir, solver
@@ -77,11 +88,20 @@ contains
             call scan_file(trim(files(i)), units(i), ierr, allow_regex_fallback=.true.)
             if (ierr /= 0) units(i)%n_deps = 0
         end do
+        call use_edges(units, n_files, uses)
         state = 0
         n_order = 0
         do i = 1, n_files
             call visit(i)
         end do
+        allocate (is_dep(n_files), needed(n_files))
+        is_dep = .false.
+        if (present(dependency)) is_dep = dependency(:n_files)
+        needed = .false.
+        do i = 1, n_files
+            if (.not. is_dep(i)) call closure(i, needed)
+        end do
+        needed = needed .or. .not. is_dep
         options%closed_world = .true.
         options%library_roots = library_roots
         call executable_digest(exe_digest)
@@ -95,13 +115,15 @@ contains
             do i = 1, n_files
                 text(i)%s = ''
             end do
-            inventory%files = n_files
+            inventory%files = count(.not. is_dep)
             do k = 1, n_order
                 i = order(k)
+                if (.not. needed(i)) cycle
                 call analyze(i, text, options, exe_digest, trim(cache_dir), r)
                 if (.not. r%parsed) cycle
-                inventory%parsed = inventory%parsed + 1
                 text(i)%s = r%summary
+                if (is_dep(i)) cycle
+                inventory%parsed = inventory%parsed + 1
                 call count_inventory(trim(files(i)), r%summary, inventory)
                 if (.not. wanted(i)) cycle
                 call collect(trim(files(i)), r)
@@ -116,11 +138,9 @@ contains
 
             if (state(i) /= 0) return
             state(i) = 1
-            do d = 1, units(i)%n_deps
-                do j = 1, n_files
-                    if (j == i) cycle
-                    if (provides(units(j), units(i)%deps(d))) call visit(j)
-                end do
+            do d = 1, size(uses(i)%to)
+                j = uses(i)%to(d)
+                call visit(j)
             end do
             state(i) = 2
             n_order = n_order + 1
@@ -157,13 +177,11 @@ contains
             logical, intent(inout) :: mark(:)
             integer :: d, j
 
-            do d = 1, units(i)%n_deps
-                do j = 1, n_files
-                    if (j == i .or. mark(j)) cycle
-                    if (.not. provides(units(j), units(i)%deps(d))) cycle
-                    mark(j) = .true.
-                    call closure(j, mark)
-                end do
+            do d = 1, size(uses(i)%to)
+                j = uses(i)%to(d)
+                if (mark(j)) cycle
+                mark(j) = .true.
+                call closure(j, mark)
             end do
         end subroutine closure
 
@@ -205,8 +223,9 @@ contains
     end subroutine lint_safety_run
 
     subroutine discharge(solver, res)
-        !! Contracts the analysis left open (818) are proven when z3 finds
-        !! their negation unsatisfiable; proven ones are dropped.
+        !! Findings the analysis left open with an obligation (818 contracts,
+        !! 812 element writes of parallel iterations) are proven when z3
+        !! finds the obligation unsatisfiable; proven ones are dropped.
         character(len=*), intent(in) :: solver
         type(safety_result_t), intent(inout) :: res
         logical, allocatable :: keep(:)
@@ -240,7 +259,7 @@ contains
             if (status /= 0) cycle
             if (index(adjustl(answer), 'unsat') /= 1) cycle
             do j = 1, size(res%diagnostics)
-                if (res%diagnostics(j)%code /= 818) cycle
+                if (res%diagnostics(j)%code /= res%obligations(k)%code) cycle
                 if (res%diagnostics(j)%span%start%line /= res%obligations(k)%line) cycle
                 if (res%diagnostics(j)%message /= res%obligations(k)%message) cycle
                 keep(j) = .false.
@@ -385,25 +404,106 @@ contains
         name = trim(name)
     end function used_module_name
 
-    logical function provides(unit, name)
-        type(scan_unit_t), intent(in) :: unit
-        character(len=*), intent(in) :: name
-        integer :: k
+    subroutine use_edges(units, n, uses)
+        !! For each file the other files that provide a module it uses, from
+        !! one sorted table of module names rather than a search per use.
+        type(scan_unit_t), intent(in) :: units(:)
+        integer, intent(in) :: n
+        type(edges_t), allocatable, intent(out) :: uses(:)
+        character(len=MAX_NAME), allocatable :: names(:)
+        integer, allocatable :: owner(:), perm(:)
+        integer :: i, k, m, lo, hi, mid, first
+        character(len=MAX_NAME) :: key
 
-        provides = .false.
-        if (len_trim(name) == 0) return
-        if (lower(unit%module_name) == lower(name)) then
-            provides = .true.
+        m = 0
+        do i = 1, n
+            m = m + 1
+            if (allocated(units(i)%additional_modules)) m = m + &
+                size(units(i)%additional_modules)
+        end do
+        allocate (names(m), owner(m))
+        m = 0
+        do i = 1, n
+            if (len_trim(units(i)%module_name) > 0) then
+                m = m + 1
+                names(m) = lower(units(i)%module_name)
+                owner(m) = i
+            end if
+            if (.not. allocated(units(i)%additional_modules)) cycle
+            do k = 1, size(units(i)%additional_modules)
+                if (len_trim(units(i)%additional_modules(k)) == 0) cycle
+                m = m + 1
+                names(m) = lower(units(i)%additional_modules(k))
+                owner(m) = i
+            end do
+        end do
+        call sort_names(names(:m), perm)
+        names(:m) = names(perm)
+        owner(:m) = owner(perm)
+        allocate (uses(n))
+        do i = 1, n
+            allocate (uses(i)%to(0))
+            do k = 1, units(i)%n_deps
+                key = lower(units(i)%deps(k))
+                if (len_trim(key) == 0) cycle
+                lo = 1
+                hi = m
+                first = 0
+                do while (lo <= hi)
+                    mid = (lo + hi)/2
+                    if (llt(names(mid), key)) then
+                        lo = mid + 1
+                    else
+                        if (names(mid) == key) first = mid
+                        hi = mid - 1
+                    end if
+                end do
+                if (first == 0) cycle
+                do mid = first, m
+                    if (names(mid) /= key) exit
+                    if (owner(mid) == i) cycle
+                    if (any(uses(i)%to == owner(mid))) cycle
+                    uses(i)%to = [uses(i)%to, owner(mid)]
+                end do
+            end do
+        end do
+    end subroutine use_edges
+
+    recursive subroutine sort_names(names, perm)
+        !! Stable merge sort permutation of names.
+        character(len=*), intent(in) :: names(:)
+        integer, allocatable, intent(out) :: perm(:)
+        integer, allocatable :: left(:), right(:)
+        integer :: n, h, a, b, k
+
+        n = size(names)
+        allocate (perm(n))
+        if (n <= 1) then
+            if (n == 1) perm(1) = 1
             return
         end if
-        if (.not. allocated(unit%additional_modules)) return
-        do k = 1, size(unit%additional_modules)
-            if (lower(unit%additional_modules(k)) == lower(name)) then
-                provides = .true.
-                return
+        h = n/2
+        call sort_names(names(1:h), left)
+        call sort_names(names(h + 1:n), right)
+        right = right + h
+        a = 1
+        b = 1
+        do k = 1, n
+            if (b > size(right)) then
+                perm(k) = left(a)
+                a = a + 1
+            else if (a > size(left)) then
+                perm(k) = right(b)
+                b = b + 1
+            else if (lle(names(left(a)), names(right(b)))) then
+                perm(k) = left(a)
+                a = a + 1
+            else
+                perm(k) = right(b)
+                b = b + 1
             end if
         end do
-    end function provides
+    end subroutine sort_names
 
     pure function lower(text) result(out)
         character(len=*), intent(in) :: text
