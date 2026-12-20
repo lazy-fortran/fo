@@ -53,12 +53,14 @@ program test_lint_safety_cli
         'end program main'//nl)
 
     call lint([character(len=32) :: 'lint'])
-    call assert_contains(result%stdout, 'main.f90:6:5: warning [802 allocation] m_e may &
+    call assert_contains(result%stdout, 'app/main.f90:6:5: warning [802 allocation] m_e may &
         &not be allocated when update uses it at physics.f90:9 (call chain main > &
         &update)', 'whole-program finding at the call with its chain')
     call assert_contains(result%stdout, '0 safety error(s), 1 safety warning(s)', &
         'summary line')
     call assert_equal_integer(result%exit_code, 0, 'possible findings do not fail')
+    call assert_not_contains(result%stdout, '/app/main.f90', &
+        'paths are relative to the project root')
 
     call lint([character(len=32) :: 'lint', '--no-safety'])
     call assert_not_contains(result%stdout, '802', 'safety checks can be skipped')
@@ -76,7 +78,7 @@ program test_lint_safety_cli
         '    m_e = 1.0'//nl// &
         'end program main'//nl)
     call lint([character(len=32) :: 'lint'])
-    call assert_contains(result%stdout, 'main.f90:4:5: error [801 allocation] m_e is &
+    call assert_contains(result%stdout, 'app/main.f90:4:5: error [801 allocation] m_e is &
         &assigned but not allocated', 'definite finding in the program')
     call assert_equal_integer(result%exit_code, 1, 'a definite finding fails')
     call finish_assertions()

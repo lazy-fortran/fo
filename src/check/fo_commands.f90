@@ -568,6 +568,7 @@ contains
                 safety_findings, n_safety, inventory, safety_error)
             do i = 1, n_safety
                 if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
+                safety_findings(i)%file = repo_relative(safety_findings(i)%file, root)
             end do
         end if
         if (show_inventory) then
@@ -634,6 +635,29 @@ contains
         end if
         call strip_dir(text, dir)
     end subroutine command_lint
+
+    function repo_relative(path, root) result(relative)
+        !! path relative to the project root, also when one of them went
+        !! through a symbolic link such as /tmp -> /private/tmp.
+        use fo_fs, only: fs_realpath
+        character(len=*), intent(in) :: path, root
+        character(len=:), allocatable :: relative
+        character(len=4096) :: real_root, real_path
+        logical :: ok_root, ok_path
+
+        relative = path
+        call fs_realpath(root, real_root, ok_root)
+        call fs_realpath(path, real_path, ok_path)
+        if (ok_root .and. ok_path) then
+            if (index(trim(real_path), trim(real_root)//'/') == 1) then
+                relative = trim(real_path(len_trim(real_root) + 2:))
+                return
+            end if
+        end if
+        if (len(root) > 0) then
+            if (index(path, root//'/') == 1) relative = path(len(root) + 2:)
+        end if
+    end function repo_relative
 
     function current_dir() result(cwd)
         use fo_process, only: process_getcwd
