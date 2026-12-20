@@ -8,11 +8,14 @@ program test_lint_safety_cli
     use fo_test_harness, only: assert_equal_integer, assert_contains, &
         assert_not_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo
+    use fo_fs, only: fs_find_executable
     implicit none
 
     character(len=1), parameter :: nl = new_line('a')
     character(:), allocatable :: driver, scratch, project, cache
     type(process_result_t) :: result
+    character(len=4096) :: solver_path
+    logical :: have_solver
 
     call resolve_driver(driver)
     call make_scratch('fo-lint-safety-cli', scratch)
@@ -81,6 +84,38 @@ program test_lint_safety_cli
     call assert_contains(result%stdout, 'app/main.f90:4:5: error [801 allocation] m_e is &
         &assigned but not allocated', 'definite finding in the program')
     call assert_equal_integer(result%exit_code, 1, 'a definite finding fails')
+
+    call write_text(join_path(project, 'src/solver.f90'), &
+        'module solver'//nl// &
+        '    implicit none'//nl// &
+        'contains'//nl// &
+        '    subroutine solve(m, lda)'//nl// &
+        '        integer, intent(in) :: m, lda'//nl// &
+        '        !$fo require(lda >= max(1, m))'//nl// &
+        '        print *, m, lda'//nl// &
+        '    end subroutine solve'//nl// &
+        'end module solver'//nl)
+    call write_text(join_path(project, 'app/main.f90'), &
+        'program main'//nl// &
+        '    use solver, only: solve'//nl// &
+        '    implicit none'//nl// &
+        '    integer :: n'//nl// &
+        '    read (*, *) n'//nl// &
+        '    call solve(4, 0)'//nl// &
+        '    if (n < 1 .or. n > 9) stop'//nl// &
+        '    call solve(n, n)'//nl// &
+        'end program main'//nl)
+    call lint([character(len=32) :: 'lint'])
+    call assert_contains(result%stdout, 'app/main.f90:6:5: error [817 contract] &
+        &require(lda >= max(1, m)) of solve does not hold', 'violated precondition')
+    call fs_find_executable('z3', solver_path, have_solver)
+    if (have_solver) then
+        call assert_not_contains(result%stdout, 'is not proven', &
+            'z3 proves lda >= max(1, m) for 1 <= n <= 9')
+    else
+        call assert_contains(result%stdout, 'app/main.f90:8:5: warning [818 contract]', &
+            'without a solver the obligation stays open')
+    end if
     call finish_assertions()
 
 contains

@@ -9,7 +9,9 @@ module fo_lint_safety
         safety_options_t, safety_code_name, summary_set_t, summary_read
     use fo_scan, only: scan_file, scan_unit_t, MAX_NAME
     use fo_cache, only: cache_store_root
-    use fo_fs, only: fs_make_dir, fs_rename
+    use fo_fs, only: fs_make_dir, fs_rename, fs_find_executable
+    use fo_process, only: process_run_argv_logged, argv_push
+    use fo_util, only: make_tmpfile
     use fo_process, only: process_self_executable
     use fo_util, only: read_text_file_alloc, make_sibling_tmpfile, delete_tmpfile, &
         json_int
@@ -60,7 +62,8 @@ contains
         integer, allocatable :: order(:), state(:)
         integer :: i, k, n_order, ierr
         character(len=64) :: exe_digest
-        character(len=4096) :: cache_dir
+        character(len=4096) :: cache_dir, solver
+        logical :: have_solver
 
         error = ''
         n_findings = 0
@@ -79,6 +82,7 @@ contains
         options%closed_world = .true.
         options%library_roots = library_roots
         call executable_digest(exe_digest)
+        call fs_find_executable('z3', solver, have_solver)
         call cache_store_root(cache_dir)
         cache_dir = trim(cache_dir)//'/'//CACHE_SCHEMA
         call fs_make_dir(trim(cache_dir))
@@ -185,14 +189,61 @@ contains
                 return
             end if
             key = sha256_string(CACHE_SCHEMA//':'//exe//':'// &
-                merge('L', 'P', opts%library_roots)//':'//trim(files(i))//':'// &
+                merge('L', 'P', opts%library_roots)//':'// &
+                merge('Z', '-', have_solver)//':'//trim(files(i))//':'// &
                 digest//':'//sha256_string(imported))
             if (cache_load(dir//'/'//key, res)) return
             call safety_check_file(trim(files(i)), imported, res, opts)
+            if (have_solver) call discharge(trim(solver), res)
             call cache_store(dir//'/'//key, res)
         end subroutine analyze
 
     end subroutine lint_safety_run
+
+    subroutine discharge(solver, res)
+        !! Contracts the analysis left open (818) are proven when z3 finds
+        !! their negation unsatisfiable; proven ones are dropped.
+        character(len=*), intent(in) :: solver
+        type(safety_result_t), intent(inout) :: res
+        logical, allocatable :: keep(:)
+        character(len=512) :: script, output
+        character(len=:), allocatable :: packed, answer
+        integer :: k, j, n_args, unit, ios, exitcode, status
+
+        if (.not. allocated(res%obligations)) return
+        if (size(res%obligations) == 0) return
+        allocate (keep(size(res%diagnostics)))
+        keep = .true.
+        do k = 1, size(res%obligations)
+            call make_tmpfile('fo-safety-smt', script)
+            call make_tmpfile('fo-safety-smt-out', output)
+            open (newunit=unit, file=trim(script), status='replace', action='write', &
+                iostat=ios)
+            if (ios /= 0) cycle
+            write (unit, '(a)') res%obligations(k)%smt
+            close (unit)
+            packed = ''
+            n_args = 0
+            call argv_push(packed, n_args, solver)
+            call argv_push(packed, n_args, '-T:10')
+            call argv_push(packed, n_args, '-smt2')
+            call argv_push(packed, n_args, trim(script))
+            call process_run_argv_logged('.', packed, n_args, trim(output), .false., &
+                30, exitcode, heartbeat_s=0)
+            call read_text_file_alloc(trim(output), answer, status)
+            call delete_tmpfile(script)
+            call delete_tmpfile(output)
+            if (status /= 0) cycle
+            if (index(adjustl(answer), 'unsat') /= 1) cycle
+            do j = 1, size(res%diagnostics)
+                if (res%diagnostics(j)%code /= 818) cycle
+                if (res%diagnostics(j)%span%start%line /= res%obligations(k)%line) cycle
+                if (res%diagnostics(j)%message /= res%obligations(k)%message) cycle
+                keep(j) = .false.
+            end do
+        end do
+        res%diagnostics = pack(res%diagnostics, keep)
+    end subroutine discharge
 
     logical function provides(unit, name)
         type(scan_unit_t), intent(in) :: unit
