@@ -2,8 +2,11 @@
 
 `fo lint` runs FortFront's static safety analysis over every project source in
 module dependency order. Each file reads the summaries of the modules it uses,
-so a program is checked from its entry point through all its calls. Results are
-cached by file content, the summaries read and the fo executable. The design,
+so a program is checked from its entry point through all its calls. Sources of
+fetched dependencies (`build/dependencies/NAME` for fpm, `build/_deps/NAME-src`
+for CMake FetchContent) supply the summaries of the modules the project uses
+and are not reported. Results are cached by file content, the summaries read
+and the fo executable. The design,
 the diagnostic codes and the Rust and Go comparison are in FortFront's
 [safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
 gfortran, flang or ifx build the code as before; directives are comments.
@@ -40,7 +43,9 @@ subroutine solve(m, lda, a)
     !$fo require(lda >= max(1, m))
 ```
 
-A violated contract is an error (817), an unproven one a warning (818).
+A violated contract is an error (817), an unproven one a warning (818). z3 also
+discharges element writes of parallel loops (812) when no other iteration
+references the written elements.
 
 C interoperability (`bind(c)`, `type(c_ptr)`, `c_loc`, `c_f_pointer`) belongs
 in modules named `*_ffi` that carry `!$fo unsafe(ffi): reason`, and only the

@@ -116,6 +116,60 @@ program test_lint_safety_cli
         call assert_contains(result%stdout, 'app/main.f90:8:5: warning [818 contract]', &
             'without a solver the obligation stays open')
     end if
+
+    ! A fetched dependency supplies the summary of the procedure the parallel
+    ! loop calls; its own findings are not the project's.
+    call make_directory(join_path(project, 'build/dependencies/numlib/src'))
+    call write_text(join_path(project, 'build/dependencies/numlib/.git'), &
+        'gitdir: elsewhere'//nl)
+    call write_text(join_path(project, 'build/dependencies/numlib/src/numlib.f90'), &
+        'module numlib'//nl// &
+        '    implicit none'//nl// &
+        'contains'//nl// &
+        '    pure subroutine weights(n, x, w)'//nl// &
+        '        integer, intent(in) :: n'//nl// &
+        '        real, intent(in) :: x(n)'//nl// &
+        '        real, intent(out) :: w(n)'//nl// &
+        '        w = 2*x'//nl// &
+        '    end subroutine weights'//nl// &
+        '    subroutine unused()'//nl// &
+        '        real :: z'//nl// &
+        '        print *, z'//nl// &
+        '    end subroutine unused'//nl// &
+        'end module numlib'//nl)
+    call write_text(join_path(project, 'app/main.f90'), &
+        'program main'//nl// &
+        '    use numlib, only: weights'//nl// &
+        '    implicit none'//nl// &
+        '    integer, parameter :: m = 4096'//nl// &
+        '    real :: nodes(3), w(3, 8), h(m)'//nl// &
+        '    integer :: i, first, last'//nl// &
+        '    nodes = 1.0'//nl// &
+        '    !$omp parallel do'//nl// &
+        '    do i = 1, 8'//nl// &
+        '        call weights(3, nodes, w(:, i))'//nl// &
+        '    end do'//nl// &
+        '    !$omp end parallel do'//nl// &
+        '    !$omp parallel do private(last)'//nl// &
+        '    do first = 1, m, 64'//nl// &
+        '        last = min(m, first + 63)'//nl// &
+        '        h(first:last) = 0.0'//nl// &
+        '    end do'//nl// &
+        '    !$omp end parallel do'//nl// &
+        '    print *, w, h'//nl// &
+        'end program main'//nl)
+    call lint([character(len=32) :: 'lint'])
+    call assert_not_contains(result%stdout, 'shared variable nodes', &
+        'the dependency summary shows that weights only reads x')
+    call assert_not_contains(result%stdout, 'numlib.f90', &
+        'findings in dependencies are not reported')
+    if (have_solver) then
+        call assert_not_contains(result%stdout, 'shared variable h', &
+            'z3 proves that sections of width 64 at step 64 are disjoint')
+    else
+        call assert_contains(result%stdout, 'app/main.f90:16:9: warning [812 race]', &
+            'without a solver the element write stays open')
+    end if
     call finish_assertions()
 
 contains
