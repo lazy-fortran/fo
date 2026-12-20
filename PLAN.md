@@ -7,6 +7,18 @@ Issues define observable success and this plan orders delivery. Apply
 smallest complete change, and preserve supported behaviour and independent
 failure detection. The workspace master plan, when present, owns delivery order.
 
+## Safe Fortran profile (2026-12-20)
+
+`fo lint` checks the safe-Fortran profile by default (#443): FortFront's safety
+analysis runs over the project in module dependency order with cached module
+summaries, definite findings fail the run, and `--unsafe-inventory` counts
+`!$fo unsafe(kind): reason` markers and unmarked sites. Everything works while
+gfortran, flang or ifx build the code; FFC is not required. Next: the check that
+flags weakened contracts, new unsafe markers and looser tolerances for human
+sign-off (#444), and enforcement of the FFI convention (#445). Guarantees and
+measurements: FortFront's
+[safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
+
 ## Concurrent immutable blob reuse
 
 Gremlin materialization revalidates and retries a blob whose metadata changes
