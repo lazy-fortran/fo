@@ -26,8 +26,11 @@ program test_hook_precommit
     call make_scratch('fo-hook', scratch)
     ! The unbounded hook runs fast tests until fo.hookBudget, counted from its
     ! start, and a cold build on a loaded host can use up the default 10 s.
-    ! Checks of the budget itself set it in the repository, which overrides this.
-    call write_text(scratch//'/hook-gitconfig', '[fo]'//nl//'    hookBudget = 600'//nl)
+    ! The bounded hook's 8 s deadline is lifted the same way, so reuse checks
+    ! do not depend on host load. Checks of either limit set it in the
+    ! repository, which overrides this.
+    call write_text(scratch//'/hook-gitconfig', '[fo]'//nl//'    hookBudget = 600'//nl// &
+        '    hookDeadline = 600'//nl)
     project = join_path(scratch, 'project')
     call write_text(project//'/fpm.toml', 'name = "hook_probe"'//nl)
     original = 'module answer_mod'//nl//'    implicit none'//nl// &
@@ -264,6 +267,7 @@ program test_hook_precommit
     call write_text(project//'/CMakeLists.txt', read_text(project//'/CMakeLists.txt')// &
         'add_custom_target(long_build ALL COMMAND "${CMAKE_COMMAND}" -E sleep 30)'//nl)
     call git([character(len=64) :: 'add', 'CMakeLists.txt'])
+    call git([character(len=64) :: 'config', 'fo.hookDeadline', '8'])
     call system_clock(count=started, count_rate=rate)
     call bounded_hook()
     call system_clock(count=finished)
@@ -703,6 +707,7 @@ program test_hook_precommit
     call git([character(len=64) :: 'init', '-q'])
     call git([character(len=64) :: 'add', 'CMakeLists.txt', 'answer.f90'])
     call git([character(len=64) :: 'config', 'fo.hookBudget', '30'])
+    call git([character(len=64) :: 'config', 'fo.hookDeadline', '8'])
     call bounded_hook()
     call assert_contains(result%stdout, 'staged verification incomplete', &
         'bounded hook stops at its deadline')
@@ -1081,7 +1086,7 @@ contains
             integer(int64) :: begin, end, ticks
             call system_clock(count=begin, count_rate=ticks)
             call run_fo(driver, args, project, scratch//'/cache', result, &
-                extra_environment=extra_environment, timeout_ms=15000)
+                extra_environment=extra_environment, timeout_ms=120000)
             call system_clock(count=end)
             write (*, '(a,f8.3,a,i0)') 'bounded hook seconds=', &
                 real(end-begin)/real(ticks), ' exit=', result%exit_code

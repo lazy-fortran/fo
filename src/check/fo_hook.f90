@@ -133,10 +133,12 @@ contains
         integer :: status, n, attempt, cleanup
         logical :: found, owned, done
         type(exec_job_t) :: job
+        real(dp) :: started
 
         ! Reserve two seconds of the approximate ten-second commit budget
         ! for owned-process drainage and snapshot cleanup after cancellation.
-        commit_deadline = wall_time_seconds() + 8.0_dp
+        started = wall_time_seconds()
+        commit_deadline = started + 8.0_dp
         code = 1
         owned = .false.
         allocate(empty(0))
@@ -148,6 +150,7 @@ contains
             call git_text('.', git_words('rev-parse', '--show-toplevel'), root, status)
             if (status /= 0) exit validation
             root = fs_canonical_path(root)
+            commit_deadline = started + real(config_seconds(root, 'fo.hookDeadline', 8), dp)
             do attempt = 1, 100
                 snapshot = path_dirname(root)//'/.fo-hook-'// &
                     int_text(process_getpid())//'-'//int_text(attempt)

@@ -65,12 +65,14 @@ each case the time limit configured by `fo.hookBuildCap` instead of sharing the 
 Slow and default-excluded cases remain deferred. A failed, timed out or
 incomplete fast case fails preparation without writing a receipt. Preparation
 cannot be combined with `--bounded` or the internal `--view` option. The
-bounded commit command cancels owned work after eight seconds, reserving about
-two seconds for process drainage and snapshot cleanup. Raising manual budgets
-does not extend the commit budget. Configure the limits per repository:
+bounded commit command cancels owned work after `fo.hookDeadline` seconds
+(default eight), reserving about two seconds for process drainage and snapshot
+cleanup. Raising `fo.hookBudget` does not extend this deadline. Configure the
+limits per repository:
 
 ```sh
 git config fo.hookBudget 10
+git config fo.hookDeadline 8
 git config fo.hookBuildCap 900
 git config fo.hookFastThreshold 1
 ```
