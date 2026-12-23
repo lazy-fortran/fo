@@ -558,6 +558,8 @@ void fo_c_setenv_default(const char *name, const char *value) {
     }
     free(wide_name); free(wide_value);
 }
+void fo_c_enter_toolchain(void) {}
+void fo_c_restore_toolchain(void) {}
 void fo_c_configure_openmp(void) { fo_c_setenv_default("OMP_WAIT_POLICY", "PASSIVE"); }
 int fo_c_self_executable(char *out, int capacity) {
     wchar_t *image = calloc(32768, sizeof(*image));

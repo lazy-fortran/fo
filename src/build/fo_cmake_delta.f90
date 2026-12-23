@@ -7,7 +7,8 @@ module fo_cmake_delta
     !! execute only creates targets or tests (add_executable, add_library,
     !! add_test) or configures one it creates in the same edit (target_*,
     !! set_target_properties, set_tests_properties, set_property on TARGET or
-    !! TEST, add_dependencies, and project commands the caller declares).
+    !! TEST, add_dependencies, and project commands declared by the caller or
+    !! by set_property(GLOBAL PROPERTY FO_TEST_COMMANDS name...) in the project).
     !! Such an edit cannot change an existing target or test except through
     !! configure-time enumeration of all targets or tests, whose consumers
     !! callers keep (model_affected). An edit may also append literal source
@@ -83,7 +84,7 @@ contains
         type(string_t), intent(in), optional :: context(:)
         type(string_t), allocatable, intent(out), optional :: sources(:)
         type(command_t), allocatable :: old(:), new(:)
-        type(string_t), allocatable :: added(:), new_sources(:), touched(:)
+        type(string_t), allocatable :: added(:), new_sources(:), touched(:), declared(:)
         type(creation_t), allocatable :: made(:)
         integer, allocatable :: status(:), offsets(:), stack(:)
         logical, allocatable :: fresh(:), wild(:)
@@ -104,6 +105,15 @@ contains
         end if
         call align(old, new, status, added, offsets, new_sources, touched, reason)
         if (len(reason) > 0) return
+        declared = commands
+        call declared_commands(old, declared)
+        if (present(context)) then
+            do k = 1, size(context)
+                if (index(context(k)%s, 'FO_TEST_COMMANDS') == 0) cycle
+                call parse_commands(context(k)%s, others, parsed)
+                if (parsed) call declared_commands(others, declared)
+            end do
+        end if
         if (size(new_sources) > 0 .and. .not. present(sources)) then
             reason = 'edit appends sources to an existing target'
             return
@@ -291,7 +301,7 @@ contains
                         return
                     end if
                 case default
-                    if (.not. any_named(commands, name)) then
+                    if (.not. any_named(declared, name)) then
                         reason = name//' changes more than test registrations'
                         return
                     end if
@@ -941,6 +951,25 @@ contains
         end do
         at = size(args) + 1
     end function keyword_at
+
+    subroutine declared_commands(commands, names)
+        !! Appends the project commands that set_property(GLOBAL [APPEND]
+        !! PROPERTY FO_TEST_COMMANDS name...) declares to change only the test
+        !! their first argument names.
+        type(command_t), intent(in) :: commands(:)
+        type(string_t), allocatable, intent(inout) :: names(:)
+        integer :: k, at
+
+        do k = 1, size(commands)
+            if (commands(k)%name /= 'set_property') cycle
+            associate (args => commands(k)%args)
+                at = keyword_at(args, 'FO_TEST_COMMANDS')
+                if (at < 3 .or. at >= size(args)) cycle
+                if (args(1)%s == 'GLOBAL' .and. args(at - 1)%s == 'PROPERTY') &
+                    names = [names, args(at + 1:)]
+            end associate
+        end do
+    end subroutine declared_commands
 
     logical function any_named(names, name) result(found)
         type(string_t), intent(in) :: names(:)

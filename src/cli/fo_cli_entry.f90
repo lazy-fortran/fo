@@ -33,7 +33,8 @@ module fo_cli_entry
     use fo_fmt, only: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED, &
         write_git_changed_source_list
     use fo_process, only: process_exit, process_run_argv_logged, argv_push, &
-        process_configure_openmp, process_export_self_driver, &
+        process_configure_openmp, process_enter_toolchain, &
+        process_restore_toolchain, process_export_self_driver, &
         process_configure_pkg_config, process_has_fortran_source_ext
     use fo_ffc_cli, only: ffc_cmd_build, ffc_cmd_run, ffc_native_requested
     use fo_hook, only: hook_cli
@@ -769,6 +770,7 @@ contains
                 return
             end if
 
+            call process_enter_toolchain()
             uses_model = exec_uses_cmake_model(b)
             if (uses_model) then
                 ! The target is validated against the configured project model
@@ -842,6 +844,7 @@ contains
             do i = 1, n_words
                 if (parsed%to_program(i)) call argv_push(packed, n_args, trim(words(i)))
             end do
+            call process_restore_toolchain()
             ! Empty log_file makes the child inherit this terminal's stdout/stderr;
             ! timeout 0 means no limit (an interactive app may run arbitrarily long).
             call process_run_argv_logged(trim(parsed%cwd), packed, n_args, '', .false., &

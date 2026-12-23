@@ -117,6 +117,9 @@ program test_cmake_delta
             'add_test(NAME island_tail COMMAND test_island tail)'//nl// &
             'label_test(island_tail fast CLASSES mhd)'), &
         [string_t('label_test')], 'island_tail', 'island_decimal')
+    call declares('set_property(GLOBAL PROPERTY FO_TEST_COMMANDS other label_test)', .true.)
+    call declares('set_property(GLOBAL PROPERTY FO_TEST_COMMANDS other)', .false.)
+    call declares('set_property(GLOBAL PROPERTY OTHER_COMMANDS label_test)', .false.)
 
     call appends('new source appended to a library with a new test', &
         edit('add_executable(test_island test/test_island.f90'//nl// &
@@ -280,6 +283,27 @@ contains
                 label//': leaves existing target core')
         end if
     end subroutine registers_with
+
+    subroutine declares(declaration, accepted)
+        !! A new test labelled by a project command, with a declaration of
+        !! such commands in this listfile and in another one.
+        character(len=*), intent(in) :: declaration
+        logical, intent(in) :: accepted
+        type(string_t), allocatable :: tests(:), made(:)
+        character(len=:), allocatable :: reason, tail
+        logical :: ok
+
+        tail = 'add_test(NAME island_tail COMMAND test_island tail)'//nl// &
+            'label_test(island_tail fast CLASSES mhd)'//nl
+        call cmake_registration_delta(base//declaration//nl, &
+            base//declaration//nl//tail, none, tests, made, ok, reason)
+        call assert_true(ok .eqv. accepted, 'in the listfile: '//declaration)
+        call cmake_registration_delta(base, base//tail, none, tests, made, ok, reason, &
+            [string_t(declaration//nl)])
+        call assert_true(ok .eqv. accepted, 'in another listfile: '//declaration)
+        if (ok) call assert_true(matches(tests, 'island_tail') .and. &
+            .not. matches(tests, 'island_decimal'), 'selects the labelled test only')
+    end subroutine declares
 
     subroutine widens(label, new_text)
         character(len=*), intent(in) :: label, new_text

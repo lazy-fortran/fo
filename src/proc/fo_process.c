@@ -2157,6 +2157,29 @@ static void configure_darwin_toolchain_path(void) {
 }
 #endif
 
+#if defined(__APPLE__)
+static char *caller_compiler_path;
+#endif
+
+/* The toolchain of fo_c_configure_openmp for the build of `fo exec`, whose
+   cache keys and build tree must be those of `fo build`. The program gets the
+   caller's COMPILER_PATH back from fo_c_restore_toolchain. */
+void fo_c_enter_toolchain(void) {
+#if defined(__APPLE__)
+    const char *path = getenv("COMPILER_PATH");
+    free(caller_compiler_path);
+    caller_compiler_path = path ? strdup(path) : NULL;
+    configure_darwin_toolchain_path();
+#endif
+}
+
+void fo_c_restore_toolchain(void) {
+#if defined(__APPLE__)
+    if (caller_compiler_path) setenv("COMPILER_PATH", caller_compiler_path, 1);
+    else unsetenv("COMPILER_PATH");
+#endif
+}
+
 void fo_c_configure_openmp(void) {
 #if defined(__APPLE__)
     /* Called once before a build or test pipeline, like the policy below. */

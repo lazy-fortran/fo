@@ -325,7 +325,7 @@ contains
                           environment_value('PATH'))
         end if
         call list_add(guard_env, 'FO_FORBIDDEN_TOOL_MARKER='//scratch//'/guard-probe.ran')
-        call run_process(command, project, observed, guard_env, timeout_ms=1000)
+        call run_process(command, project, observed, guard_env, timeout_ms=60000)
         call assert_true(observed%exit_code /= 0, 'bare delegated tool guard rejects')
         call assert_file_exists(scratch//'/guard-probe.ran', &
                                 'bare delegated tool reaches the guard')

@@ -333,7 +333,7 @@ contains
 
     subroutine exercise_flavours(project)
         character(:), allocatable, intent(out) :: project
-        type(string_list_t) :: command
+        type(string_list_t) :: command, caller
         type(process_result_t) :: child
 
         project = join_path(scratch, 'flavours')
@@ -345,8 +345,11 @@ contains
             "print '(a)', 'plain'" // new_line('a') // '#endif' // new_line('a') // &
             'if (command_argument_count() > 0) then' // new_line('a') // &
             'call get_command_argument(1, word)' // new_line('a') // &
+            "print '(a)', trim(word)" // new_line('a') // &
+            "if (word == 'COMPILER_PATH') then" // new_line('a') // &
+            'call get_environment_variable(trim(word), word)' // new_line('a') // &
             "print '(a)', trim(word)" // new_line('a') // 'end if' // new_line('a') // &
-            'end program flavour' // new_line('a'))
+            'end if' // new_line('a') // 'end program flavour' // new_line('a'))
         command = words([character(len=32) :: 'build', '--flag', '-DFAST'])
         call invoke(project, command, child)
         call assert_process_ok(child, 'build preprocessor flag profile')
@@ -378,6 +381,15 @@ contains
         call assert_process_ok(child, 'program receives argument after target')
         call assert_equal_string(child%stdout, 'plain' // new_line('a') // &
             '--flag' // new_line('a'), 'post-target --flag reaches the application')
+        ! The build of `fo exec` puts its toolchain into COMPILER_PATH; the
+        ! program sees the value of the caller.
+        call list_add(caller, 'COMPILER_PATH=/caller/tools')
+        command = words([character(len=32) :: 'exec', 'flavour', 'COMPILER_PATH'])
+        call run_fo(driver, command, project, join_path(scratch, '.fo-cache'), child, caller)
+        call assert_process_ok(child, 'program runs with the environment of the caller')
+        call assert_equal_string(child%stdout, 'plain' // new_line('a') // &
+            'COMPILER_PATH' // new_line('a') // '/caller/tools' // new_line('a'), &
+            'fo exec leaves COMPILER_PATH of the program alone')
         command = words([character(len=32) :: 'exec', 'flavour', '--help'])
         call invoke(project, command, child)
         call assert_process_ok(child, 'program receives help argument after target')
