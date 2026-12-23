@@ -27,7 +27,8 @@ module fo_project_load
         SELECT_UNKNOWN_NAME, SELECT_EMPTY, SELECT_NAMED_EXCLUDED, &
         CASE_DEFAULT_EXCLUDED
     use fo_project_model, only: model_unit_t, model_layering_t, model_layering, &
-        model_layering_sources, model_affected, CASE_SELECTED, ORIGIN_PROJECT, &
+        model_layering_sources, model_affected, documentation_like, CASE_SELECTED, &
+        ORIGIN_PROJECT, &
         model_listing_t, model_expand_cases, model_collapse_cases
     use fo_build_tree, only: native_output_dir
     use fo_test_cases, only: CASE_SEP, case_list, case_listing_t, case_matches
@@ -421,6 +422,7 @@ contains
         if (git_ok) then
             call project_cmake_delta(trim(b%project_dir), base_ref(), &
                 trim(b%project_dir), changed, delta)
+            call project_data_readers(trim(b%project_dir), changed, delta)
             call project_affected(b, flags, request, changed, model, selection, &
                 widen_reasons, ierr, message, restrict=only_changed, &
                 configured=configured, delta=delta)
@@ -1186,7 +1188,7 @@ contains
         type(cmake_delta_t), intent(out) :: delta
         type(string_t), allocatable :: commands(:), listfiles(:), context(:), &
             tests(:), targets(:), sources(:)
-        character(len=:), allocatable :: text, old_text, new_text, reason, path
+        character(len=:), allocatable :: text, old_text, new_text, reason, path, directory
         integer :: k, j, status, n
         logical :: ok, exists, any_cmake
 
@@ -1243,8 +1245,12 @@ contains
             call cmake_registration_delta(old_text, new_text, commands, tests, &
                 targets, ok, reason, context(1:n), sources)
             if (.not. ok) cycle
-            call fresh_sources(repo_dir, base, new_dir, &
-                path(:index(path, '/', back=.true.)), sources, ok)
+            ! An included *.cmake file resolves sources against the listfile
+            ! that includes it, the root one here.
+            directory = ''
+            if (index(path, '.cmake', back=.true.) /= len(path) - 5) &
+                directory = path(:index(path, '/', back=.true.))
+            call fresh_sources(repo_dir, base, new_dir, directory, sources, ok)
             if (.not. ok) cycle
             delta%paths = [delta%paths, string_t(path)]
             delta%tests = [delta%tests, tests]
@@ -1252,6 +1258,131 @@ contains
             delta%sources = [delta%sources, sources]
         end do
     end subroutine project_cmake_delta
+
+    subroutine project_data_readers(repo_dir, changed, delta)
+        !! delta%data: the changed scripts, inputs and data files whose readers
+        !! are known. A test reaches a file through its command, which CTest
+        !! gives with every variable expanded, or through a tracked file that
+        !! names it or hands on its directory. A Fortran source that names the
+        !! file joins changed. Any other mention outside documentation, or a
+        !! directory handed on, leaves the readers unknown: the file is no
+        !! data entry and widens as before.
+        character(len=*), intent(in) :: repo_dir
+        type(string_t), allocatable, intent(inout) :: changed(:)
+        type(cmake_delta_t), intent(inout) :: delta
+        type(string_t), allocatable :: sources(:), files(:)
+        character(len=:), allocatable :: path, stem
+        integer :: k, j, n, dot
+        logical :: known, listed
+
+        allocate(delta%data(0), delta%listed(0), sources(0))
+        do k = 1, size(changed)
+            path = changed(k)%s
+            if (len(path) == 0) cycle
+            if (path(1:1) == '/' .or. index(path, 'build/') == 1) cycle
+            if (cmake_listfile(path) .or. path == 'fpm.toml') cycle
+            if (documentation_like(path)) cycle
+            known = .true.
+            listed = .false.
+            stem = path(index(path, '/', back=.true.) + 1:)
+            dot = index(stem, '.py', back=.true.)
+            if (dot > 1 .and. dot == len(stem) - 2) stem = stem(:dot - 1)
+            call mentions([string_t('-F'), string_t('-e'), string_t(stem)], files, known)
+            n = size(sources)
+            do j = 1, size(files)
+                if (files(j)%s == path) cycle
+                if (cmake_listfile(files(j)%s)) then
+                    listed = .true.
+                else if (fortran_file(files(j)%s)) then
+                    sources = [sources, files(j)]
+                else
+                    known = .false.
+                end if
+            end do
+            if (known) known = .not. directory_handed_on(path)
+            if (.not. known) then
+                sources = sources(:n)
+                cycle
+            end if
+            delta%data = [delta%data, string_t(path)]
+            delta%listed = [delta%listed, listed]
+        end do
+        changed = [changed, sources]
+
+    contains
+
+        subroutine mentions(pattern, files, ok)
+            !! Tracked files outside documentation that match pattern.
+            type(string_t), intent(in) :: pattern(:)
+            type(string_t), allocatable, intent(out) :: files(:)
+            logical, intent(inout) :: ok
+            character(len=:), allocatable :: text
+            integer :: status
+
+            allocate(files(0))
+            call git_capture(repo_dir, [string_t('grep'), string_t('-l'), string_t('-z'), &
+                pattern, string_t('--'), string_t('.'), string_t(':(exclude,glob)**/*.md'), &
+                string_t(':(exclude,glob)**/*.rst'), string_t(':(exclude)doc'), &
+                string_t(':(exclude)docs'), string_t(':(exclude).github')], text, status)
+            if (status == 0) call split_nul(text, files)
+            if (status > 1) ok = .false.
+        end subroutine mentions
+
+        logical function directory_handed_on(path) result(found)
+            !! A tracked file names a directory of path without a file in it:
+            !! before a quote, bracket, wildcard or line end, before a blank in
+            !! CMake, or before a variable elsewhere (CMake expands its own).
+            !! Lines that start as a comment do not count.
+            character(len=*), intent(in) :: path
+            type(string_t), allocatable :: files(:)
+            character(len=:), allocatable :: place, start
+            integer :: at, i, step
+            logical :: ok
+
+            found = .false.
+            ok = .true.
+            at = 0
+            do
+                step = index(path(at + 1:), '/')
+                if (step == 0) exit
+                at = at + step
+                place = ''
+                do i = 1, at - 1
+                    if (path(i:i) == '.' .or. path(i:i) == '+') place = place//'\'
+                    place = place//path(i:i)
+                end do
+                ! The path starts at a blank or quote, or follows a variable
+                ! or `..`: output/cases is not cases.
+                start = '^[[:space:]]*([^!#[:space:]].*)?'// &
+                    '(^|[^][:alnum:]_./!#-]|[]})"''.]/|[$][[:alnum:]_]+/)'//place
+                call mentions([string_t('-E'), string_t('-e'), &
+                    string_t(start//'/?(["'')*]|$)')], files, ok)
+                found = found .or. size(files) > 0 .or. .not. ok
+                call mentions([string_t('-E'), string_t('-e'), &
+                    string_t(start//'/?[[:space:]]')], files, ok)
+                do i = 1, size(files)
+                    if (cmake_listfile(files(i)%s)) found = .true.
+                end do
+                call mentions([string_t('-E'), string_t('-e'), &
+                    string_t(start//'/?[${%]')], files, ok)
+                do i = 1, size(files)
+                    if (.not. cmake_listfile(files(i)%s)) found = .true.
+                end do
+                if (found .or. .not. ok) exit
+            end do
+            found = found .or. .not. ok
+        end function directory_handed_on
+
+    end subroutine project_data_readers
+
+    logical function fortran_file(path) result(yes)
+        character(len=*), intent(in) :: path
+        integer :: dot
+
+        dot = index(path, '.', back=.true.)
+        yes = .false.
+        if (dot > 0) yes = any(path(dot + 1:) == ['f90', 'F90', 'f  ', 'F  '])
+    end function fortran_file
 
     subroutine fresh_sources(repo_dir, base, new_dir, directory, sources, ok)
         !! ok: each source appended to an existing target (relative to

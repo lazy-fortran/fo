@@ -46,6 +46,7 @@ program test_test_since
     call pin_bump()
     call cmake_pin_bump()
     call cmake_appended_source()
+    call cmake_data_files()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -142,6 +143,8 @@ contains
         call write_text(join_path(dep, 'src/m1.f90'), 'module m1'//nl// &
             '    implicit none'//nl//'    integer, parameter :: v1 = 1 + 0'//nl// &
             'end module m1'//nl)
+        call write_text(join_path(dep, 'test/check.f90'), 'print *, 1'//nl//'end'//nl)
+        call git([character(len=32) :: 'add', '-A'])
         call git([character(len=32) :: 'commit', '-qam', 'Two'])
         second = head()
 
@@ -208,6 +211,56 @@ contains
         call assert_contains(result%stdout//result%stderr, 'affected selection widened', &
             'appending a source that existed before widens')
     end subroutine cmake_appended_source
+
+    subroutine cmake_data_files()
+        !! A changed script or input file selects the cases that name it in
+        !! their command, none if no tracked file names it, and widens when a
+        !! source gets its directory.
+        character(:), allocatable :: lists
+        project = join_path(scratch, 'cmake-data')
+        call write_text(join_path(project, '.gitignore'), 'build/'//nl)
+        call module_source('a', 1)
+        call module_source('b', 2)
+        call test_source('a', 1)
+        call test_source('b', 2)
+        lists = 'cmake_minimum_required(VERSION 3.20)'//nl// &
+            'project(app LANGUAGES Fortran)'//nl//'enable_testing()'//nl// &
+            'add_library(core src/a.f90 src/b.f90)'//nl// &
+            'foreach(t a b)'//nl// &
+            '    add_executable(test_${t} test/test_${t}.f90)'//nl// &
+            '    target_link_libraries(test_${t} PRIVATE core)'//nl// &
+            '    add_test(NAME test_${t} COMMAND test_${t}'//nl// &
+            '        ${CMAKE_SOURCE_DIR}/cases/${t}_input.nml)'//nl//'endforeach()'//nl
+        call write_text(join_path(project, 'CMakeLists.txt'), lists)
+        call write_text(join_path(project, 'cases/a_input.nml'), '1'//nl)
+        call write_text(join_path(project, 'cases/study.py'), 'print(1)'//nl)
+        call git([character(len=32) :: 'init', '-q'])
+        call git([character(len=32) :: 'add', '-A'])
+        call git([character(len=32) :: 'commit', '-qm', 'Base'])
+
+        call write_text(join_path(project, 'cases/study.py'), 'print(2)'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Study'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_process_ok(result, 'fo test --since lists after a script edit')
+        call assert_not_contains(result%stdout, 'test_', 'a script no test names selects none')
+
+        call write_text(join_path(project, 'cases/a_input.nml'), '2'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Input'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_contains(result%stdout, 'test_a', 'the test that names the input is selected')
+        call assert_not_contains(result%stdout, 'test_b', 'a test that names another is not')
+
+        call write_text(join_path(project, 'test/test_b.f90'), 'program test_b'//nl// &
+            '    use b'//nl//'    implicit none'//nl// &
+            '    character(*), parameter :: place = "cases/"'//nl// &
+            '    if (value_b /= 2) error stop 1'//nl//'end program test_b'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Directory'])
+        call write_text(join_path(project, 'cases/study.py'), 'print(3)'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Study again'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_contains(result%stdout//result%stderr, 'affected selection widened', &
+            'a file below a directory a source reads widens')
+    end subroutine cmake_data_files
 
     subroutine append_lists(sources, extra)
         character(len=*), intent(in) :: sources, extra

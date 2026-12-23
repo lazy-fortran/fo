@@ -583,6 +583,11 @@ contains
                 if (n_args < 2) cycle
                 k = declared_case(model, args(1)%s, registration)
                 if (k == 0) cycle
+                if (.not. allocated(model%cases(k)%command)) then
+                    model%cases(k)%registered = args(2:n_args)
+                else if (size(model%cases(k)%command) == 0) then
+                    model%cases(k)%registered = args(2:n_args)
+                end if
                 if (model%cases(k)%command_target /= 0) cycle
                 call map_command_artifacts(model, k, args(2:n_args))
             case ('set_tests_properties')
