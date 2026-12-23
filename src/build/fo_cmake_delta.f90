@@ -11,10 +11,14 @@ module fo_cmake_delta
     !! Such an edit cannot change an existing target or test except through
     !! configure-time enumeration of all targets or tests, whose consumers
     !! callers keep (model_affected). An edit may also append literal source
-    !! paths to an existing add_executable, add_library or target_sources;
+    !! paths to an existing add_executable, add_library or target_sources,
+    !! or insert literal Fortran files into a target_sources list;
     !! callers accept it only when each appended source is new and provides
     !! no module another unit provides, so that the module-use and link
-    !! closures of the changed sources capture its effect. Every other edit,
+    !! closures of the changed sources capture its effect. An edit of the
+    !! properties of existing tests named literally (set_tests_properties,
+    !! set_property on TEST) affects these tests, which are returned with the
+    !! created ones. Every other edit,
     !! including any edit inside a function or macro body, a removed command,
     !! another changed argument, a fixture setup or cleanup property or an
     !! unparsable file, is not a registration and widens the selection.
@@ -34,12 +38,17 @@ module fo_cmake_delta
         !! the tests and targets those edits create. scripts: changed *.cmake
         !! files that no listfile includes, read only by `cmake -P`. sources:
         !! the new sources (relative to the project root) that those edits
-        !! append to existing targets.
+        !! append to existing targets. data: changed files that are neither
+        !! source nor build description and that only the cases whose command
+        !! or properties name them read (project_data_readers); listed(k): a
+        !! CMake file names data(k), so that some case has to.
         type(string_t), allocatable :: paths(:), tests(:), targets(:), scripts(:), &
-            sources(:)
+            sources(:), data(:)
+        logical, allocatable :: listed(:)
     end type cmake_delta_t
 
-    integer, parameter :: KEPT = 0, INSERTED = 1, MODIFIED = 2, APPENDED = 3
+    integer, parameter :: KEPT = 0, INSERTED = 1, MODIFIED = 2, APPENDED = 3, &
+        RETUNED = 4
     integer, parameter :: KIND_TEST = 1, KIND_TARGET = 2
     !! Largest middle section (old x new commands) the alignment compares.
     integer, parameter :: MAX_CELLS = 25000000
@@ -74,7 +83,7 @@ contains
         type(string_t), intent(in), optional :: context(:)
         type(string_t), allocatable, intent(out), optional :: sources(:)
         type(command_t), allocatable :: old(:), new(:)
-        type(string_t), allocatable :: added(:), new_sources(:)
+        type(string_t), allocatable :: added(:), new_sources(:), touched(:)
         type(creation_t), allocatable :: made(:)
         integer, allocatable :: status(:), offsets(:), stack(:)
         logical, allocatable :: fresh(:), wild(:)
@@ -93,7 +102,7 @@ contains
             reason = 'cannot parse the CMake commands'
             return
         end if
-        call align(old, new, status, added, offsets, new_sources, reason)
+        call align(old, new, status, added, offsets, new_sources, touched, reason)
         if (len(reason) > 0) return
         if (size(new_sources) > 0 .and. .not. present(sources)) then
             reason = 'edit appends sources to an existing target'
@@ -128,11 +137,11 @@ contains
                 if (status(stack(k)) /= KEPT) fresh(j) = .true.
                 if (status(stack(k)) == INSERTED) wild(j) = .true.
             end do
-            if (fresh(j) .and. status(j) == APPENDED) then
-                reason = 'edit appends sources inside a changed loop'
+            if (fresh(j) .and. (status(j) == APPENDED .or. status(j) == RETUNED)) then
+                reason = 'edit changes '//new(j)%name//' inside a changed loop'
                 return
             end if
-            if (fresh(j) .or. status(j) == APPENDED) then
+            if (fresh(j) .or. status(j) == APPENDED .or. status(j) == RETUNED) then
                 do k = 1, top
                     select case (new(stack(k))%name)
                     case ('function', 'macro')
@@ -189,7 +198,7 @@ contains
         ! Unchanged commands that name a created target or test would now
         ! see it: if(TARGET ...), a link item that becomes this target, ...
         do j = 1, size(new)
-            if (fresh(j)) cycle
+            if (fresh(j) .or. status(j) == RETUNED) cycle
             call unseen(new(j))
             if (len(reason) > 0) return
         end do
@@ -207,6 +216,7 @@ contains
             end do
         end if
         if (present(sources)) sources = new_sources
+        tests = [tests, touched]
         ok = .true.
 
     contains
@@ -237,7 +247,8 @@ contains
         end subroutine creation
 
         subroutine configure(j)
-            !! A fresh configuring command must name only creations of the edit.
+            !! A fresh configuring command must name only creations of the
+            !! edit, or existing tests by their literal names.
             integer, intent(in) :: j
             integer :: a, first, last, kind
 
@@ -301,6 +312,11 @@ contains
                 end if
                 do a = first, last
                     if (.not. created(args(a)%s, kind, inner(j))) then
+                        if (kind == KIND_TEST .and. name(1:4) == 'set_' .and. &
+                                scan(args(a)%s, '$;<>') == 0) then
+                            touched = [touched, args(a)]
+                            cycle
+                        end if
                         reason = name//' changes '//args(a)%s// &
                             ', which this edit does not create'
                         return
@@ -392,23 +408,25 @@ contains
 
     end subroutine cmake_registration_delta
 
-    subroutine align(old, new, status, added, offsets, new_sources, reason)
+    subroutine align(old, new, status, added, offsets, new_sources, touched, reason)
         !! status(j) of each new command: KEPT, INSERTED, MODIFIED (a
         !! literal foreach whose old items are a subsequence of its new items;
         !! its new items are added(offsets(j)+1:) up to the next MODIFIED) or
         !! APPENDED (a source list with literal sources appended to it, which
-        !! new_sources collects). reason is set when an old command is removed
+        !! new_sources collects) or RETUNED (a set_tests_properties with other
+        !! names or properties; touched collects the tests it changes). reason is set when an old command is removed
         !! or changed otherwise.
         type(command_t), intent(in) :: old(:), new(:)
         integer, allocatable, intent(out) :: status(:), offsets(:)
         type(string_t), allocatable, intent(inout) :: added(:), new_sources(:)
+        type(string_t), allocatable, intent(out) :: touched(:)
         character(len=:), allocatable, intent(inout) :: reason
         integer, allocatable :: lcs(:, :), old_hash(:), new_hash(:), gap_old(:), gap_new(:)
         integer :: m, n, p, s, mo, mn, a, b, n_old, n_new
 
         m = size(old)
         n = size(new)
-        allocate(status(n), offsets(n), gap_old(m), gap_new(n))
+        allocate(status(n), offsets(n), gap_old(m), gap_new(n), touched(0))
         status = INSERTED
         offsets = 0
         old_hash = [(key_hash(old(a)%key), a=1, m)]
@@ -492,7 +510,7 @@ contains
             !! command of the same gap appends literal sources to.
             integer :: d, i, from
             type(string_t), allocatable :: old_items(:), new_items(:), extra(:)
-            logical :: literal
+            logical :: literal, matched
 
             from = 1
             do d = 1, n_old
@@ -501,10 +519,24 @@ contains
                     case ('foreach')
                     case ('add_executable', 'add_library', 'target_sources')
                         do i = from, n_new
-                            if (.not. appends(o, new(gap_new(i)))) cycle
+                            call source_insertion(o, new(gap_new(i)), extra, matched)
+                            if (.not. matched) cycle
                             status(gap_new(i)) = APPENDED
-                            new_sources = [new_sources, &
-                                new(gap_new(i))%args(size(o%args) + 1:)]
+                            new_sources = [new_sources, extra]
+                            from = i + 1
+                            exit
+                        end do
+                        if (i > n_new) then
+                            reason = 'edit removes or changes '//o%name
+                            return
+                        end if
+                        cycle
+                    case ('set_tests_properties')
+                        do i = from, n_new
+                            call retuned_tests(o, new(gap_new(i)), extra, matched)
+                            if (.not. matched) cycle
+                            status(gap_new(i)) = RETUNED
+                            touched = [touched, extra]
                             from = i + 1
                             exit
                         end do
@@ -566,6 +598,83 @@ contains
         end do
         yes = .true.
     end function appends
+
+    subroutine source_insertion(old, new, extra, ok)
+        !! new is old with the sources extra appended, or with literal Fortran
+        !! files inserted behind the scope keyword of target_sources, where
+        !! they change the role of no other argument.
+        type(command_t), intent(in) :: old, new
+        type(string_t), allocatable, intent(out) :: extra(:)
+        logical, intent(out) :: ok
+        integer :: k, n
+
+        ok = appends(old, new)
+        if (ok) then
+            extra = new%args(size(old%args) + 1:)
+            return
+        end if
+        if (new%name /= 'target_sources' .or. old%name /= new%name) return
+        if (size(old%args) < 2 .or. size(new%args) < 2) return
+        if (old%args(1)%s /= new%args(1)%s .or. old%args(2)%s /= new%args(2)%s) return
+        if (index(old%key//new%key, achar(1)) > 0) return
+        if (keyword_at(old%args, 'FILE_SET') <= size(old%args)) return
+        call extension(old%args, new%args, extra, ok)
+        do k = 1, size(extra)
+            n = len(extra(k)%s)
+            if (scan(extra(k)%s, '$;<>') > 0 .or. n < 5) ok = .false.
+            if (.not. ok) return
+            ok = to_lower(extra(k)%s(n - 3:n)) == '.f90'
+        end do
+    end subroutine source_insertion
+
+    subroutine retuned_tests(old, new, names, ok)
+        !! ok: both commands set properties of literally named tests, at least
+        !! one of them in both, and no fixture setup or cleanup. names are the
+        !! tests only one of them names if the properties agree, else all.
+        type(command_t), intent(in) :: old, new
+        type(string_t), allocatable, intent(out) :: names(:)
+        logical, intent(out) :: ok
+        integer :: k, n_old, n_new
+        logical :: shared, equal
+
+        allocate(names(0))
+        ok = .false.
+        if (new%name /= old%name) return
+        n_old = keyword_at(old%args, 'PROPERTIES') - 1
+        n_new = keyword_at(new%args, 'PROPERTIES') - 1
+        if (provides_fixture(old%args) .or. provides_fixture(new%args)) return
+        equal = property_text(old) == property_text(new)
+        shared = .false.
+        do k = 1, n_new
+            if (scan(new%args(k)%s, '$;<>') > 0) return
+            if (keyword_at(old%args(:n_old), new%args(k)%s) <= n_old) then
+                shared = .true.
+                if (equal) cycle
+            end if
+            names = [names, new%args(k)]
+        end do
+        do k = 1, n_old
+            if (scan(old%args(k)%s, '$;<>') > 0) return
+            if (keyword_at(new%args(:n_new), old%args(k)%s) > n_new) &
+                names = [names, old%args(k)]
+        end do
+        ok = shared
+    end subroutine retuned_tests
+
+    logical function provides_fixture(args) result(found)
+        type(string_t), intent(in) :: args(:)
+
+        found = keyword_at(args, 'FIXTURES_SETUP') <= size(args) .or. &
+            keyword_at(args, 'FIXTURES_CLEANUP') <= size(args)
+    end function provides_fixture
+
+    function property_text(command) result(text)
+        !! The properties of set_tests_properties with their quoting.
+        type(command_t), intent(in) :: command
+        character(len=:), allocatable :: text
+
+        text = command%key(max(1, index(command%key, 'PROPERTIES'//achar(30))):)
+    end function property_text
 
     subroutine loop_items(command, items, literal)
         !! Items of foreach(var item...) or foreach(var IN ITEMS item...).

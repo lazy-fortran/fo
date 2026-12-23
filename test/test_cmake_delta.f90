@@ -21,6 +21,7 @@ program test_cmake_delta
         'enable_testing()'//nl// &
         'set(PIN "8dbbf3a2")'//nl// &
         'add_library(core src/core.f90)'//nl// &
+        'target_sources(core PRIVATE src/a.f90 src/b.f90)'//nl// &
         'add_executable(test_island test/test_island.f90'//nl// &
         '    test/support/leaves.f90)'//nl// &
         'target_link_libraries(test_island PRIVATE core)'//nl// &
@@ -50,6 +51,8 @@ program test_cmake_delta
         '    add_test(NAME provider_${case}_p2 COMMAND test_island ${case} 2 4)'//nl// &
         '    set_tests_properties(provider_${case}_p2 PROPERTIES TIMEOUT 900)'//nl// &
         'endforeach()'//nl// &
+        'set_tests_properties(provider_tangent_p2 provider_nested_p2 PROPERTIES'//nl// &
+        '    LABELS study)'//nl// &
         'foreach(item IN LISTS EXTRA_TESTS)'//nl// &
         '    add_test(NAME extra_${item} COMMAND test_island ${item})'//nl// &
         'endforeach()'//nl// &
@@ -135,6 +138,30 @@ program test_cmake_delta
             'foreach(t alpha beta gamma)'//nl// &
             '    add_executable(unit_${t} test/unit_${t}.f90 test/extra.f90)'))
 
+    call appends('source inserted among target_sources', &
+        edit('target_sources(core PRIVATE src/a.f90 src/b.f90)', &
+            'target_sources(core PRIVATE src/a.f90 src/wall.f90 src/b.f90)'), &
+        'src/wall.f90', '')
+    call appends_not('scope inserted among target_sources', &
+        edit('target_sources(core PRIVATE src/a.f90 src/b.f90)', &
+            'target_sources(core PRIVATE src/a.f90 PUBLIC src/b.f90)'))
+
+    ! Properties of existing tests: only these tests are affected.
+    call registers('existing test gains a property', &
+        edit('if(WITH_GEN)', &
+            'set_tests_properties(island_decimal PROPERTIES TIMEOUT 5)'//nl//'if(WITH_GEN)'), &
+        'island_decimal', 'island_width_equal provider_tangent_p2', '')
+    call registers('time limit of an existing test changed', &
+        edit('set_tests_properties(island_decimal PROPERTIES LABELS rm TIMEOUT 300)', &
+            'set_tests_properties(island_decimal PROPERTIES LABELS rm TIMEOUT 600)'), &
+        'island_decimal', 'island_width_equal provider_tangent_p2', '')
+    call registers('new loop item named in an existing property list', &
+        replaced(edit('foreach(case tangent nested)', 'foreach(case tangent nested vacuum)'), &
+            'set_tests_properties(provider_tangent_p2 provider_nested_p2 PROPERTIES', &
+            'set_tests_properties(provider_tangent_p2 provider_nested_p2'//nl// &
+            '    provider_vacuum_p2 PROPERTIES'), &
+        'provider_vacuum_p2', 'provider_tangent_p2 provider_nested_p2 island_decimal', '')
+
     ! Edits that must widen.
     call widens('dependency pin changed', &
         edit('set(PIN "8dbbf3a2")', 'set(PIN "57e3bb59")'))
@@ -144,9 +171,11 @@ program test_cmake_delta
         edit('target_link_libraries(test_island PRIVATE core)', &
             'target_link_libraries(test_island PRIVATE core)'//nl// &
             'target_link_libraries(test_island PRIVATE extra)'))
-    call widens('existing test gains a property', &
-        edit('if(WITH_GEN)', &
-            'set_tests_properties(island_decimal PROPERTIES TIMEOUT 5)'//nl//'if(WITH_GEN)'))
+    call widens('existing test becomes a fixture', &
+        edit('set_tests_properties(island_decimal PROPERTIES LABELS rm TIMEOUT 300)', &
+            'set_tests_properties(island_decimal PROPERTIES LABELS rm FIXTURES_SETUP s)'))
+    call widens('properties of every test of an existing loop changed', &
+        edit('PROPERTIES TIMEOUT 900)', 'PROPERTIES TIMEOUT 1800)'))
     call widens('existing test command changed', &
         edit('add_test(NAME island_decimal COMMAND test_island probe mixed 4 4)', &
             'add_test(NAME island_decimal COMMAND test_island probe mixed 4 8)'))
@@ -199,12 +228,19 @@ contains
     function edit(old, new) result(text)
         character(len=*), intent(in) :: old, new
         character(len=:), allocatable :: text
+
+        text = replaced(base, old, new)
+    end function edit
+
+    function replaced(from, old, new) result(text)
+        character(len=*), intent(in) :: from, old, new
+        character(len=:), allocatable :: text
         integer :: at
 
-        at = index(base, old)
+        at = index(from, old)
         call assert_true(at > 0, 'fixture contains: '//old)
-        text = base(1:at - 1)//new//base(at + len(old):)
-    end function edit
+        text = from(1:at - 1)//new//from(at + len(old):)
+    end function replaced
 
     subroutine registers(label, new_text, created, untouched, targets)
         character(len=*), intent(in) :: label, new_text, created, untouched, targets

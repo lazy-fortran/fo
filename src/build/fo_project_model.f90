@@ -110,6 +110,9 @@ module fo_project_model
         integer :: command_target = 0
         !! Full argv of the case where the adapter knows one (CTest).
         type(string_t), allocatable :: command(:)
+        !! The argv the generated CTestTestfile.cmake registers, for a case
+        !! whose command CTest does not report before its executable exists.
+        type(string_t), allocatable :: registered(:)
         integer :: mapping = MAP_UNKNOWN
         !! Explicitly declared required targets (MAP_DECLARED), by name;
         !! resolved into declared_targets.
@@ -274,7 +277,7 @@ module fo_project_model
     public :: model_finalize, model_select, model_plan, model_selected_names
     public :: model_find_target, model_find_artifact, model_find_layer
     public :: model_find_case, model_cache_key
-    public :: model_affected, model_case_digests
+    public :: documentation_like, model_affected, model_case_digests
     public :: model_expand_cases, model_collapse_cases
     public :: index_insert, index_lookup
 
@@ -1476,6 +1479,7 @@ contains
                 call widen('build description changed: '//changed(i)%s)
                 cycle
             case (FILE_UNOWNED_SOURCE)
+                if (dependency_test(changed(i)%s)) cycle
                 call widen('changed source has no owning target: '//changed(i)%s)
             case (FILE_CLOSURE)
                 relevant = .true.
@@ -1489,6 +1493,14 @@ contains
                 if (len(cause(ci)%s) == 0) cause(ci)%s = &
                     'affected: declared input '//changed(i)%s//' changed'
             end do
+            if (kinds(i) == FILE_OTHER .and. .not. declared .and. present(delta)) then
+                if (allocated(delta%data)) then
+                    if (any_text(delta%data, changed(i)%s)) then
+                        call data_readers(changed(i)%s, delta)
+                        cycle
+                    end if
+                end if
+            end if
             if (kinds(i) == FILE_OTHER .and. .not. declared .and. &
                     .not. documentation_like(changed(i)%s)) &
                 call widen('changed file may be read by tests: '//changed(i)%s)
@@ -1551,6 +1563,37 @@ contains
         end if
 
     contains
+
+        subroutine data_readers(path, delta)
+            !! The cases that name path are affected. One that sets up a
+            !! fixture passes the change on to cases it does not name.
+            character(len=*), intent(in) :: path
+            type(cmake_delta_t), intent(in) :: delta
+            integer :: c, d
+            logical :: named, any_known, all_known
+
+            named = .false.
+            any_known = .false.
+            all_known = .true.
+            do c = 1, model%n_cases
+                any_known = any_known .or. argv_known(model%cases(c))
+                all_known = all_known .and. argv_known(model%cases(c))
+            end do
+            if (any_known .and. .not. all_known) &
+                call widen('a test without a known command may read '//path)
+            do c = 1, model%n_cases
+                if (.not. names_file(model%cases(c), path)) cycle
+                named = .true.
+                relevant = .true.
+                if (sets_fixture(model%cases(c))) &
+                    call widen('a fixture reads the changed file '//path)
+                if (len(cause(c)%s) == 0) cause(c)%s = 'affected: names '//path//', which changed'
+            end do
+            do d = 1, size(delta%data)
+                if (delta%data(d)%s /= path .or. named) cycle
+                if (delta%listed(d)) call widen('changed file may be read by tests: '//path)
+            end do
+        end subroutine data_readers
 
         subroutine widen(reason)
             character(len=*), intent(in) :: reason
@@ -2159,6 +2202,68 @@ contains
         if (allocated(model%cases(ci)%declared_targets)) &
             mapped = mapped .or. size(model%cases(ci)%declared_targets) > 0
     end function case_mapped
+
+    logical function dependency_test(path) result(yes)
+        !! A test or example source of a FetchContent checkout. The code model
+        !! has every dependency target, so one without a target is not built.
+        character(len=*), intent(in) :: path
+        integer :: at, k
+        character(len=9), parameter :: places(4) = [character(len=9) :: &
+            'test/', 'tests/', 'example/', 'examples/']
+
+        yes = .false.
+        at = index(path, '/_deps/')
+        if (at == 0 .or. header_like(path)) return
+        k = index(path(at + 7:), '-src/')
+        if (k == 0) return
+        at = at + 7 + k + 4
+        do k = 1, size(places)
+            if (index(path(at:), trim(places(k))) == 1) yes = .true.
+        end do
+    end function dependency_test
+
+    logical function names_file(c, path) result(found)
+        !! The command or a property of case c contains path.
+        type(model_case_t), intent(in) :: c
+        character(len=*), intent(in) :: path
+        integer :: a
+
+        found = .false.
+        if (allocated(c%command)) then
+            do a = 1, size(c%command)
+                if (index(c%command(a)%s, path) > 0) found = .true.
+            end do
+        end if
+        if (allocated(c%registered)) then
+            do a = 1, size(c%registered)
+                if (index(c%registered(a)%s, path) > 0) found = .true.
+            end do
+        end if
+        if (allocated(c%attrs)) then
+            do a = 1, size(c%attrs)
+                if (index(c%attrs(a)%value, path) > 0) found = .true.
+            end do
+        end if
+    end function names_file
+
+    logical function argv_known(c) result(known)
+        type(model_case_t), intent(in) :: c
+
+        known = .false.
+        if (allocated(c%command)) known = size(c%command) > 0
+        if (allocated(c%registered)) known = known .or. size(c%registered) > 0
+    end function argv_known
+
+    logical function sets_fixture(c) result(found)
+        type(model_case_t), intent(in) :: c
+        integer :: a
+
+        found = .false.
+        if (.not. allocated(c%attrs)) return
+        do a = 1, size(c%attrs)
+            if (c%attrs(a)%key == 'FIXTURES_SETUP') found = .true.
+        end do
+    end function sets_fixture
 
     logical function runs_script(c, roots, path) result(found)
         !! The CTest command of c runs the CMake script path (`-P path`).
