@@ -41,7 +41,7 @@ module fo_project_load
     use fo_case_filter, only: case_filter_t, filter_parse
     use fo_test_index, only: test_index_t, test_index_dir, test_index_load, &
         test_index_find
-    use fo_cmake_delta, only: cmake_delta_t, cmake_registration_delta
+    use fo_cmake_delta, only: cmake_delta_t, cmake_registration_delta, cmake_test_readers
     implicit none
     private
 
@@ -1272,11 +1272,11 @@ contains
         type(string_t), allocatable, intent(inout) :: changed(:)
         type(cmake_delta_t), intent(inout) :: delta
         type(string_t), allocatable :: sources(:), files(:)
-        character(len=:), allocatable :: path, stem
-        integer :: k, j, n, dot
-        logical :: known, listed
+        character(len=:), allocatable :: path, stem, text, readers
+        integer :: k, j, n, dot, status
+        logical :: known, listed, tests_only
 
-        allocate(delta%data(0), delta%listed(0), sources(0))
+        allocate(delta%data(0), delta%listed(0), delta%readers(0), sources(0))
         do k = 1, size(changed)
             path = changed(k)%s
             if (len(path) == 0) cycle
@@ -1285,6 +1285,8 @@ contains
             if (documentation_like(path)) cycle
             known = .true.
             listed = .false.
+            tests_only = .true.
+            readers = ''
             stem = path(index(path, '/', back=.true.) + 1:)
             dot = index(stem, '.py', back=.true.)
             if (dot > 1 .and. dot == len(stem) - 2) stem = stem(:dot - 1)
@@ -1294,6 +1296,9 @@ contains
                 if (files(j)%s == path) cycle
                 if (cmake_listfile(files(j)%s)) then
                     listed = .true.
+                    call read_text_file_alloc(repo_dir//'/'//files(j)%s, text, status)
+                    tests_only = tests_only .and. status == 0
+                    if (tests_only) call cmake_test_readers(text, stem, readers, tests_only)
                 else if (fortran_file(files(j)%s)) then
                     sources = [sources, files(j)]
                 else
@@ -1307,6 +1312,8 @@ contains
             end if
             delta%data = [delta%data, string_t(path)]
             delta%listed = [delta%listed, listed]
+            if (.not. tests_only) readers = ''
+            delta%readers = [delta%readers, string_t(trim(adjustl(readers)))]
         end do
         changed = [changed, sources]
 

@@ -230,8 +230,13 @@ contains
             '    add_executable(test_${t} test/test_${t}.f90)'//nl// &
             '    target_link_libraries(test_${t} PRIVATE core)'//nl// &
             '    add_test(NAME test_${t} COMMAND test_${t}'//nl// &
-            '        ${CMAKE_SOURCE_DIR}/cases/${t}_input.nml)'//nl//'endforeach()'//nl
+            '        ${CMAKE_SOURCE_DIR}/cases/${t}_input.nml)'//nl//'endforeach()'//nl// &
+            'if(EXTRA_TOOL)'//nl//'    add_test(NAME tool_run COMMAND ${EXTRA_TOOL}'//nl// &
+            '        ${CMAKE_SOURCE_DIR}/cases/tool.py)'//nl//'endif()'//nl// &
+            'set(OPTIONS ${CMAKE_SOURCE_DIR}/cases/options.txt)'//nl
         call write_text(join_path(project, 'CMakeLists.txt'), lists)
+        call write_text(join_path(project, 'cases/tool.py'), 'print(1)'//nl)
+        call write_text(join_path(project, 'cases/options.txt'), '1'//nl)
         call write_text(join_path(project, 'cases/a_input.nml'), '1'//nl)
         call write_text(join_path(project, 'cases/study.py'), 'print(1)'//nl)
         call git([character(len=32) :: 'init', '-q'])
@@ -243,6 +248,19 @@ contains
         call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
         call assert_process_ok(result, 'fo test --since lists after a script edit')
         call assert_not_contains(result%stdout, 'test_', 'a script no test names selects none')
+
+        call write_text(join_path(project, 'cases/tool.py'), 'print(2)'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Tool'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_process_ok(result, 'fo test --since lists after an edit of a tool')
+        call assert_not_contains(result%stdout, 'test_', &
+            'a script of a test this build does not register selects none')
+
+        call write_text(join_path(project, 'cases/options.txt'), '2'//nl)
+        call git([character(len=32) :: 'commit', '-qam', 'Options'])
+        call fo([character(len=32) :: 'test', '--since', 'HEAD~1', '--list'])
+        call assert_contains(result%stdout//result%stderr, 'affected selection widened', &
+            'a file another CMake command names widens')
 
         call write_text(join_path(project, 'cases/a_input.nml'), '2'//nl)
         call git([character(len=32) :: 'commit', '-qam', 'Input'])
