@@ -1180,9 +1180,10 @@ contains
         !! The changed CMake listfiles (paths relative to repo_dir and new_dir)
         !! whose edit from revision base of repo_dir to the file below new_dir
         !! only registers tests and targets (fo_cmake_delta), or appends new
-        !! sources (fresh_sources) to existing targets. Git config
-        !! fo.cmakeTestCommands names project commands that only label or
-        !! configure the test their first argument names (comma-separated).
+        !! sources (fresh_sources) to existing targets. The global CMake
+        !! property FO_TEST_COMMANDS names project commands that only label or
+        !! configure the test their first argument names. Git config
+        !! fo.cmakeTestCommands (comma-separated) does the same in one clone.
         character(len=*), intent(in) :: repo_dir, base, new_dir
         type(string_t), intent(in) :: changed(:)
         type(cmake_delta_t), intent(out) :: delta

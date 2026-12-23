@@ -4,6 +4,7 @@ module fo_process
     implicit none
     private
     public :: process_detect_nproc, process_configure_openmp, process_configure_pkg_config
+    public :: process_enter_toolchain, process_restore_toolchain
     public :: process_setenv_default, process_export_self_driver, process_self_executable
     public :: process_self_image_replaced, process_self_reexec
     public :: process_scan_sources
@@ -71,6 +72,12 @@ module fo_process
 
         subroutine fo_c_configure_openmp() bind(C, name='fo_c_configure_openmp')
         end subroutine fo_c_configure_openmp
+
+        subroutine process_enter_toolchain() bind(C, name='fo_c_enter_toolchain')
+        end subroutine process_enter_toolchain
+
+        subroutine process_restore_toolchain() bind(C, name='fo_c_restore_toolchain')
+        end subroutine process_restore_toolchain
 
         subroutine fo_c_configure_pkg_config() bind(C, name='fo_c_configure_pkg_config')
         end subroutine fo_c_configure_pkg_config
