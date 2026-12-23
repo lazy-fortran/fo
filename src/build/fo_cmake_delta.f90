@@ -31,7 +31,7 @@ module fo_cmake_delta
     implicit none
     private
 
-    public :: cmake_registration_delta, cmake_template_matches
+    public :: cmake_registration_delta, cmake_template_matches, cmake_test_readers
 
     type, public :: cmake_delta_t
         !! Changed build descriptions (relative to the project root) whose
@@ -42,9 +42,11 @@ module fo_cmake_delta
         !! append to existing targets. data: changed files that are neither
         !! source nor build description and that only the cases whose command
         !! or properties name them read (project_data_readers); listed(k): a
-        !! CMake file names data(k), so that some case has to.
+        !! CMake file names data(k), so that some case has to. readers(k):
+        !! only add_test commands of these name templates (blank-separated)
+        !! name data(k), so that without a case of such a name none has to.
         type(string_t), allocatable :: paths(:), tests(:), targets(:), scripts(:), &
-            sources(:), data(:)
+            sources(:), data(:), readers(:)
         logical, allocatable :: listed(:)
     end type cmake_delta_t
 
@@ -951,6 +953,36 @@ contains
         end do
         at = size(args) + 1
     end function keyword_at
+
+    subroutine cmake_test_readers(text, file, templates, ok)
+        !! Appends the name templates of the add_test commands in text with an
+        !! argument that names file. ok turns false when another command
+        !! names it, except a message, or text cannot be parsed.
+        character(len=*), intent(in) :: text, file
+        character(len=:), allocatable, intent(inout) :: templates
+        logical, intent(inout) :: ok
+        type(command_t), allocatable :: commands(:)
+        logical :: parsed, names
+        integer :: k, j
+
+        call parse_commands(text, commands, parsed)
+        ok = ok .and. parsed
+        if (.not. ok) return
+        do k = 1, size(commands)
+            if (commands(k)%name == 'message') cycle
+            names = .false.
+            do j = 1, size(commands(k)%args)
+                if (index(commands(k)%args(j)%s, file) > 0) names = .true.
+            end do
+            if (.not. names) cycle
+            if (commands(k)%name /= 'add_test' .or. size(commands(k)%args) < 2) then
+                ok = .false.
+                return
+            end if
+            j = merge(2, 1, commands(k)%args(1)%s == 'NAME')
+            templates = templates//' '//wildcard(commands(k)%args(j)%s)
+        end do
+    end subroutine cmake_test_readers
 
     subroutine declared_commands(commands, names)
         !! Appends the project commands that set_property(GLOBAL [APPEND]

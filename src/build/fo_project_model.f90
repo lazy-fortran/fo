@@ -1591,9 +1591,29 @@ contains
             end do
             do d = 1, size(delta%data)
                 if (delta%data(d)%s /= path .or. named) cycle
-                if (delta%listed(d)) call widen('changed file may be read by tests: '//path)
+                if (.not. delta%listed(d)) cycle
+                if (unregistered(delta%readers(d)%s)) cycle
+                call widen('changed file may be read by tests: '//path)
             end do
         end subroutine data_readers
+
+        logical function unregistered(templates) result(none)
+            !! There are blank-separated name templates, and no case has a name
+            !! of them: this build does not register these tests.
+            character(len=*), intent(in) :: templates
+            integer :: c, start, last
+
+            none = len(templates) > 0
+            start = 1
+            do while (start <= len(templates))
+                last = index(templates(start:)//' ', ' ') + start - 2
+                do c = 1, model%n_cases
+                    if (cmake_template_matches(templates(start:last), &
+                        model%cases(c)%name)) none = .false.
+                end do
+                start = last + 2
+            end do
+        end function unregistered
 
         subroutine widen(reason)
             character(len=*), intent(in) :: reason
