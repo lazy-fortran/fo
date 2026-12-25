@@ -12,6 +12,7 @@ module fo_doc
     use fo_process, only: process_run_argv_logged, argv_push, process_self_executable, &
         process_exit, process_getpid, process_getcwd
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
+    use fo_reserve, only: reserve
     implicit none
     private
 
@@ -22,13 +23,12 @@ module fo_doc
     character(len=*), parameter :: FDOC_COMMIT = 'd5a2bae0f92e338cbb1ae8fbd3b1064eaa3564a4'
     character(len=*), parameter :: MEDIA_DIR = 'build/doc-media'
     character(len=*), parameter :: OUTPUT_DIR = 'build/doc'
-    integer, parameter :: MAX_EXAMPLES = 128
 
     type :: doc_config_t
         character(len=:), allocatable :: project_file !! fpm.toml or ford.md
         character(len=:), allocatable :: output_dir !! '' unless the project sets it
         character(len=:), allocatable :: media_dir !! static media, '' if none
-        character(len=256) :: examples(MAX_EXAMPLES) = ''
+        character(len=256), allocatable :: examples(:)
         integer :: n_examples = 0
     end type doc_config_t
 
@@ -321,15 +321,12 @@ contains
         type(doc_config_t), intent(inout) :: config
         character(len=:), allocatable, intent(inout) :: error
 
-        if (len_trim(name) == 0 .or. len_trim(name) > len(config%examples(1))) then
+        if (len_trim(name) == 0 .or. len_trim(name) > len(config%examples)) then
             error = 'invalid example name: "'//name//'"'
             return
         end if
-        if (config%n_examples >= MAX_EXAMPLES) then
-            error = 'too many examples'
-            return
-        end if
         config%n_examples = config%n_examples + 1
+        call reserve(config%examples, config%n_examples)
         config%examples(config%n_examples) = name
     end subroutine push_example
 
@@ -430,7 +427,6 @@ contains
         if (len(root) > 2) then
             if (root(1:2) == './') root = root(3:)
         end if
-        allocate (files(8192))
         call fs_collect_files(root, '', '', '', files, n_files, ierr=status)
         if (status /= 0) call fail('cannot list media_dir '//source)
         do i = 1, n_files

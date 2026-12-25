@@ -257,21 +257,24 @@ contains
 
         n_items = 0
         allocate (items(LIST_START), classes(LIST_START))
-        call collect(trim(project_dir)//'/build/fo/lib', 'objects_', '.a', '', &
-            .false., files, n_files)
+        call fs_collect_files(trim(project_dir)//'/build/fo/lib', 'objects_', '.a', '', &
+            files, n_files, &
+                recursive=.false.)
         do i = 1, n_files
             call push(items, classes, n_items, files(i), CLASS_ARCHIVE)
         end do
-        call collect(trim(project_dir)//'/build/fo/obj', '', '.o', '', &
-            .false., files, n_files)
+        call fs_collect_files(trim(project_dir)//'/build/fo/obj', '', '.o', '', &
+            files, n_files, &
+                recursive=.false.)
         do i = 1, n_files
             call push(items, classes, n_items, files(i), CLASS_OBJECT)
         end do
 
         ! Compiler profile dirs are build/<compiler>_<hash>/; find them through
         ! a file inside each, then take the directory itself.
-        call collect(trim(project_dir)//'/build', '', '.mod', '/gfortran_', &
-            .true., files, n_files)
+        call fs_collect_files(trim(project_dir)//'/build', '', '.mod', '/gfortran_', &
+            files, n_files, &
+                recursive=.true.)
         do i = 1, n_files
             call profile_dir(files(i), project_dir, dir, ok)
             if (ok == 0) cycle
@@ -302,8 +305,8 @@ contains
         allocate (names(LIST_START))
         prefix = len_trim(project_dir) + 2
         do k = 1, size(SUFFIXES)
-            call collect(trim(project_dir), '', trim(SUFFIXES(k)), '', .true., &
-                files, n_files)
+            call fs_collect_files(trim(project_dir), '', trim(SUFFIXES(k)), '', files, n_files, &
+                recursive=.true.)
             do i = 1, n_files
                 if (len_trim(files(i)) < prefix) cycle
                 rel = files(i)(prefix:)
@@ -449,31 +452,6 @@ contains
 
         call fs_remove_tree(trim(project_dir)//LOCK_DIR)
     end subroutine release_lock
-
-    subroutine collect(dir, infix, suffix, needle, recursive, files, n_files)
-        !! fs_collect_files without a fixed cap: retry with a larger list.
-        character(len=*), intent(in) :: dir, infix, suffix, needle
-        logical, intent(in) :: recursive
-        character(len=PATH_LEN), allocatable, intent(out) :: files(:)
-        integer, intent(out) :: n_files
-
-        integer :: ierr, capacity
-
-        capacity = LIST_START
-        do
-            allocate (files(capacity))
-            call fs_collect_files(dir, infix, suffix, needle, files, n_files, &
-                recursive, ierr)
-            if (ierr == 0) exit
-            deallocate (files)
-            if (capacity > 1000000000) then
-                allocate (files(0))
-                n_files = 0
-                return
-            end if
-            capacity = capacity * 4
-        end do
-    end subroutine collect
 
     subroutine push(items, classes, n, value, class)
         character(len=PATH_LEN), allocatable, intent(inout) :: items(:)

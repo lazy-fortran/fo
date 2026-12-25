@@ -45,11 +45,12 @@ program test_mcp_protocol_contract
         ',"cursor":"7"}')//nl
     input = input//mcp_call(11, '{"action":"gremlin_status","dir":'//mcp_quote(project)// &
         ',"cursor":1.5}')//nl
-    input = input//mcp_request(12, 'shutdown', '{}')//nl
+    input = input//mcp_call(12, '{"action":"'//repeat('x', 40000)//'"}')//nl
+    input = input//mcp_request(13, 'shutdown', '{}')//nl
     call mcp_exchange(driver, scratch, join_path(scratch, 'cache'), input, .false., &
         replies, result)
-    call assert_equal_integer(size(replies), 15, 'every request is answered')
-    if (size(replies) /= 15) then
+    call assert_equal_integer(size(replies), 16, 'every request is answered')
+    if (size(replies) /= 16) then
         call remove_tree(scratch)
         call finish_assertions()
         stop
@@ -73,6 +74,7 @@ program test_mcp_protocol_contract
     call cursor_rejected(replies(12), 'oversized cursor')
     call cursor_rejected(replies(13), 'string cursor')
     call cursor_rejected(replies(14), 'fractional cursor')
+    call rejected_id(replies(15), 'a request beyond the size limit')
 
     call remove_tree(scratch)
     call finish_assertions()

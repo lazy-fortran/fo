@@ -1270,7 +1270,7 @@ contains
 
     subroutine remove_host_fixture_files(root)
         character(len=*), intent(in) :: root
-        character(len=1024) :: items(64)
+        character(len=1024), allocatable :: items(:)
         character(len=16), parameter :: prefixes(3) = &
             [character(len=16) :: 'host-lease-', 'host-heavy', 'host-light']
         integer :: n, i, k

@@ -15,7 +15,8 @@ program test_cmake_preset_capture_token
     character(:), allocatable :: old_native
     character(:), allocatable :: capture_token, capture_error, selected_index
     character(len=32) :: capture_status_text
-    character(len=4096) :: message, paths(64)
+    character(len=4096) :: message
+    character(len=4096), allocatable :: paths(:)
     character(len=*), parameter :: nl = new_line('a')
     type(backend_t) :: backend
     type(input_inventory_t) :: inventory

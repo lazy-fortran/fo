@@ -190,7 +190,7 @@ contains
         type(dag_t) :: dag
         integer :: changed(1), affected(MAX_NODES), n_affected
         integer :: i, n_test_affected
-        logical :: is_test_arr(MAX_NODES)
+        logical, allocatable :: is_test_arr(:)
 
         units(1)%filename = 'src/lib_a.f90'
         units(1)%module_name = 'lib_a'

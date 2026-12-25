@@ -232,7 +232,7 @@ contains
         type(cmake_context_t), intent(inout) :: context
         character(len=4096), allocatable :: paths(:)
         character(:), allocatable :: input
-        integer :: n_paths, collect_status, capacity, i, basename
+        integer :: n_paths, i, basename
 
         context%reported_generator = ''
         context%reply_index = ''
@@ -241,18 +241,10 @@ contains
         context%has_cache = .false.
         context%has_toolchains = .false.
         context%request_seen = .false.
-        allocate (paths(64))
-        do
-            call fs_collect_files(cmake_context_build_path(context)// &
-                '/.cmake/api/v1/reply', 'index-', '.json', &
-                '', paths, n_paths, recursive=.false., ierr=collect_status)
-            ! Every reconfigure leaves an index file; the newest sorts last, so
-            ! a truncated listing would select a stale reply.
-            if (collect_status /= 1 .or. size(paths) >= 65536) exit
-            capacity = 2*size(paths)
-            deallocate (paths)
-            allocate (paths(capacity))
-        end do
+        ! Every reconfigure leaves an index file; the newest sorts last.
+        call fs_collect_files(cmake_context_build_path(context)// &
+            '/.cmake/api/v1/reply', 'index-', '.json', '', paths, n_paths, &
+            recursive=.false.)
         if (n_paths < 1) return
         do i = n_paths, 1, -1
             basename = index(trim(paths(i)), '/', back=.true.) + 1

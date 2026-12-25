@@ -14,24 +14,27 @@ contains
         type(scan_unit_t), intent(in) :: units(:)
         integer, intent(in) :: n_units
         type(dag_t), intent(out) :: dag
-        character(len=MAX_PATH), optional, intent(out) :: filenames(MAX_NODES)
-        logical, optional, intent(out) :: is_test_arr(MAX_NODES)
-        logical, optional, intent(out) :: is_prog_arr(MAX_NODES)
+        character(len=MAX_PATH), allocatable, optional, intent(out) :: filenames(:)
+        logical, allocatable, optional, intent(out) :: is_test_arr(:)
+        logical, allocatable, optional, intent(out) :: is_prog_arr(:)
+        !! Indexed by node, at least MAX_NODES long.
         integer, optional, intent(out) :: ierr
         !! Nonzero when a unit cannot be given a node.  Without ierr the
         !! diagnostic is still written and the graph is left incomplete; the
         !! process is never stopped.
 
-        integer :: i, j, node_id, dep_id
+        integer :: i, j, node_id, dep_id, capacity
         integer :: unit_nodes(n_units), module_nodes(n_units)
         character(len=256) :: program_label
         character(len=32) :: suffix
 
         if (present(ierr)) ierr = 0
         call dag_init(dag, MAX_NODES)
-        if (present(filenames)) filenames = ''
-        if (present(is_test_arr)) is_test_arr = .false.
-        if (present(is_prog_arr)) is_prog_arr = .false.
+        ! A unit adds at most a module node and a program node.
+        capacity = max(MAX_NODES, 2*n_units)
+        if (present(filenames)) allocate (filenames(capacity), source=repeat(' ', MAX_PATH))
+        if (present(is_test_arr)) allocate (is_test_arr(capacity), source=.false.)
+        if (present(is_prog_arr)) allocate (is_prog_arr(capacity), source=.false.)
         unit_nodes = 0
         module_nodes = 0
 

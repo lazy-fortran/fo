@@ -128,7 +128,7 @@ contains
 
     subroutine test_profile_filter_ignores_compiler_name_in_basename()
         character(len=512) :: root, gnu_dir, nvhpc_dir, path
-        character(len=512) :: items(8)
+        character(len=512), allocatable :: items(:)
         integer :: n_items, u
         logical :: gnu_found, nvhpc_found
 
@@ -167,7 +167,8 @@ contains
 
     subroutine test_large_file_collection_preserves_every_match()
         character(len=512) :: root, nested, path
-        character(len=512) :: items(800), expected(800), small_items(8)
+        character(len=512) :: expected(800)
+        character(len=512), allocatable :: items(:), small_items(:)
         character(len=4) :: number
         integer :: i, unit, n_items, status, path_bytes
         logical :: same
@@ -187,20 +188,14 @@ contains
         call assert(path_bytes > 262144, 'large inventory exceeds old byte limit')
         call fs_collect_files(root, '', '.f90', '', items, n_items, ierr=status)
         same = n_items == size(expected)
-        if (same) same = all(items == expected)
+        if (same) same = all(items(:n_items) == expected)
         call assert(status == 0 .and. same, &
             'large inventory returns every full path in sorted order')
+        allocate (small_items(8))
         call fs_collect_files(root, '', '.f90', '', small_items, n_items, ierr=status)
-        call assert(status == 1 .and. n_items == size(small_items), &
-            'caller item limit remains a reported partial inventory')
-        same = .true.
-        do i = 1, n_items
-            if (.not. any(small_items(i) == expected)) same = .false.
-        end do
-        do i = 2, n_items
-            if (llt(small_items(i), small_items(i - 1))) same = .false.
-        end do
-        call assert(same, 'bounded caller retains sorted complete paths')
+        same = n_items == size(expected)
+        if (same) same = all(small_items(:n_items) == expected)
+        call assert(status == 0 .and. same, 'a short list grows to hold every path')
         call fs_collect_files(trim(expected(1)), '', '.f90', '', items, n_items, &
             ierr=status)
         call assert(status == 1 .and. n_items == 0, &

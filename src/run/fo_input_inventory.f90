@@ -11,7 +11,7 @@ module fo_input_inventory
         fpm_input_t, dep_kind, DEP_PATH, DEP_GIT, DEP_REGISTRY, &
         absolute_dependency_destination
     use fo_dep_resolve, only: normalize_path, join_path, resolved_src_t, &
-        resolve_dev_dep_srcs, MAX_RESOLVED
+        resolve_dev_dep_srcs
     use fo_registry, only: registry_resolve, registry_config_path
     use fo_fs, only: fs_identity, fs_path_is_absolute, fs_realpath, &
         fs_collect_files, fs_make_dir, fs_rename
@@ -20,13 +20,12 @@ module fo_input_inventory
     use fo_external_inputs, only: external_requests_t, external_requests_add, &
         external_inputs_resolve, external_include_flag
     use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
+    use fo_reserve, only: reserve, grown_size
     implicit none
     private
 
     integer, parameter :: PATH_LEN = 4096
     integer, parameter :: ALIAS_LEN = 256
-    integer, parameter :: MAX_ROOTS = 64
-    integer, parameter :: MAX_ALIASES = 16
 
     integer, parameter, public :: INPUT_FILE = 1
     integer, parameter, public :: INPUT_DIRECTORY = 2
@@ -39,8 +38,8 @@ module fo_input_inventory
         integer(c_long_long) :: device = 0_c_long_long
         integer(c_long_long) :: inode = 0_c_long_long
         integer :: alias_count = 0
-        character(len=ALIAS_LEN) :: aliases(MAX_ALIASES) = ''
-        character(len=PATH_LEN) :: bundle_paths(MAX_ALIASES) = ''
+        character(len=ALIAS_LEN), allocatable :: aliases(:)
+        character(len=PATH_LEN), allocatable :: bundle_paths(:)
     end type input_root_t
 
     type, public :: input_declaration_t
@@ -360,7 +359,6 @@ contains
 
         root = trim(inventory%roots(root_index)%physical_path)
         alias = trim(inventory%roots(root_index)%canonical_alias)
-        allocate(files(2048))
         do i = 1, size(suffixes)
             call fs_collect_files(root, '', trim(suffixes(i)), '', files, n, &
                 recursive=.false., ierr=ierr)
@@ -399,7 +397,7 @@ contains
             [character(len=7) :: 'include', 'lib']
 
         inventory = input_inventory_t()
-        allocate(inventory%roots(MAX_ROOTS), inventory%entries(64), &
+        allocate(inventory%roots(8), inventory%entries(64), &
             inventory%declarations(0))
         inventory%entry_capacity = 64
         inventory%complete = .true.
@@ -505,7 +503,7 @@ contains
         type(input_entry_t) :: entry
         integer :: root_index, source_index, i
 
-        allocate(headers%roots(MAX_ROOTS), headers%entries(64), &
+        allocate(headers%roots(8), headers%entries(64), &
             headers%declarations(0))
         headers%entry_capacity = 64
         headers%complete = .true.
@@ -533,7 +531,7 @@ contains
         integer :: root_index
 
         digest = ''
-        allocate(headers%roots(MAX_ROOTS), headers%entries(64), &
+        allocate(headers%roots(8), headers%entries(64), &
             headers%declarations(0))
         headers%entry_capacity = 64
         headers%complete = .true.
@@ -616,7 +614,7 @@ contains
         character(len=*), intent(out) :: message
 
         type(fpm_config_t), allocatable :: config
-        type(resolved_src_t) :: resolved_dev_deps(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: resolved_dev_deps(:)
         character(len=PATH_LEN) :: project_root
         character(len=:), allocatable :: dependency_root
         integer :: project_index, i, j, status, n_resolved_dev
@@ -625,7 +623,7 @@ contains
         call fpm_config_allocate(config)
         inventory = input_inventory_t()
         inventory%declarations = declarations
-        allocate(inventory%roots(MAX_ROOTS), inventory%entries(64))
+        allocate(inventory%roots(8), inventory%entries(64))
         inventory%entry_capacity = 64
         inventory%complete = .true.
         ierr = 1
@@ -1594,11 +1592,8 @@ contains
             ierr = 0
             return
         end do
-        if (inventory%root_count >= MAX_ROOTS) then
-            message = 'input inventory exceeds 64 distinct physical roots'
-            return
-        end if
         inventory%root_count = inventory%root_count + 1
+        call reserve_roots(inventory%roots, inventory%root_count)
         root_index = inventory%root_count
         inventory%roots(root_index)%device = device
         inventory%roots(root_index)%inode = inode
@@ -1611,6 +1606,17 @@ contains
         if (ierr /= 0) return
         ierr = 0
     end subroutine add_root
+
+    subroutine reserve_roots(list, needed)
+        type(input_root_t), allocatable, intent(inout) :: list(:)
+        integer, intent(in) :: needed
+        type(input_root_t), allocatable :: grown(:)
+
+        if (needed <= size(list)) return
+        allocate (grown(grown_size(size(list), needed)))
+        grown(:size(list)) = list
+        call move_alloc(grown, list)
+    end subroutine reserve_roots
 
     subroutine add_root_alias(root, alias, bundle_path, ierr, message)
         type(input_root_t), intent(inout) :: root
@@ -1630,13 +1636,9 @@ contains
             end if
             return
         end do
-        if (root%alias_count >= MAX_ALIASES) then
-            ierr = 1
-            message = 'input root has more than 16 aliases: '// &
-                trim(root%canonical_alias)
-            return
-        end if
         root%alias_count = root%alias_count + 1
+        call reserve(root%aliases, root%alias_count)
+        call reserve(root%bundle_paths, root%alias_count)
         root%aliases(root%alias_count) = trim(alias)
         root%bundle_paths(root%alias_count) = trim(bundle_path)
         call sort_aliases(root)

@@ -22,7 +22,7 @@ program test_fpm_config
     call test_parse_missing_file()
     call test_dotted_dependency_keys()
     call test_registry_dependency_fields()
-    call test_manifest_capacity_errors()
+    call test_long_manifest_tables()
     call test_dependency_source_conflicts()
     call test_blas_metapackage()
     call test_source_metapackages()
@@ -330,7 +330,7 @@ contains
         call fs_remove_tree(dir)
     end subroutine test_dotted_dependency_keys
 
-    subroutine test_manifest_capacity_errors()
+    subroutine test_long_manifest_tables()
         type(fpm_config_t), allocatable :: config
         character(len=512) :: dir
         character(len=32) :: number
@@ -383,13 +383,10 @@ contains
             end do
             close (unit)
             call fpm_config_parse(trim(dir), config, ierr)
-            if (count == 128) then
-                call assert(ierr == 0, '128 test argument sets are supported')
-            else
-                call assert(ierr /= 0, '129th test argument set fails explicitly')
-                call assert(index(config%manifest_parse_error, 'entry_129') > 0, &
-                    'test argument error names the unsupported declaration')
-            end if
+            call assert(ierr == 0 .and. config%n_test_arg_sets == count, &
+                'all test argument sets are kept')
+            call assert(trim(config%test_arg_sets(count)%name) == &
+                'entry_'//trim(number), 'last test argument set keeps its name')
         end do
         do kind = 1, 2
             do count = 0, 1
@@ -406,12 +403,16 @@ contains
                 end do
                 close (unit)
                 call fpm_config_parse(trim(dir), config, ierr)
-                if (count == 0) then
-                    call assert(ierr == 0, 'declared dependency boundary is supported')
+                call assert(ierr == 0, 'a long dependency table is accepted')
+                if (kind == 1) then
+                    call assert(config%n_deps == 64 + count, 'all dependencies are kept')
+                    call assert(trim(config%deps(64 + count)%name) == &
+                        'dep_'//trim(number), 'last dependency keeps its name')
                 else
-                    call assert(ierr /= 0, 'overflow dependency fails explicitly')
-                    call assert(index(config%manifest_parse_error, 'dep_') > 0, &
-                        'dependency capacity error names the overflowing declaration')
+                    call assert(config%n_dev_deps == 32 + count, &
+                        'all dev dependencies are kept')
+                    call assert(trim(config%dev_deps(32 + count)%name) == &
+                        'dep_'//trim(number), 'last dev dependency keeps its name')
                 end if
             end do
         end do
@@ -426,17 +427,14 @@ contains
             end do
             close (unit)
             call fpm_config_parse(trim(dir), config, ierr)
-            if (count == 256) then
-                call assert(ierr == 0, '256 declared fixture inputs are supported')
-            else
-                call assert(ierr /= 0, '257th fixture input fails explicitly')
-                call assert(index(config%manifest_parse_error, 'extra.fo.inputs') > 0, &
-                    'fixture input error identifies the unsupported declaration')
-            end if
+            call assert(ierr == 0 .and. config%n_fo_inputs == count, &
+                'all declared fixture inputs are kept')
+            call assert(trim(config%fo_inputs(count)%path) == &
+                'fixture_'//trim(number), 'last fixture input keeps its path')
         end do
         call fs_remove_tree(trim(dir), status)
         call assert(status == 0, 'manifest capacity fixture removed')
-    end subroutine test_manifest_capacity_errors
+    end subroutine test_long_manifest_tables
 
     subroutine test_registry_dependency_fields()
         type(fpm_config_t) :: c

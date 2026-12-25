@@ -16,11 +16,11 @@ module fo_external_inputs
     use fo_stat_memo, only: memo_hash_file
     use fx_immutable_store, only: IMMUTABLE_OK
     use fo_cache, only: HASH_LEN
+    use fo_reserve, only: reserve
     implicit none
     private
 
     integer, parameter :: NAME_LEN = 512
-    integer, parameter :: MAX_REQUESTS = 128
 
     type, public :: external_requests_t
         logical :: openmp = .false.
@@ -35,13 +35,12 @@ module fo_external_inputs
     public :: external_requests_add, external_inputs_resolve
     public :: external_include_flag
 
-    integer, parameter :: MAX_INCLUDE_FILES = 4096
 
     ! Every -l<name> of a project needs the compiler's library search list,
     ! which depends only on the compiler and LIBRARY_PATH.
     character(len=:), allocatable, save :: search_dirs_key
     logical, save :: search_dirs_known = .false.
-    character(len=16384), save :: search_dirs_output = ''
+    character(len=:), allocatable, save :: search_dirs_output
     integer, save :: search_dirs_status = 0
 
 contains
@@ -124,9 +123,9 @@ contains
         character(len=:), allocatable, intent(inout) :: overflow
 
         if (len_trim(item) == 0) return
-        if (.not. allocated(list)) allocate(list(MAX_REQUESTS))
+        call reserve(list, n + 1)
         if (any(list(:n) == item)) return
-        if (n >= size(list) .or. len_trim(item) > len(list)) then
+        if (len_trim(item) > len(list)) then
             overflow = 'external input request exceeds the supported size: '//item
             return
         end if
@@ -143,8 +142,8 @@ contains
         character(len=:), allocatable, intent(out) :: text, reasons
         character(len=4096) :: compiler
         character(len=1024) :: token
-        character(len=512) :: dirs(128)
-        character(len=4096) :: output
+        character(len=512), allocatable :: dirs(:)
+        character(len=:), allocatable :: output
         type(compiler_dialect_t) :: dialect
         character(len=:), allocatable :: name, package
         integer :: i, n_dirs, n_env, exitcode
@@ -254,12 +253,10 @@ contains
             text = text//'include-absent '//base//new_line('a')
             return
         end if
-        allocate(files(MAX_INCLUDE_FILES))
         call fs_collect_files(base, '', '', '', files, n, recursive=.true., &
             ierr=status)
         if (status /= 0) then
-            call reason(reasons, 'include directory cannot be recorded within '// &
-                'the supported file count: '//base)
+            call reason(reasons, 'include directory cannot be recorded: '//base)
             return
         end if
         do i = 1, n
@@ -276,7 +273,7 @@ contains
     subroutine record_compiler_file(compiler, name, text, reasons)
         character(len=*), intent(in) :: compiler, name
         character(len=:), allocatable, intent(inout) :: text, reasons
-        character(len=4096) :: output
+        character(len=:), allocatable :: output
         integer :: exitcode
 
         call command_run(compiler, '-print-file-name='//name, output, exitcode)
@@ -296,8 +293,7 @@ contains
         character(len=*), intent(in) :: compiler, name
         type(external_requests_t), intent(in) :: requests
         character(len=*), intent(out) :: path
-        character(len=16384) :: output
-        character(len=4096) :: sysroot
+        character(len=:), allocatable :: output, sysroot
         integer :: i, start, finish, exitcode, marker
 
         path = ''
@@ -344,7 +340,7 @@ contains
 
     subroutine compiler_search_dirs(compiler, output, exitcode)
         character(len=*), intent(in) :: compiler
-        character(len=*), intent(out) :: output
+        character(len=:), allocatable, intent(out) :: output
         integer, intent(out) :: exitcode
         character(len=:), allocatable :: key
         character(len=8192) :: library_path

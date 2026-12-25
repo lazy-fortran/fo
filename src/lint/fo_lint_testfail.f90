@@ -29,6 +29,7 @@ module fo_lint_testfail
     use fo_lint_failpath, only: failpath_line_exits_nonzero, &
         failpath_line_calls_helper, failpath_load_helpers
     use fortstd_string, only: to_lower
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: testfail_scan_file
@@ -36,7 +37,6 @@ module fo_lint_testfail
     integer, parameter :: MAXLEN = 4096
     integer, parameter :: MAX_INCLUDE_DEPTH = 4
     integer, parameter :: MAX_ROOT_DEPTH = 24
-    integer, parameter :: MAX_SHADOWED = 128
 
 contains
 
@@ -53,7 +53,7 @@ contains
 
         character(len=128) :: prog_name
         character(len=1024) :: root
-        character(len=64) :: shadowed_names(MAX_SHADOWED)
+        character(len=64), allocatable :: shadowed_names(:)
         integer :: n_shadowed
         integer :: prog_line
 
@@ -184,13 +184,13 @@ contains
         !! function call when both share a helper's name; the rule remains
         !! conservative for names it cannot resolve.
         character(len=*), intent(in) :: filepath
-        character(len=*), intent(out) :: names(:)
+        character(len=64), allocatable, intent(out) :: names(:)
         integer, intent(out) :: n_names
 
         character(len=MAXLEN) :: code
         integer :: u, iostat, phys_no, start_line
 
-        names = ''
+        call reserve(names, 0)
         n_names = 0
         open (newunit=u, file=filepath, status='old', iostat=iostat)
         if (iostat /= 0) return
@@ -205,7 +205,7 @@ contains
 
     subroutine collect_declaration_names(code, names, n_names)
         character(len=*), intent(in) :: code
-        character(len=*), intent(inout) :: names(:)
+        character(len=64), allocatable, intent(inout) :: names(:)
         integer, intent(inout) :: n_names
 
         character(len=64) :: first, name
@@ -255,7 +255,7 @@ contains
 
     subroutine add_shadowed_name(name, names, n_names)
         character(len=*), intent(in) :: name
-        character(len=*), intent(inout) :: names(:)
+        character(len=64), allocatable, intent(inout) :: names(:)
         integer, intent(inout) :: n_names
 
         integer :: i
@@ -263,8 +263,8 @@ contains
         do i = 1, n_names
             if (trim(names(i)) == trim(name)) return
         end do
-        if (n_names >= size(names)) return
         n_names = n_names + 1
+        call reserve(names, n_names)
         names(n_names) = name
     end subroutine add_shadowed_name
 

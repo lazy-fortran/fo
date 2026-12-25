@@ -31,7 +31,7 @@ program test_lint_deep_cli
     character(:), allocatable :: session, snapshot
     character(len=4096) :: executable, compiler
     character(len=16) :: argument
-    character(len=512) :: blobs(128)
+    character(len=512), allocatable :: blobs(:)
     type(string_list_t) :: arguments, environment, missing_environment
     type(process_result_t) :: result
     type(json_value_t) :: report, diagnostics, entry, field

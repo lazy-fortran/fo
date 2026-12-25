@@ -4,7 +4,8 @@ module fo_fpm_config
         fs_realpath, fs_identity, fs_os_name
     use, intrinsic :: iso_c_binding, only: c_long_long
     use fo_process, only: process_run_argv_logged, argv_push
-    use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file, &
+    use fo_reserve, only: reserve, grown_size
+    use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc, &
         strip_toml_comment
     use, intrinsic :: iso_fortran_env, only: error_unit
     implicit none
@@ -16,8 +17,7 @@ module fo_fpm_config
     public :: valid_registry_version
     public :: manifest_exe_name, manifest_test_name, manifest_example_name
     public :: manifest_test_args
-    public :: MAX_LINK_LIBS, add_link_lib, merge_provider_link_flags
-    public :: MAX_EXTERNAL_MODULES
+    public :: add_link_lib, merge_provider_link_flags
     public :: valid_manifest_module_name, absolute_dependency_destination
     public :: command_run, pkg_config_run
 
@@ -28,15 +28,6 @@ module fo_fpm_config
     integer, parameter :: DEP_PATH = 1
     integer, parameter :: DEP_GIT = 2
     integer, parameter :: DEP_REGISTRY = 3
-
-    integer, parameter :: MAX_DEPS = 64
-    integer, parameter :: MAX_DEV_DEPS = 32
-    integer, parameter :: MAX_LINK_LIBS = 64
-    integer, parameter :: MAX_EXTERNAL_MODULES = 64
-    integer, parameter :: MAX_FLAGS = 64
-    integer, parameter :: MAX_TEST_ARG_SETS = 128
-    integer, parameter :: MAX_FO_INPUTS = 256
-    integer, parameter :: MAX_INCLUDE_DIRS = 64
 
     type :: fpm_dep_t
         character(len=256) :: name = ''
@@ -239,8 +230,7 @@ module fo_fpm_config
 
     !! Room for needed entries in a manifest list, doubling from 8.
     interface reserve
-        module procedure reserve_deps, reserve_names, reserve_logicals, &
-            reserve_test_args, reserve_inputs
+        module procedure reserve_deps, reserve_test_args, reserve_inputs
     end interface reserve
 
 contains
@@ -492,12 +482,6 @@ contains
                     call grow_exes(config%examples, config%n_examples, &
                         fpm_exe_t(source_dir='example'))
                 else if (trim(section) == 'extra.fo.inputs') then
-                    if (config%n_fo_inputs >= MAX_FO_INPUTS) then
-                        write (config%manifest_parse_error, '(a,i0,a)') &
-                            '[[extra.fo.inputs]] exceeds supported limit ', &
-                            MAX_FO_INPUTS, ' declarations'
-                        cycle
-                    end if
                     call reserve(config%fo_inputs, config%n_fo_inputs + 1)
                     config%n_fo_inputs = config%n_fo_inputs + 1
                     config%fo_inputs(config%n_fo_inputs) = fpm_input_t()
@@ -527,14 +511,14 @@ contains
                 call parse_dependency_entry(key, val, config)
             case ('dev-dependencies')
                 call parse_dep_entry(key, val, config%dev_deps, config%n_dev_deps, &
-                    config%manifest_parse_error, MAX_DEV_DEPS)
+                    config%manifest_parse_error)
             case ('test.dependencies')
                 if (config%n_tests == 0) then
                     config%manifest_parse_error = &
                         '[test.dependencies] requires a preceding [[test]]'
                 else
                     call parse_dep_entry(key, val, config%dev_deps, config%n_dev_deps, &
-                        config%manifest_parse_error, MAX_DEV_DEPS)
+                        config%manifest_parse_error)
                 end if
             case ('executable.dependencies', 'example.dependencies')
                 config%manifest_parse_error = 'unsupported ['//trim(section)// &
@@ -1029,9 +1013,6 @@ contains
         config%n_include_dirs = 0
         call string_values(val, dirs, err)
         if (len_trim(err) == 0) then
-            if (size(dirs) > MAX_INCLUDE_DIRS) err = 'too many paths'
-        end if
-        if (len_trim(err) == 0) then
             do i = 1, size(dirs)
                 if (len(dirs(i)%s) > len(config%include_dirs)) err = 'path too long'
             end do
@@ -1153,11 +1134,6 @@ contains
         character(len=*), intent(in) :: flag
         type(fpm_config_t), intent(inout) :: config
 
-        if (config%n_flags >= MAX_FLAGS) then
-            write (config%manifest_parse_error, '(a,i0,a)') 'more than ', &
-                MAX_FLAGS, ' compiler flags and macros are not supported'
-            return
-        end if
         if (len_trim(flag) > len(config%flags)) then
             write (config%manifest_parse_error, '(a,i0,a)') 'compiler flag ', &
                 len(config%flags), ' characters or longer is not supported'
@@ -1279,27 +1255,17 @@ contains
         end do
     end function manifest_example_name
 
-    subroutine parse_dep_entry(name_key, val, deps, n_deps, error, limit)
+    subroutine parse_dep_entry(name_key, val, deps, n_deps, error)
         character(len=*), intent(in) :: name_key, val
         type(fpm_dep_t), allocatable, intent(inout) :: deps(:)
         integer, intent(inout) :: n_deps
-        !! Most entries the list may hold; MAX_DEPS when absent.
-        integer, intent(in), optional :: limit
-
         character(len=*), intent(inout) :: error
         character(len=256) :: name, field
         character(len=1024) :: str_val
-        integer :: dot, i, found, most
+        integer :: dot, i, found
 
-        most = MAX_DEPS
-        if (present(limit)) most = limit
         dot = index(trim(name_key), '.')
         if (dot <= 1) then
-            if (n_deps >= most) then
-                write (error, '(a,i0)') 'dependency "'//trim(name_key)// &
-                    '" exceeds supported dependency limit ', most
-                return
-            end if
             call reserve(deps, n_deps + 1)
             n_deps = n_deps + 1
             call parse_dep(name_key, val, deps(n_deps))
@@ -1313,11 +1279,6 @@ contains
             if (trim(deps(i)%name) == trim(name)) found = i
         end do
         if (found == 0) then
-            if (n_deps >= most) then
-                write (error, '(a,i0)') 'dependency "'//trim(name_key)// &
-                    '" exceeds supported dependency limit ', most
-                return
-            end if
             call reserve(deps, n_deps + 1)
             n_deps = n_deps + 1
             found = n_deps
@@ -1446,11 +1407,6 @@ contains
         type(fpm_config_t), intent(inout) :: config
         character(len=*), intent(in) :: lib
 
-        if (config%n_link_libs >= MAX_LINK_LIBS) then
-            write (config%manifest_parse_error, '(a,i0,a)') 'more than ', &
-                MAX_LINK_LIBS, ' link libraries are not supported'
-            return
-        end if
         if (len_trim(lib) > len(config%link_libs)) then
             write (config%manifest_parse_error, '(a,i0,a)') 'link library ', &
                 len(config%link_libs), ' characters or longer is not supported'
@@ -1481,10 +1437,9 @@ contains
 
         call manifest_strings('[build] external-modules', val, names, config)
         do i = 1, size(names)
-            if (config%n_external_modules >= MAX_EXTERNAL_MODULES .or. &
-                len(names(i)%s) > len(config%external_modules)) then
+            if (len(names(i)%s) > len(config%external_modules)) then
                 config%manifest_parse_error = &
-                    '[build] external-modules exceeds the supported count or length'
+                    '[build] external-modules exceeds the supported length'
                 return
             end if
             call reserve(config%external_modules, config%n_external_modules + 1)
@@ -2254,12 +2209,6 @@ contains
         type(fpm_string_t), allocatable :: args(:)
         integer :: slot, i
 
-        if (config%n_test_arg_sets >= MAX_TEST_ARG_SETS) then
-            write (config%manifest_parse_error, '(a,i0)') &
-                'test arguments "'//trim(name)//'" exceed supported limit ', &
-                MAX_TEST_ARG_SETS
-            return
-        end if
         call reserve(config%test_arg_sets, config%n_test_arg_sets + 1)
         config%n_test_arg_sets = config%n_test_arg_sets + 1
         slot = config%n_test_arg_sets
@@ -2324,12 +2273,10 @@ contains
             call parse_dependency_entry(trim(section(14:))//'.'//trim(key), val, config)
         else if (index(section, 'dev-dependencies.') == 1) then
             call parse_dep_entry(trim(section(18:))//'.'//trim(key), val, &
-                config%dev_deps, config%n_dev_deps, config%manifest_parse_error, &
-                MAX_DEV_DEPS)
+                config%dev_deps, config%n_dev_deps, config%manifest_parse_error)
         else if (index(section, 'test.dependencies.') == 1) then
             call parse_dep_entry(trim(section(19:))//'.'//trim(key), val, &
-                config%dev_deps, config%n_dev_deps, config%manifest_parse_error, &
-                MAX_DEV_DEPS)
+                config%dev_deps, config%n_dev_deps, config%manifest_parse_error)
         else if (index(section, 'executable.dependencies.') == 1 .or. &
                  index(section, 'example.dependencies.') == 1) then
             config%manifest_parse_error = 'unsupported ['//trim(section)// &
@@ -2583,7 +2530,7 @@ contains
         character(len=*), parameter :: wrappers(6) = [ character(len=32) :: &
             'mpifort', 'mpif90', 'mpiifx', 'mpifort.openmpi', 'mpif90.openmpi', 'ftn' ]
         character(len=128) :: wrapper
-        character(len=4096) :: output
+        character(len=:), allocatable :: output
         logical :: found
         integer :: i
 
@@ -2626,11 +2573,11 @@ contains
         type(fpm_config_t), intent(inout) :: config
 
         call add_git_dependency(config%deps, config%n_deps, 'stdlib', &
-            'https://github.com/fortran-lang/stdlib', config%manifest_parse_error, &
+            'https://github.com/fortran-lang/stdlib', &
             branch='stdlib-fpm')
         call add_git_dependency(config%dev_deps, config%n_dev_deps, 'test-drive', &
-            'https://github.com/fortran-lang/test-drive', config%manifest_parse_error, &
-            tag='v0.4.0', limit=MAX_DEV_DEPS)
+            'https://github.com/fortran-lang/test-drive', &
+            tag='v0.4.0')
         if (config%blas) then
             call append_config_flag('-DSTDLIB_EXTERNAL_BLAS', config)
             call append_config_flag('-DSTDLIB_EXTERNAL_LAPACK', config)
@@ -2641,29 +2588,20 @@ contains
         type(fpm_config_t), intent(inout) :: config
 
         call add_git_dependency(config%deps, config%n_deps, 'minpack', &
-            'https://github.com/fortran-lang/minpack', config%manifest_parse_error, &
+            'https://github.com/fortran-lang/minpack', &
             tag='v2.0.0-rc.1')
     end subroutine resolve_minpack_metapackage
 
-    subroutine add_git_dependency(deps, n_deps, name, url, error, branch, tag, limit)
+    subroutine add_git_dependency(deps, n_deps, name, url, branch, tag)
         type(fpm_dep_t), allocatable, intent(inout) :: deps(:)
         integer, intent(inout) :: n_deps
-        character(len=*), intent(inout) :: error
         character(len=*), intent(in) :: name, url
         character(len=*), intent(in), optional :: branch, tag
-        integer, intent(in), optional :: limit
-        integer :: i, most
+        integer :: i
 
-        most = MAX_DEPS
-        if (present(limit)) most = limit
         do i = 1, n_deps
             if (trim(deps(i)%name) == trim(name)) return
         end do
-        if (n_deps >= most) then
-            write (error, '(a,i0)') 'dependency "'//trim(name)// &
-                '" exceeds supported dependency limit ', most
-            return
-        end if
         call reserve(deps, n_deps + 1)
         n_deps = n_deps + 1
         call parse_dep(name, '', deps(n_deps))
@@ -2676,7 +2614,7 @@ contains
         type(fpm_config_t), intent(inout) :: config
         character(len=*), intent(in) :: package
         integer, intent(out) :: ierr
-        character(len=4096) :: output
+        character(len=:), allocatable :: output
         integer :: exitcode
 
         ierr = 0
@@ -2701,7 +2639,7 @@ contains
     end subroutine import_pkg_config_package
 
     logical function pkg_config_available()
-        character(len=64) :: output
+        character(len=:), allocatable :: output
         integer :: exitcode
 
         call pkg_config_run('', '--version', output, exitcode)
@@ -2710,7 +2648,7 @@ contains
 
     logical function pkg_config_has_package(package)
         character(len=*), intent(in) :: package
-        character(len=64) :: output
+        character(len=:), allocatable :: output
         integer :: exitcode
 
         call pkg_config_run(trim(package), '--exists', output, exitcode)
@@ -2720,7 +2658,7 @@ contains
     subroutine pkg_config_find_package(prefix, package)
         character(len=*), intent(in) :: prefix
         character(len=*), intent(out) :: package
-        character(len=4096) :: output
+        character(len=:), allocatable :: output
         character(len=256) :: line, word
         integer :: exitcode, i, start, finish
 
@@ -2793,7 +2731,6 @@ contains
         do i = 1, config%n_external_modules
             if (trim(config%external_modules(i)) == trim(name)) return
         end do
-        if (config%n_external_modules >= MAX_EXTERNAL_MODULES) return
         call reserve(config%external_modules, config%n_external_modules + 1)
         config%n_external_modules = config%n_external_modules + 1
         config%external_modules(config%n_external_modules) = trim(name)
@@ -2808,7 +2745,7 @@ contains
         character(len=*), parameter :: link_options(3) = [ character(len=32) :: &
             '--showme:link', '-link-info', '-show' ]
         character(len=32) :: option
-        character(len=4096) :: output
+        character(len=:), allocatable :: output
         integer :: i, exitcode
 
         found = .false.
@@ -2830,7 +2767,7 @@ contains
 
     subroutine command_run(command, option, output, exitcode)
         character(len=*), intent(in) :: command, option
-        character(len=*), intent(out) :: output
+        character(len=:), allocatable, intent(out) :: output
         integer, intent(out) :: exitcode
         character(len=512) :: tmpfile
         character(len=:), allocatable :: packed
@@ -2843,13 +2780,13 @@ contains
         if (len_trim(option) > 0) call argv_push(packed, n_args, trim(option))
         call process_run_argv_logged('', packed, n_args, trim(tmpfile), .false., &
             30, exitcode)
-        if (exitcode == 0) call read_text_file(trim(tmpfile), output)
+        if (exitcode == 0) call read_text_file_alloc(trim(tmpfile), output, exitcode)
         call delete_tmpfile(trim(tmpfile))
     end subroutine command_run
 
     subroutine pkg_config_run(package, option, output, exitcode)
         character(len=*), intent(in) :: package, option
-        character(len=*), intent(out) :: output
+        character(len=:), allocatable, intent(out) :: output
         integer, intent(out) :: exitcode
 
         character(len=512) :: tmpfile
@@ -2864,7 +2801,7 @@ contains
         if (len_trim(package) > 0) call argv_push(packed, n_args, trim(package))
         call process_run_argv_logged('', packed, n_args, trim(tmpfile), .false., &
             30, exitcode)
-        if (exitcode == 0) call read_text_file(trim(tmpfile), output)
+        if (exitcode == 0) call read_text_file_alloc(trim(tmpfile), output, exitcode)
         call delete_tmpfile(trim(tmpfile))
     end subroutine pkg_config_run
 
@@ -3292,7 +3229,7 @@ contains
             call parse_dependency_entry(e%key, e%val, config)
         case ('dev-dependencies')
             call parse_dep_entry(e%key, e%val, config%dev_deps, config%n_dev_deps, &
-                config%manifest_parse_error, MAX_DEV_DEPS)
+                config%manifest_parse_error)
         case default
             if (index(e%section, 'dependencies.') == 1 .or. &
                 index(e%section, 'dev-dependencies.') == 1) then
@@ -3385,12 +3322,6 @@ contains
     end function manifest_profile
 
 
-    pure integer function grown_size(current, needed) result(capacity)
-        integer, intent(in) :: current, needed
-
-        capacity = max(8, 2*current, needed)
-    end function grown_size
-
     subroutine reserve_deps(list, needed)
         type(fpm_dep_t), allocatable, intent(inout) :: list(:)
         integer, intent(in) :: needed
@@ -3404,36 +3335,6 @@ contains
         if (n > 0) grown(1:n) = list
         call move_alloc(grown, list)
     end subroutine reserve_deps
-
-    subroutine reserve_names(list, needed)
-        character(len=*), allocatable, intent(inout) :: list(:)
-        integer, intent(in) :: needed
-        character(len=len(list)), allocatable :: grown(:)
-        integer :: n
-
-        n = 0
-        if (allocated(list)) n = size(list)
-        if (n >= needed) return
-        allocate (grown(grown_size(n, needed)))
-        grown = ''
-        if (n > 0) grown(1:n) = list
-        call move_alloc(grown, list)
-    end subroutine reserve_names
-
-    subroutine reserve_logicals(list, needed)
-        logical, allocatable, intent(inout) :: list(:)
-        integer, intent(in) :: needed
-        logical, allocatable :: grown(:)
-        integer :: n
-
-        n = 0
-        if (allocated(list)) n = size(list)
-        if (n >= needed) return
-        allocate (grown(grown_size(n, needed)))
-        grown = .false.
-        if (n > 0) grown(1:n) = list
-        call move_alloc(grown, list)
-    end subroutine reserve_logicals
 
     subroutine reserve_test_args(list, needed)
         type(fpm_test_args_t), allocatable, intent(inout) :: list(:)

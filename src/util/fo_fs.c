@@ -391,7 +391,11 @@ int fo_c_collect_git_checkouts(const char *root, char *out, int cap,
             goto fail;
         }
         if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) continue;
-        if (length >= item_cap || used + length + 1 > cap) goto fail;
+        if (length >= item_cap) goto fail;
+        if (used + length + 1 > cap) {
+            closedir(dir);
+            return -3;
+        }
         memcpy(out + used, child, (size_t)length);
         out[used + length] = '\0';
         used += length + 1;
@@ -675,7 +679,7 @@ void fo_c_sleep_ms(int ms) {
 }
 
 /* Recursively collect the unique parent directories of every *.mod file under
-   root, NUL-separated in out. Returns the count, or -1 on overflow. Replaces
+   root, NUL-separated in out. Returns the count, or -3 on overflow. Replaces
    `find -name '*.mod' -printf '%h\n' | sort -u`. */
 static int fo_already_listed(const char *out, int used, const char *dirpath) {
     int i = 0;
@@ -707,7 +711,7 @@ static int fo_collect_mod_dirs_rec(const char *root, char *out, int cap,
         if (lstat(child, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
             sub = fo_collect_mod_dirs_rec(child, out, cap, used);
-            if (sub < 0) { closedir(dir); return -1; }
+            if (sub < 0) { closedir(dir); return sub; }
             count += sub;
             continue;
         }
@@ -718,7 +722,7 @@ static int fo_collect_mod_dirs_rec(const char *root, char *out, int cap,
     closedir(dir);
     if (have_mod && !fo_already_listed(out, *used, root)) {
         rlen = strlen(root);
-        if (*used + (int)rlen + 1 > cap) return -1;
+        if (*used + (int)rlen + 1 > cap) return -3;
         memcpy(out + *used, root, rlen);
         out[*used + (int)rlen] = '\0';
         *used += (int)rlen + 1;

@@ -28,6 +28,7 @@ module fo_generation_manifest
     use fo_process, only: process_detect_nproc
     use fo_fs, only: fs_make_dir
     use fo_util, only: make_tmpfile, delete_tmpfile, int_text
+    use fo_reserve, only: reserve
     implicit none
     private
 
@@ -409,9 +410,11 @@ contains
         if (allocated(inventory%declarations)) &
             declaration_count = size(inventory%declarations)
         do i = 1, inventory%root_count
+            canonical_count = 0
+            if (allocated(inventory%roots(i)%aliases)) &
+                canonical_count = size(inventory%roots(i)%aliases)
             if (inventory%roots(i)%alias_count < 1 .or. &
-                inventory%roots(i)%alias_count > &
-                    size(inventory%roots(i)%aliases)) then
+                inventory%roots(i)%alias_count > canonical_count) then
                 message = 'canonical input root has an invalid alias count'
                 return
             end if
@@ -730,8 +733,8 @@ contains
             inventory%declarations(declaration_count))
         inventory%entry_capacity = inventory%entry_count
         do i = 1, inventory%root_count
-            inventory%roots(i)%aliases = ''
-            inventory%roots(i)%bundle_paths = ''
+            call reserve(inventory%roots(i)%aliases, 0)
+            call reserve(inventory%roots(i)%bundle_paths, 0)
             inventory%roots(i)%alias_count = 0
         end do
         got_aliases = 0
@@ -1130,11 +1133,9 @@ contains
                 return
             end if
         end do
-        if (root%alias_count >= size(root%aliases)) then
-            message = 'generation manifest exceeds the supported aliases per root'
-            return
-        end if
         root%alias_count = root%alias_count + 1
+        call reserve(root%aliases, root%alias_count)
+        call reserve(root%bundle_paths, root%alias_count)
         root%aliases(root%alias_count) = alias
         root%bundle_paths(root%alias_count) = bundle_path
         if (canonical == 1) then

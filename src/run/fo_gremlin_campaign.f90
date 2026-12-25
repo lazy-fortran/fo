@@ -41,7 +41,7 @@ module fo_gremlin_campaign
     use fo_test_budget, only: test_budget_seconds, test_wall_cap_seconds, &
         ctest_default_timeout_seconds
     use fo_util, only: json_bool, int_text
-    use fx_dag, only: MAX_NODES
+    use fo_reserve, only: reserve
     use fortstd_string, only: string_t
     implicit none
     private
@@ -516,7 +516,7 @@ contains
         type(generation_t), intent(inout) :: generation
         type(gremlin_session_t), intent(in) :: session
         type(gremlin_request_t), intent(inout) :: request
-        character(len=*), intent(out) :: selected(:)
+        character(len=NAME_LEN), allocatable, intent(out) :: selected(:)
         integer, intent(out) :: n_selected, n_mandatory_selected, seed, ierr
         character(len=*), intent(out) :: message
         logical, intent(in), optional :: bypass_coverage
@@ -548,13 +548,31 @@ contains
         if (ierr /= 0) return
         call generation_case_digests_ensure(generation, trim(project_dir))
         call generation_oracle_digests_ensure(generation, trim(project_dir))
-        capacity = MAX_NODES
+        call reserve(selected, 1)
+        call reserve(request%gate_cases, 1)
+        call reserve(request%targets, 1)
+        backend = detect_backend(project_dir)
+        if (backend%kind /= BACKEND_CMAKE .and. backend%kind /= BACKEND_NATIVE) then
+            ierr = 1
+            message = 'Gremlin currently requires the native fpm test backend'
+            return
+        end if
+        n_all = 0
         if (allocated(generation%model)) then
             call project_inventory_cases(generation%model, model_cases)
-            capacity = max(capacity, size(model_cases))
+            allocate (all_names(size(model_cases)))
+        else
+            ! The frozen FO_CMAKE_NATIVE route has no project model.
+            call cmake_registered_names(backend, all_names, n_all, ierr, message)
+            if (ierr /= 0) return
         end if
-        allocate (all_names(capacity), impacted(capacity), history(capacity), &
-            debt(capacity), priorities(capacity), retried(capacity))
+        ! Names from the request and from history add to those of the inventory.
+        capacity = max(1, size(all_names) + request%n_targets + &
+            request%gate_required_count + request%n_impact_cases + &
+            GREMLIN_NONMANDATORY_LIMIT)
+        call reserve(selected, capacity)
+        allocate (impacted(capacity), history(capacity), debt(capacity), &
+            priorities(capacity), retried(capacity))
         n_retried = 0
         selected = ''
         impacted = ''
@@ -565,13 +583,6 @@ contains
             call system_clock(seed)
             if (seed == 0) seed = 1
         end if
-        backend = detect_backend(project_dir)
-        if (backend%kind /= BACKEND_CMAKE .and. backend%kind /= BACKEND_NATIVE) then
-            ierr = 1
-            message = 'Gremlin currently requires the native fpm test backend'
-            return
-        end if
-        n_all = 0
         if (allocated(generation%model)) then
             n_model = size(model_cases)
             if (request_scoped(request)) then
@@ -615,10 +626,6 @@ contains
                     all_names(n_all) = name
                 end associate
             end do
-        else
-            ! The frozen FO_CMAKE_NATIVE route has no project model.
-            call cmake_registered_names(backend, all_names, n_all, ierr, message)
-            if (ierr /= 0) return
         end if
         call read_campaign_history(session, generation, all_names, n_all, &
             history, n_history, &
@@ -751,6 +758,7 @@ contains
             n_priorities = 1
         end if
         if (len_trim(request%requirement_digest) /= HASH_LEN) then
+            call reserve(request%gate_cases, n_priorities)
             request%gate_cases = ''
             request%gate_cases(:n_priorities) = priorities(:n_priorities)
             request%gate_required_count = n_priorities
@@ -823,15 +831,16 @@ contains
         !! Cases whose infrastructure error is retried: their receipts do not count.
         character(len=*), intent(in) :: retried(:)
 
-        character(len=NAME_LEN) :: pending(MAX_NODES)
+        character(len=NAME_LEN), allocatable :: pending(:)
         character(len=PATH_LEN) :: journal_path, campaign_state_dir
-        logical :: attempted(MAX_NODES)
+        logical, allocatable :: attempted(:)
         integer :: i, n_pending
 
         ! Coverage may already be complete when a frozen generation is reused
         ! with a different gate. Durable campaign receipts precede lane receipts,
         ! so both ledgers can discharge a matching gate after owner loss.
-        attempted = .false.
+        call reserve(attempted, request%gate_required_count)
+        call reserve(pending, request%gate_required_count + size(selected))
         ierr = 0
         message = ''
         call gremlin_get_session_journal_path(session%project_key, request%lane_id, &
@@ -847,7 +856,6 @@ contains
         call mark_gate_receipts(journal_path, generation, request, attempted, ierr, &
             message)
         if (ierr /= JOURNAL_OK) return
-        pending = ''
         n_pending = 0
         do i = 1, request%gate_required_count
             if (any(retried == request%gate_cases(i))) attempted(i) = .false.

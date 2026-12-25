@@ -1036,7 +1036,8 @@ contains
         character(len=:), allocatable :: text, dir
         character(len=512) :: unique
         character(len=512), allocatable :: items(:)
-        integer(c_long_long) :: mtime(64), oldest, ignored
+        integer(c_long_long), allocatable :: mtime(:)
+        integer(c_long_long) :: oldest, ignored
         integer :: ierr, u, ios, n, i, victim, slash
         logical :: ok
 
@@ -1051,8 +1052,8 @@ contains
         call fs_make_dir(dir, ierr)
         if (ierr /= 0) return
         ! Drop the oldest logs so that, with the new one, RETAINED_LOGS remain.
-        allocate (items(64))
         call fs_collect_files(dir, '', '.log', '', items, n, .false.)
+        allocate (mtime(n))
         do while (n >= RETAINED_LOGS)
             victim = 0
             oldest = huge(oldest)

@@ -35,6 +35,7 @@ module fo_dep_update
         read_text_file, read_text_file_alloc, int_text
     use, intrinsic :: iso_c_binding, only: c_long_long
     use, intrinsic :: iso_fortran_env, only: error_unit
+    use fo_reserve, only: reserve
     implicit none
     private
 
@@ -42,11 +43,6 @@ module fo_dep_update
     public :: dep_update_cmake_fetchcontent
     public :: dep_update_missing_sources
     public :: dep_acquire_sources
-    public :: MAX_UPDATE_NAMES
-
-    integer, parameter :: MAX_UPDATE_NAMES = 64
-    integer, parameter :: MAX_PROFILE_DIRS = 512
-    integer, parameter :: MAX_CHECKOUTS = 512
 
 contains
 
@@ -58,11 +54,10 @@ contains
         integer, intent(out) :: ierr
 
         character(len=512) :: root
-        character(len=512) :: visited(MAX_CHECKOUTS)
+        character(len=512), allocatable :: visited(:)
         integer :: n_visited
 
         call normalize_path(project_dir, root)
-        visited = ''
         n_visited = 0
         ierr = 0
         call acquire_package(root, root, .true., visited, n_visited, 0, ierr)
@@ -72,7 +67,7 @@ contains
             visited, n_visited, depth, ierr)
         character(len=*), intent(in) :: package_dir, root
         logical, intent(in) :: include_dev
-        character(len=*), intent(inout) :: visited(:)
+        character(len=512), allocatable, intent(inout) :: visited(:)
         integer, intent(inout) :: n_visited
         integer, intent(in) :: depth
         integer, intent(out) :: ierr
@@ -82,9 +77,8 @@ contains
         integer :: i, parse_ierr
 
         ierr = 0
-        if (depth > 64 .or. n_visited >= size(visited)) then
-            write (error_unit, '(a)') &
-                'fo: dependency closure exceeds supported depth or size'
+        if (depth > 64) then
+            write (error_unit, '(a)') 'fo: dependency nesting exceeds 64 levels'
             ierr = 1
             return
         end if
@@ -92,6 +86,7 @@ contains
             if (trim(visited(i)) == trim(package_dir)) return
         end do
         n_visited = n_visited + 1
+        call reserve(visited, n_visited)
         visited(n_visited) = trim(package_dir)
 
         call fpm_config_allocate(config)
@@ -120,7 +115,7 @@ contains
             visited, n_visited, depth, ierr)
         type(fpm_dep_t), intent(in) :: dep
         character(len=*), intent(in) :: package_dir, root, package_key
-        character(len=*), intent(inout) :: visited(:)
+        character(len=512), allocatable, intent(inout) :: visited(:)
         integer, intent(inout) :: n_visited
         integer, intent(in) :: depth
         integer, intent(out) :: ierr
@@ -689,7 +684,7 @@ contains
         !! Names of declared git/registry dependencies with no source tree under
         !! `build/dependencies`.
         character(len=*), intent(in) :: project_dir
-        character(len=*), intent(out) :: names(:)
+        character(len=*), allocatable, intent(inout) :: names(:)
         integer, intent(out) :: n_names
 
         type(fpm_config_t), allocatable :: config
@@ -709,8 +704,8 @@ contains
                 trim(config%deps(i)%name)
             call fs_stat(trim(dep_dir), mtime, bytes, ok)
             if (ok) cycle
-            if (n_names >= size(names)) return
             n_names = n_names + 1
+            call reserve(names, n_names)
             names(n_names) = trim(config%deps(i)%name)
         end do
     end subroutine dep_update_missing_sources
@@ -728,7 +723,7 @@ contains
 
         character(len=:), allocatable :: cache_text
         character(len=1024) :: build_dir, line, key, kind, value, base, dir, stem
-        character(len=64) :: names(MAX_UPDATE_NAMES)
+        character(len=64), allocatable :: names(:)
         integer :: cursor, n_names, i, ierr, k
         logical :: exists, listed
 
@@ -751,10 +746,9 @@ contains
             call update_cache_entry(line, key, kind, value)
             if (trim(key) == 'FETCHCONTENT_BASE_DIR') base = trim(value)
             if (index(key, 'FETCHCONTENT_SOURCE_DIR_') == 1 .and. len(key) > 24) then
-                if (n_names < MAX_UPDATE_NAMES) then
-                    n_names = n_names + 1
-                    names(n_names) = key(25:min(len(key), 24 + 64))
-                end if
+                n_names = n_names + 1
+                call reserve(names, n_names)
+                names(n_names) = key(25:min(len(key), 24 + 64))
             end if
         end do
         if (n_names == 0) return
@@ -927,7 +921,8 @@ contains
         character(len=*), intent(in) :: dependencies_dir
         character(len=*), intent(out) :: problem
 
-        character(len=1024) :: checkouts(MAX_CHECKOUTS), status_log
+        character(len=1024), allocatable :: checkouts(:)
+        character(len=1024) :: status_log
         character(len=:), allocatable :: args
         integer :: n_args, exitcode, n_checkouts, i
         integer(c_long_long) :: mtime, bytes
@@ -977,7 +972,8 @@ contains
         use fo_fs, only: fs_collect_mod_dirs
         character(len=*), intent(in) :: build_dir
 
-        character(len=512) :: dirs(MAX_PROFILE_DIRS), profile
+        character(len=512), allocatable :: dirs(:)
+        character(len=512) :: profile
         integer :: i, n_dirs
 
         call fs_collect_mod_dirs(build_dir, dirs, n_dirs)

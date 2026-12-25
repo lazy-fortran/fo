@@ -4,7 +4,6 @@ module fo_scan_types
 
     integer, parameter, public :: MAX_NAME = 128
     integer, parameter, public :: MAX_PATH = 512
-    integer, parameter, public :: MAX_UNITS = 8192
     ! Initial allocation only: source dependencies grow without truncation.
     integer, parameter, public :: MAX_DEPS = 64
 

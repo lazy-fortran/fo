@@ -7,8 +7,7 @@ program test_dep_update
     !! removed while its objects remain is reported so the build re-fetches it
     !! instead of linking artifacts nothing can reproduce.
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
-    use fo_dep_update, only: dep_update_run, dep_update_missing_sources, &
-        MAX_UPDATE_NAMES
+    use fo_dep_update, only: dep_update_run, dep_update_missing_sources
     use fo_process, only: process_getpid
     use fo_fs, only: fs_make_dir, fs_remove_tree
     implicit none
@@ -92,7 +91,7 @@ contains
 
     subroutine test_missing_sources_are_reported()
         character(len=512) :: root
-        character(len=256) :: names(MAX_UPDATE_NAMES)
+        character(len=256), allocatable :: names(:)
         integer :: n_names
 
         call make_git_project(root)

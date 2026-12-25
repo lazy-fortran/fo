@@ -1,8 +1,8 @@
 module fo_cli_entry
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, real64, int64
     use, intrinsic :: iso_c_binding, only: c_long_long
-    use fo_scan, only: scan_unit_t, scan_dir, MAX_UNITS, MAX_PATH
-    use fx_dag, only: dag_t, dag_topo_sort, MAX_NODES
+    use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
+    use fx_dag, only: dag_t, dag_topo_sort
     use fo_dag_bridge, only: build_dag_from_units
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &
         backend_test, backend_test_names, BACKEND_NONE, &
@@ -12,6 +12,7 @@ module fo_cli_entry
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, &
         array_temporary_warnings_from_log, frontend_diagnostics_from_file, &
         FO_DIAG_SEVERITY_ERROR
+    use fo_reserve, only: reserve
     use fo_util, only: make_tmpfile, delete_tmpfile, wall_time_seconds
     use fo_fs, only: fs_stat, fs_canonical_path
     use fo_build_tree, only: native_output_dir
@@ -186,9 +187,8 @@ contains
             type(dag_t) :: dag
             type(scan_unit_t), allocatable :: units(:)
             integer :: n_units, ierr, exitcode
-            integer :: order(MAX_NODES), n_order
-            integer :: changed_ids(MAX_NODES), n_changed
-            integer :: affected_ids(MAX_NODES), n_affected
+            integer, allocatable :: order(:), changed_ids(:), affected_ids(:)
+            integer :: n_order, n_changed, n_affected
             integer :: n_cached, i, n_test_names
             real(real64) :: t0, t1
             character(len=MAX_PATH), allocatable :: filenames(:), changed_files(:)
@@ -196,8 +196,6 @@ contains
             character(len=:), allocatable :: failed_tests(:)
             integer :: n_failed_tests
             logical :: has_cycle
-
-            allocate (units(MAX_UNITS), filenames(MAX_NODES), changed_files(MAX_NODES))
 
             t0 = wall_time_seconds()
 
@@ -218,6 +216,7 @@ contains
             if (n_units == 0) return
 
             call build_dag_from_units(units, n_units, dag)
+            allocate (order(dag%n_nodes))
             call dag_topo_sort(dag, order, n_order, has_cycle)
             if (has_cycle) then
                 write (error_unit, '(a,i0,a,i0,a)') &
@@ -274,15 +273,15 @@ contains
 
             ! 4. lint: unused imports (skip compiler warnings in pipeline)
             block
-                use fo_lint, only: lint_finding_t, lint_files, MAX_FINDINGS
+                use fo_lint, only: lint_finding_t, lint_files
                 type(lint_finding_t), allocatable :: findings(:)
-                character(len=MAX_PATH) :: lint_files_list(MAX_NODES), lint_line
+                character(len=MAX_PATH), allocatable :: lint_files_list(:)
+                character(len=MAX_PATH) :: lint_line
                 character(len=512) :: lint_list_file
                 integer :: n_findings, li, lint_unit, lint_ios, n_lint_files
                 logical :: git_ok
 
-                allocate (findings(MAX_FINDINGS))
-
+                call reserve(lint_files_list, n_changed)
                 call make_tmpfile('fo-lint-files', lint_list_file)
                 call write_git_changed_source_list(trim(b%project_dir), &
                     lint_list_file, git_ok, &
@@ -295,8 +294,8 @@ contains
                         do
                             read (lint_unit, '(a)', iostat=lint_ios) lint_line
                             if (lint_ios /= 0) exit
-                            if (n_lint_files == MAX_NODES) exit
                             n_lint_files = n_lint_files + 1
+                            call reserve(lint_files_list, n_lint_files)
                             lint_files_list(n_lint_files) = trim(lint_line)
                         end do
                         close (lint_unit)
@@ -328,12 +327,10 @@ contains
                 ! the compile-based deep lint would never run in this pipeline,
                 ! which is the path the project mandates before every commit.
                 block
-                    use fo_lint, only: lint_warning_t, lint_testfail_files, &
-                        MAX_WARNINGS
+                    use fo_lint, only: lint_warning_t, lint_testfail_files
                     type(lint_warning_t), allocatable :: tf(:)
                     integer :: n_tf, ti
 
-                    allocate (tf(MAX_WARNINGS))
                     call lint_testfail_files(trim(b%project_dir), lint_files_list, &
                         n_lint_files, tf, n_tf)
                     if (n_tf > 0) then
@@ -355,6 +352,7 @@ contains
             block
                 integer :: fmt_exit
                 character(len=8192) :: fmt_out
+                call reserve(changed_files, n_changed)
                 do i = 1, n_changed
                     changed_files(i) = filenames(changed_ids(i))
                 end do
@@ -859,7 +857,7 @@ contains
             !! note that they were not used.
             character(len=*), intent(in) :: project_dir, flags, target
             logical, intent(in) :: found
-            character(len=512) :: labels(16)
+            character(len=512), allocatable :: labels(:)
             integer :: i, n_labels
 
             call native_other_builds(project_dir, flags, target, labels, n_labels)
@@ -1298,7 +1296,7 @@ contains
             character(len=:), allocatable :: targets_json
             integer(8), allocatable :: listed_cpu(:), listed_peak(:)
 
-            allocate (test_names(MAX_NODES), random_candidates(MAX_NODES))
+            call reserve(test_names, command_argument_count())
             filter_text = ''
             partition_text = ''
             junit_path = ''
@@ -1636,10 +1634,8 @@ contains
             end if
             if (random_count > 0) then
                 ! Candidates are the model's default selection.
-                if (size(selection%cases) > size(random_candidates)) then
-                    deallocate (random_candidates)
-                    allocate (random_candidates(size(selection%cases)))
-                end if
+                call reserve(random_candidates, size(selection%cases))
+                call reserve(test_names, size(selection%cases))
                 do i = 1, size(selection%cases)
                     random_candidates(i) = model%cases(selection%cases(i))%name
                 end do
@@ -2329,7 +2325,7 @@ contains
             integer :: exitcode, selection
             integer :: i, n_fmt_files
             character(len=MAX_PATH) :: arg
-            character(len=MAX_PATH) :: fmt_files(MAX_NODES)
+            character(len=MAX_PATH), allocatable :: fmt_files(:)
             character(len=8192) :: fmt_output
             character(len=16) :: suffix, deep_flag
             logical :: check_mode, changed_mode, deep_mode
@@ -2351,6 +2347,7 @@ contains
             changed_mode = has_arg('--changed')
             deep_mode = has_arg('--deep')
             n_fmt_files = 0
+            call reserve(fmt_files, command_argument_count())
             do i = 2, command_argument_count()
                 call get_command_argument(i, arg)
                 select case (trim(arg))
@@ -2362,10 +2359,6 @@ contains
                             write (error_unit, '(a)') 'fo fmt: unknown option: '//trim(arg)
                             call process_exit(1)
                         end if
-                    end if
-                    if (n_fmt_files >= size(fmt_files)) then
-                        write (error_unit, '(a)') 'fo fmt: too many paths'
-                        call process_exit(1)
                     end if
                     n_fmt_files = n_fmt_files + 1
                     fmt_files(n_fmt_files) = arg

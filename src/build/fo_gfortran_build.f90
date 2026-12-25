@@ -11,7 +11,7 @@ module fo_gfortran_build
         dag_cycle_path
     use fo_dep_update, only: dep_acquire_sources
     use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, &
-        resolve_dev_dep_srcs, MAX_RESOLVED, join_path, normalize_path, &
+        resolve_dev_dep_srcs, join_path, normalize_path, &
         merge_dep_link_libs
     use fo_registry, only: registry_config_path
     use fo_link_resolve, only: resolve_link_token, build_lib_search_dirs, is_macos
@@ -32,7 +32,7 @@ module fo_gfortran_build
     use fx_action_cache, only: cache_set_file_hash_hook
     use fo_compdb, only: compdb_write
     use fo_diagnostics, only: COMPILE_DIRECTORY_LINE
-    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels, MAX_NODES
+    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels
     use fo_remote_cache, only: remote_cache_enabled, remote_cache_fetch, remote_cache_put
     use fortstd_hash, only: sha256_string
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
@@ -69,17 +69,15 @@ module fo_gfortran_build
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_long_long, &
         c_size_t
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
+    use fo_reserve, only: reserve
     implicit none
     private
 
-    integer, parameter :: MAX_DEP_DIRS = 64
     !! OpenMP threads each concurrently running test may use; 0 outside a
     !! concurrent team. Set before the team starts and only read inside it.
     integer, save :: team_omp_threads = 0
     !> Cases finished so far in the running team, for the per-case lines.
     integer, save :: team_cases_done = 0
-    integer, parameter :: MAX_DEP_OBJS = 1024
-    integer, parameter :: MAX_SRC_OBJS = 2048
     character(len=512), save :: detected_fc = ''
     character(len=512), save :: detected_fc_path = ''
     logical, save :: detected_fc_is_executable = .false.
@@ -241,13 +239,10 @@ contains
 
         exitcode = 1
         n_compiled = 0
-        if (size(units) /= size(flags) .or. size(includes) > MAX_DEP_DIRS) return
+        if (size(units) /= size(flags)) return
         call fpm_config_allocate(config)
-        allocate(objects(MAX_SRC_OBJS), dep_objects(MAX_DEP_OBJS), &
-            dirs(MAX_DEP_DIRS), programs(MAX_SRC_OBJS))
-        dirs = ''
-        dirs(:size(includes)) = includes
-        dep_objects = ''
+        allocate (dep_objects(0), dirs(size(includes)))
+        dirs(:) = includes
         call cache_set_file_hash_hook(memo_hash_file)
         call detect_compiler(compiler)
         call resolve_fc_executable(fc_command())
@@ -275,8 +270,7 @@ contains
 
         exitcode = 1
         if (size(objects) == 0) return
-        allocate(empty(MAX_DEP_OBJS))
-        empty = ''
+        allocate (empty(0))
         if (size(libraries) > 0) then
             ! Named external libraries use the declared GNU search policy. Until
             ! their exact selected files are frozen, do not reuse a link action
@@ -354,10 +348,7 @@ contains
         n_compiled = 0
         if (size(units) /= size(actions)) return
         call fpm_config_allocate(config)
-        allocate (objects(MAX_SRC_OBJS), dep_objects(MAX_DEP_OBJS), &
-            dirs(MAX_DEP_DIRS), programs(MAX_SRC_OBJS), flags(size(units)))
-        dirs = ''
-        dep_objects = ''
+        allocate (dep_objects(0), dirs(0), flags(size(units)))
         flags = ''
         call cache_set_file_hash_hook(memo_hash_file)
         call fs_make_dir(obj_dir)
@@ -854,7 +845,7 @@ contains
         type(dag_t), intent(in) :: dag
         character(len=*), intent(in) :: filename, module_dir, compiler, key_text
         character(len=*), intent(in) :: depfile
-        character(len=HASH_LEN), intent(in) :: mod_keys(MAX_NODES)
+        character(len=HASH_LEN), intent(in) :: mod_keys(:)
         character(len=512), intent(in) :: dirs(:)
         character(len=HASH_LEN), intent(out) :: key
         logical, intent(out) :: complete
@@ -1079,8 +1070,6 @@ contains
         end if
 
         call fpm_config_allocate(config)
-        allocate (dep_includes(MAX_DEP_DIRS), dep_objs(MAX_DEP_OBJS), &
-            src_objs(MAX_SRC_OBJS), is_prog_arr(MAX_SRC_OBJS))
         call fpm_config_parse(project_dir, config, ierr)
         if (ierr /= 0) then
             write (error_unit, '(a)') 'fo: cannot read or validate fpm.toml in '// &
@@ -1141,7 +1130,6 @@ contains
             request_key_flags(request_flags)
         stamp_flags = stamp_mode(compile_key_flags(flag_text))// &
             compile_key_flags(flag_text)
-        allocate (stamp_roots(8 * MAX_RESOLVED))
         call collect_stamp_roots(project_dir, stamp_roots, n_stamp_roots, stamp_ok)
         stamp_hit = .false.
         if (allow_cache .and. stamp_ok) then
@@ -1214,7 +1202,6 @@ contains
 
         call dep_acquire_sources(project_dir, exitcode)
         if (exitcode /= 0) return
-        allocate (deps(MAX_RESOLVED))
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, exitcode)
         if (exitcode /= 0) return
         if (n_unresolved > 0) then
@@ -1376,8 +1363,6 @@ contains
         mod_dir = trim(project_dir)//'/build/fo/mod'
         obj_dir = trim(project_dir)//'/build/fo/obj'
 
-        allocate (dep_includes(MAX_DEP_DIRS), dep_objs(MAX_DEP_OBJS), &
-            lib_objs(MAX_SRC_OBJS))
         call find_dep_artifacts(project_dir, config, dep_includes, n_dep_includes, &
             dep_objs, n_dep_objs, .true.)
         call collect_current_lib_objs(project_dir, config, obj_dir, dep_includes, &
@@ -1423,7 +1408,6 @@ contains
 
         app_dir = native_output_dir(project_dir, request_flags, 'app')
         bin_dir = native_output_dir(project_dir, request_flags, 'bin')
-        allocate (stale(MAX_SRC_OBJS))
         call fs_collect_files(app_dir, '', '', '', stale, n_stale, recursive=.false.)
         do i = 1, n_stale
             slash = index(stale(i), '/', back=.true.)
@@ -1467,11 +1451,11 @@ contains
         !! through LIBRARY_PATH, say) are build inputs: a rebuilt library must
         !! invalidate the build stamp, or the executables are not relinked.
         character(len=*), intent(in) :: project_dir
-        character(len=*), intent(inout) :: roots(:)
+        character(len=*), allocatable, intent(inout) :: roots(:)
         integer, intent(inout) :: n_roots
         logical, intent(inout) :: ok
         type(fpm_config_t), allocatable :: config
-        character(len=512) :: dirs(2*MAX_DEP_DIRS)
+        character(len=512), allocatable :: dirs(:)
         character(len=1024) :: token
         integer :: n_dirs, n_env, i, ierr
         logical :: exists
@@ -1489,44 +1473,35 @@ contains
                 n_dirs, n_env, token)
             inquire (file=trim(token), exist=exists)
             if (.not. exists) cycle
-            if (n_roots >= size(roots)) then
-                ok = .false.
-                return
-            end if
             n_roots = n_roots + 1
+            call reserve(roots, n_roots)
             roots(n_roots) = trim(token)
         end do
     end subroutine append_link_library_roots
 
     subroutine collect_stamp_roots(project_dir, roots, n_roots, ok)
         character(len=*), intent(in) :: project_dir
-        character(len=*), intent(out) :: roots(:)
+        character(len=*), allocatable, intent(inout) :: roots(:)
         integer, intent(out) :: n_roots
         logical, intent(out) :: ok
 
-        type(resolved_src_t) :: deps(MAX_RESOLVED), devs(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: deps(:), devs(:)
         integer :: n_deps, n_dev, n_unresolved, ierr, i, j, slash
         character(len=512) :: registry_config
 
-        roots = ''
+        call reserve(roots, 0)
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         ok = ierr == 0 .and. n_unresolved == 0
         n_roots = 0
         if (.not. ok) return
         do i = 1, n_deps
-            if (n_roots >= size(roots)) then
-                ok = .false.
-                return
-            end if
             n_roots = n_roots + 1
+            call reserve(roots, n_roots)
             roots(n_roots) = deps(i)%dir
             if (deps(i)%kind /= DEP_REGISTRY) cycle
             if (index(trim(deps(i)%dir), trim(project_dir)// &
                 '/build/dependencies/') == 1) cycle
-            if (n_roots + 2 > size(roots)) then
-                ok = .false.
-                return
-            end if
+            call reserve(roots, n_roots + 2)
             if (deps(i)%registry_latest) then
                 slash = index(trim(deps(i)%dir), '/', back=.true.)
                 n_roots = n_roots + 1
@@ -1550,19 +1525,13 @@ contains
                 if (trim(roots(j)) == trim(devs(i)%dir)) exit
             end do
             if (j <= n_roots) cycle
-            if (n_roots >= size(roots)) then
-                ok = .false.
-                return
-            end if
             n_roots = n_roots + 1
+            call reserve(roots, n_roots)
             roots(n_roots) = devs(i)%dir
             if (devs(i)%kind /= DEP_REGISTRY) cycle
             if (index(trim(devs(i)%dir), trim(project_dir)// &
                 '/build/dependencies/') == 1) cycle
-            if (n_roots + 2 > size(roots)) then
-                ok = .false.
-                return
-            end if
+            call reserve(roots, n_roots + 2)
             if (devs(i)%registry_latest) then
                 slash = index(trim(devs(i)%dir), '/', back=.true.)
                 n_roots = n_roots + 1
@@ -1635,7 +1604,6 @@ contains
         allow_cache = .true.
         if (present(use_cache)) allow_cache = use_cache
         if (.not. allow_cache) return
-        allocate (roots(8 * MAX_RESOLVED))
         call collect_stamp_roots(project_dir, roots, n_roots, ok)
         if (.not. ok) return
         stamp_flags = flags
@@ -2411,20 +2379,21 @@ contains
             dep_objs, n_dep_objs, include_dev_deps)
         character(len=*), intent(in) :: project_dir
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(out) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), allocatable, intent(inout) :: dep_includes(:)
         integer, intent(out) :: n_dep_includes
-        character(len=512), intent(out) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), allocatable, intent(inout) :: dep_objs(:)
         integer, intent(out) :: n_dep_objs
         logical, intent(in) :: include_dev_deps
 
         type(resolved_src_t), allocatable :: deps(:)
-        type(resolved_src_t) :: devs(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: devs(:)
         type(fpm_config_t), allocatable :: dep_config
         integer :: i, n_deps, n_devs, n_unresolved, ierr
 
         n_dep_includes = 0
         n_dep_objs = 0
-        allocate (deps(MAX_RESOLVED))
+        call reserve(dep_includes, 0)
+        call reserve(dep_objs, 0)
         call fpm_config_allocate(dep_config)
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         if (ierr /= 0) return
@@ -2437,8 +2406,7 @@ contains
         call append_library_include_dir(project_dir, config, &
             dep_includes, n_dep_includes)
         call collect_external_module_dirs(config%external_modules, &
-            config%n_external_modules, dep_includes, n_dep_includes, &
-            MAX_DEP_DIRS)
+            config%n_external_modules, dep_includes, n_dep_includes)
         do i = 1, n_deps
             call fpm_config_parse(deps(i)%dir, dep_config, ierr)
             if (ierr /= 0) cycle
@@ -2446,7 +2414,7 @@ contains
                 dep_includes, n_dep_includes)
             call collect_external_module_dirs(dep_config%external_modules, &
                 dep_config%n_external_modules, dep_includes, &
-                n_dep_includes, MAX_DEP_DIRS)
+                n_dep_includes)
         end do
         do i = 1, n_devs
             call fpm_config_parse(devs(i)%dir, dep_config, ierr)
@@ -2455,7 +2423,7 @@ contains
                 dep_includes, n_dep_includes)
             call collect_external_module_dirs(dep_config%external_modules, &
                 dep_config%n_external_modules, dep_includes, &
-                n_dep_includes, MAX_DEP_DIRS)
+                n_dep_includes)
         end do
     end subroutine find_dep_artifacts
 
@@ -2463,7 +2431,7 @@ contains
             directories, n_directories)
         character(len=*), intent(in) :: project_dir
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(inout) :: directories(MAX_DEP_DIRS)
+        character(len=512), allocatable, intent(inout) :: directories(:)
         integer, intent(inout) :: n_directories
         character(len=512) :: include_dir
         integer :: i, j
@@ -2477,8 +2445,8 @@ contains
                 if (trim(directories(i)) == trim(include_dir)) exit
             end do
             if (i <= n_directories) cycle
-            if (n_directories >= size(directories)) return
             n_directories = n_directories + 1
+            call reserve(directories, n_directories)
             directories(n_directories) = include_dir
         end do
     end subroutine append_library_include_dir
@@ -2495,13 +2463,13 @@ contains
         character(len=*), intent(in) :: mod_dir, obj_dir, log_file
         character(len=*), intent(in) :: flags, compiler
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(in) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: dep_includes(:)
         integer, intent(in) :: n_dep_includes
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
-        character(len=512), intent(out) :: src_objs(MAX_SRC_OBJS)
+        character(len=512), allocatable, intent(inout) :: src_objs(:)
         integer, intent(out) :: n_src_objs
-        logical, intent(out) :: is_prog_arr(MAX_SRC_OBJS)
+        logical, allocatable, intent(inout) :: is_prog_arr(:)
         integer, intent(out) :: exitcode, n_compiled
         logical, intent(in) :: include_apps
         logical, intent(in), optional :: use_cache
@@ -2552,7 +2520,7 @@ contains
         character(len=4096), allocatable :: source_key_flags(:)
         integer :: n_cfiles, ic
         integer :: n_compdb
-        type(resolved_src_t) :: deps(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: deps(:)
         integer :: n_deps_resolved
         logical, allocatable :: selected(:)
         integer, allocatable :: n_unmet(:), rdep_ptr(:), rdep_idx(:), roots(:)
@@ -2563,22 +2531,17 @@ contains
         integer :: cache_ierr
         character(len=HASH_LEN), allocatable :: old_mod_keys(:), new_mod_keys(:)
         logical, allocatable :: smod_cacheable(:)
+        integer :: n_max
         type(source_interfaces_t), allocatable :: interfaces(:)
         character(len=MAX_PATH) :: fname_local
 
         n_src_objs = 0
+        call reserve(src_objs, 0)
+        call reserve(is_prog_arr, 0)
         is_prog_arr = .false.
         exitcode = 0
         n_compiled = 0
 
-        allocate (filenames(MAX_NODES), is_prog(MAX_NODES), is_test_arr(MAX_NODES))
-        allocate (topo_order(MAX_NODES), node_levels(MAX_NODES))
-        allocate (old_mod_keys(MAX_NODES), new_mod_keys(MAX_NODES))
-        allocate (smod_cacheable(MAX_NODES))
-        allocate (interfaces(MAX_NODES))
-        allocate (compdb_sources(MAX_NODES), compdb_objects(MAX_NODES))
-        allocate (source_flags(MAX_NODES), compdb_flags(MAX_NODES))
-        allocate (source_key_flags(MAX_NODES))
 
         if (present(declared_units)) then
             n_all = size(declared_units)
@@ -2623,6 +2586,14 @@ contains
         if (exitcode /= 0) return
 
         call build_dag_from_units(all_units, n_all, dag, filenames, is_test_arr, is_prog)
+        n_max = size(filenames)
+        allocate (topo_order(n_max), node_levels(n_max))
+        allocate (old_mod_keys(n_max), new_mod_keys(n_max))
+        allocate (smod_cacheable(n_max))
+        allocate (interfaces(n_max))
+        allocate (compdb_sources(n_max), compdb_objects(n_max))
+        allocate (source_flags(n_max), compdb_flags(n_max))
+        allocate (source_key_flags(n_max))
         call dag_topo_sort(dag, topo_order, n_order, has_cycle)
         if (has_cycle) then
             write(error_unit, '(a)') 'fo: cyclic Fortran module dependency: '// &
@@ -2637,20 +2608,19 @@ contains
             source_flags, exitcode)
         if (exitcode /= 0) return
         with_actions = present(declared_actions)
-        allocate (node_tokens(MAX_NODES), node_compiler(MAX_NODES))
-        allocate (node_key_text(MAX_NODES), node_location(MAX_NODES))
-        allocate (node_mod_dir(MAX_NODES), node_depfile(MAX_NODES))
-        allocate (node_dirs(MAX_NODES), node_fortran(MAX_NODES), node_decl(MAX_NODES))
+        allocate (node_tokens(n_max), node_compiler(n_max))
+        allocate (node_key_text(n_max), node_location(n_max))
+        allocate (node_mod_dir(n_max), node_depfile(n_max))
+        allocate (node_dirs(n_max), node_fortran(n_max), node_decl(n_max))
         node_fortran = .true.
         node_decl = 0
-        allocate (node_relocatable(MAX_NODES))
+        allocate (node_relocatable(n_max))
         node_relocatable = .false.
         dialect = compiler_dialect(fc_command())
         relocatable_mode = .not. with_actions .and. .not. present(declared_flags) &
             .and. cache_relocatable() .and. dialect%kind == COMPILER_GFORTRAN
         if (relocatable_mode) then
-            allocate (relative_includes(MAX_DEP_DIRS))
-            relative_includes = ''
+            allocate (relative_includes(n_dep_includes))
             do i = 1, n_dep_includes
                 relative_includes(i) = project_relative(dep_includes(i), project_dir)
             end do
@@ -2810,7 +2780,7 @@ contains
         ! barrier between levels (the dependency-driven schedule of fpm's
         ! backend). The library archive starts once the last library unit is
         ! done while programs still compile.
-        allocate (selected(MAX_NODES), n_unmet(MAX_NODES), rdep_ptr(MAX_NODES + 1))
+        allocate (selected(n_max), n_unmet(n_max), rdep_ptr(n_max + 1))
         selected = .false.
         do i = 1, n_order
             node_id = topo_order(i)
@@ -2911,15 +2881,14 @@ contains
             if (is_prog(node_id) .and. .not. app_program_selected( &
                 filenames(node_id), project_dir, app_dir, config)) cycle
             call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
-            if (n_src_objs < MAX_SRC_OBJS) then
-                n_src_objs = n_src_objs + 1
-                src_objs(n_src_objs) = obj_path
-                is_prog_arr(n_src_objs) = is_prog(node_id)
-            end if
+            n_src_objs = n_src_objs + 1
+            call reserve(src_objs, n_src_objs)
+            call reserve(is_prog_arr, n_src_objs)
+            src_objs(n_src_objs) = obj_path
+            is_prog_arr(n_src_objs) = is_prog(node_id)
         end do
 
         if (present(declared_units)) return
-        allocate (cfiles(MAX_SRC_OBJS))
         call collect_c_family(trim(project_dir)//'/'//trim(src_dir), &
             cfiles, n_cfiles)
         do ic = 1, n_cfiles
@@ -2932,11 +2901,11 @@ contains
                 deallocate (cfiles)
                 return
             end if
-            if (n_src_objs < MAX_SRC_OBJS) then
-                n_src_objs = n_src_objs + 1
-                src_objs(n_src_objs) = obj_path
-                is_prog_arr(n_src_objs) = .false.
-            end if
+            n_src_objs = n_src_objs + 1
+            call reserve(src_objs, n_src_objs)
+            call reserve(is_prog_arr, n_src_objs)
+            src_objs(n_src_objs) = obj_path
+            is_prog_arr(n_src_objs) = .false.
         end do
         deallocate (cfiles)
 
@@ -2953,7 +2922,7 @@ contains
             character(len=HASH_LEN) :: base_digest
             integer :: k, node, n_lib
 
-            allocate (lib_objs(MAX_SRC_OBJS))
+            allocate (lib_objs(n_order))
             n_lib = 0
             do k = 1, n_order
                 node = topo_order(k)
@@ -2962,7 +2931,6 @@ contains
                 if (.not. include_apps .and. (source_is_in_dir(filenames(node), &
                     project_dir, app_dir) .or. source_is_in_dir(filenames(node), &
                     project_dir, example_dir))) cycle
-                if (n_lib == MAX_SRC_OBJS) exit
                 call make_obj_path(filenames(node), project_dir, obj_dir, obj_path)
                 n_lib = n_lib + 1
                 lib_objs(n_lib) = obj_path
@@ -3347,7 +3315,7 @@ contains
         character(len=*), intent(in) :: project_dir
         type(scan_unit_t), allocatable, intent(inout) :: all_units(:)
         integer, intent(inout) :: n_all
-        type(resolved_src_t), intent(out) :: deps(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(out) :: deps(:)
         integer, intent(out) :: n_deps
         type(scan_unit_t), allocatable :: ud(:), grown(:)
         integer :: n_unres, ierr, d, j, nu, old_n
@@ -3375,7 +3343,7 @@ contains
         character(len=*), intent(in) :: project_dir
         type(scan_unit_t), allocatable, intent(inout) :: all_units(:)
         integer, intent(inout) :: n_all
-        type(resolved_src_t) :: devs(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: devs(:)
         type(scan_unit_t), allocatable :: found(:), modules(:)
         integer :: n_devs, d, j, n_found, n_modules, ierr
 
@@ -3484,38 +3452,34 @@ contains
             log_file, objects, n_objects, exitcode, is_prog_arr)
         !! Compile each dependency's C and C++ sources (e.g. fortfront's
         !! stdout_sanitizer.c) and append the objects to the link set, so symbols
-        !! the dependency's Fortran calls into are resolved. A full link set
-        !! fails the build rather than dropping an object.
-        type(resolved_src_t), intent(in) :: deps(MAX_RESOLVED)
+        !! the dependency's Fortran calls into are resolved.
+        type(resolved_src_t), intent(in) :: deps(:)
         integer, intent(in) :: n_deps
         character(len=*), intent(in) :: project_dir, obj_dir, log_file
-        character(len=512), intent(inout) :: objects(:)
+        character(len=512), allocatable, intent(inout) :: objects(:)
         integer, intent(inout) :: n_objects
         integer, intent(inout) :: exitcode
-        logical, intent(inout), optional :: is_prog_arr(:)
+        logical, allocatable, intent(inout), optional :: is_prog_arr(:)
 
         character(len=512), allocatable :: cfiles(:)
         character(len=512) :: source, object_path
         integer :: d, i, n_cfiles
 
-        allocate (cfiles(MAX_SRC_OBJS))
         do d = 1, n_deps
             call collect_c_family(trim(deps(d)%src_dir), cfiles, n_cfiles)
             do i = 1, n_cfiles
                 source = cfiles(i)
                 if (len_trim(source) == 0) cycle
-                if (n_objects >= size(objects)) then
-                    write (error_unit, '(a)') 'fo: too many dependency objects to link'
-                    exitcode = 1
-                    return
-                end if
                 call make_obj_path(trim(source), project_dir, obj_dir, object_path)
                 call compile_c_family(trim(source), object_path, &
                     trim(deps(d)%dir), log_file, exitcode, .false.)
                 if (exitcode /= 0) return
                 n_objects = n_objects + 1
+                call reserve(objects, n_objects)
                 objects(n_objects) = object_path
-                if (present(is_prog_arr)) is_prog_arr(n_objects) = .false.
+                if (.not. present(is_prog_arr)) cycle
+                call reserve(is_prog_arr, n_objects)
+                is_prog_arr(n_objects) = .false.
             end do
         end do
     end subroutine compile_dep_c_sources
@@ -3525,7 +3489,7 @@ contains
         type(scan_unit_t), intent(in) :: units(:)
         integer, intent(in) :: n_units, n_dep_includes
         character(len=*), intent(in) :: source_path
-        character(len=512), intent(in) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: dep_includes(:)
         character(len=HASH_LEN), allocatable, intent(out) :: dep_keys(:)
         integer, intent(inout) :: n_dep
 
@@ -3561,7 +3525,7 @@ contains
         integer, intent(in) :: n_units, n_dep_includes
         character(len=*), intent(in) :: source_path, module_dir
         type(dag_t), intent(in) :: dag
-        character(len=HASH_LEN), intent(in) :: mod_keys(MAX_NODES)
+        character(len=HASH_LEN), intent(in) :: mod_keys(:)
         character(len=512), intent(in) :: dep_includes(:)
         character(len=HASH_LEN), allocatable, intent(out) :: dep_keys(:)
         integer, intent(out) :: n_dep
@@ -3666,7 +3630,7 @@ contains
         character(len=*), intent(in) :: mod_dir
         type(dag_t), intent(in) :: dag
         integer, intent(in) :: n_order, order(n_order)
-        character(len=HASH_LEN), intent(out) :: keys(MAX_NODES)
+        character(len=HASH_LEN), intent(out) :: keys(:)
 
         character(len=512) :: hashfile
         character(len=MAX_NAME) :: label
@@ -3696,7 +3660,7 @@ contains
         character(len=*), intent(in) :: mod_dir
         type(dag_t), intent(in) :: dag
         integer, intent(in) :: n_order, order(n_order)
-        character(len=HASH_LEN), intent(in) :: keys(MAX_NODES)
+        character(len=HASH_LEN), intent(in) :: keys(:)
 
         character(len=512) :: hashfile
         integer :: u, ios, i, node_id
@@ -3927,17 +3891,17 @@ contains
             flags, use_cache)
         character(len=*), intent(in) :: project_dir, bin_dir, app_bin_dir, log_file
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(in) :: src_objs(MAX_SRC_OBJS)
+        character(len=512), intent(in) :: src_objs(:)
         integer, intent(in) :: n_src_objs
-        logical, intent(in) :: is_prog_arr(MAX_SRC_OBJS)
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        logical, intent(in) :: is_prog_arr(:)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
         integer, intent(out) :: exitcode
         character(len=*), intent(in), optional :: flags
         logical, intent(in), optional :: use_cache
 
         integer :: i, n_lib, n_link_inputs, copy_rc, n_recorded
-        character(len=512) :: recorded(MAX_SRC_OBJS)
+        character(len=512), allocatable :: recorded(:)
         character(len=512), allocatable :: lib_objs(:)
         character(len=512) :: prog_obj, bin_path, app_bin_path
         character(len=512) :: archive_path, link_inputs(1)
@@ -3963,7 +3927,7 @@ contains
             call fs_make_dir(trim(bin_dir))
         end if
         n_lib = 0
-        allocate (lib_objs(MAX_SRC_OBJS))
+        allocate (lib_objs(n_src_objs))
         do i = 1, n_src_objs
             if (.not. is_prog_arr(i)) then
                 n_lib = n_lib + 1
@@ -4019,6 +3983,7 @@ contains
         if (len_trim(base_digest) == 0 .and. len_trim(archive_path) > 0) then
             call remove_ephemeral_link_artifact(archive_path)
         else if (n_link_inputs > 0) then
+            allocate (recorded(n_src_objs))
             n_recorded = 0
             do i = 1, n_src_objs
                 if (.not. is_prog_arr(i)) cycle
@@ -4074,24 +4039,24 @@ contains
         !! Selected executables are republished by the link; directories, such as
         !! another producer's staging stage, are never listed and never removed.
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(in) :: src_objs(MAX_SRC_OBJS)
+        character(len=512), intent(in) :: src_objs(:)
         integer, intent(in) :: n_src_objs
-        logical, intent(in) :: is_prog_arr(MAX_SRC_OBJS)
+        logical, intent(in) :: is_prog_arr(:)
         character(len=*), intent(in) :: dir
 
         character(len=512), allocatable :: files(:)
-        character(len=128) :: selected(MAX_SRC_OBJS)
+        character(len=128), allocatable :: selected(:)
         character(len=512) :: base
         integer :: i, j, n_files, n_selected
         logical :: keep
 
+        allocate (selected(n_src_objs))
         n_selected = 0
         do i = 1, n_src_objs
             if (.not. is_prog_arr(i)) cycle
             n_selected = n_selected + 1
             selected(n_selected) = app_binary_name(config, src_objs(i))
         end do
-        allocate (files(MAX_SRC_OBJS))
         call fs_collect_files(trim(dir), '', '', '', files, n_files, &
             recursive=.false.)
         do i = 1, n_files
@@ -4114,7 +4079,7 @@ contains
         character(len=*), intent(in) :: project_dir
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep
         character(len=128), intent(in) :: link_libs(*)
         integer, intent(in) :: n_link
@@ -4122,7 +4087,7 @@ contains
 
         character(len=HASH_LEN) :: lib_hash, h
         character(len=1024) :: token
-        character(len=512) :: dirs(2*MAX_DEP_DIRS)
+        character(len=512), allocatable :: dirs(:)
         character(len=:), allocatable :: text
         integer :: n_dirs, n_env, i
         logical :: exists
@@ -4438,7 +4403,6 @@ contains
         character(len=MAX_PATH) :: relative
         integer :: n_files, i, j, slash, dot, ierr
 
-        allocate (files(4096))
         call fs_collect_files(trim(config%project_dir)//'/'//trim(config%example_dir), &
             '', '', '', files, n_files, ierr=ierr)
         if (ierr /= 0) return
@@ -4508,8 +4472,8 @@ contains
         ! fpm links non-module helpers below each executable's own directory.
         ! Registered C/C++ mains belong to their executable, never its neighbours.
         slash = index(trim(source), '/', back=.true.)
-        allocate (files(MAX_SRC_OBJS), objects(MAX_SRC_OBJS))
         call collect_c_family(source(:slash - 1), files, n_files)
+        allocate (objects(n_files))
         n_objects = 0
         exitcode = 0
         do i = 1, n_files
@@ -4540,9 +4504,9 @@ contains
             exitcode, n_compiled, flags, use_cache)
         character(len=*), intent(in) :: project_dir, test_dir, mod_dir
         character(len=*), intent(in) :: obj_dir, bin_dir, log_file
-        character(len=512), intent(in) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: dep_includes(:)
         integer, intent(in) :: n_dep_includes
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib_objs
@@ -4587,7 +4551,7 @@ contains
         character(len=HASH_LEN) :: output_key, lib_hash
         character(len=HASH_LEN) :: link_base
         integer :: n_dep, n_test_includes
-        character(len=512) :: test_includes(MAX_DEP_DIRS)
+        character(len=512), allocatable :: test_includes(:)
         character(len=1024) :: test_flags
         integer :: dnode
         character(len=:), allocatable :: test_key_flags
@@ -4597,14 +4561,14 @@ contains
         character(len=512), allocatable :: helper_objs(:)
         character(len=512), allocatable :: all_lib_objs(:), link_inputs(:)
         integer :: n_helper_objs, n_all_lib, n_link_inputs, n_link_dep_objs
-        character(len=512) :: test_dep_objs(MAX_DEP_OBJS)
+        character(len=512), allocatable :: test_dep_objs(:)
         integer :: n_test_dep_objs
         character(len=512) :: archive_path
         logical :: in_lib
-        type(resolved_src_t) :: devsrcs(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: devsrcs(:)
         character(len=4096), allocatable :: helper_flags(:)
         character(len=:), allocatable :: merged_flags
-        integer :: n_dev, d, nud
+        integer :: n_dev, d, nud, n_max
         type(scan_unit_t), allocatable :: udev(:)
         type(fpm_config_t), allocatable :: manifest_config
 
@@ -4613,13 +4577,6 @@ contains
         call append_array_temporary_warning_flag(fc_command(), test_flags)
         exitcode = 0
         if (present(n_compiled)) n_compiled = 0
-        allocate (filenames(MAX_NODES), is_prog(MAX_NODES), is_test_arr(MAX_NODES))
-        allocate (topo_order(MAX_NODES))
-        allocate (run_nodes(MAX_NODES), run_exits(MAX_NODES), run_logs(MAX_NODES))
-        allocate (run_build_indices(MAX_NODES), run_bins(MAX_NODES))
-        allocate (run_keys(MAX_NODES))
-        allocate (run_names(MAX_NODES), run_args(MAX_NODES))
-        allocate (run_compiled(MAX_NODES))
         call fpm_config_allocate(manifest_config)
         call fpm_config_parse(project_dir, manifest_config, ierr)
         if (ierr /= 0) return
@@ -4649,6 +4606,13 @@ contains
         end do
 
         call build_dag_from_units(tunits, n_tests, dag, filenames, is_test_arr, is_prog)
+        n_max = size(filenames)
+        allocate (topo_order(n_max))
+        allocate (run_nodes(n_max), run_exits(n_max), run_logs(n_max))
+        allocate (run_build_indices(n_max), run_bins(n_max))
+        allocate (run_keys(n_max))
+        allocate (run_names(n_max), run_args(n_max))
+        allocate (run_compiled(n_max))
         call dag_topo_sort(dag, topo_order, n_order, has_cycle)
         if (has_cycle) then
             write(error_unit, '(a)') 'fo: cyclic Fortran module dependency: '// &
@@ -4724,7 +4688,7 @@ contains
         ! Test helpers include modules reached through USE and external units
         ! reached without a USE edge. Compile their dependency closures before
         ! the test programs, then fold their objects into the link line.
-        allocate (helper_objs(MAX_SRC_OBJS), helper_flags(MAX_NODES))
+        allocate (helper_flags(n_max))
         call package_source_flags(filenames, test_flags, manifest_config, &
             devsrcs, n_dev, helper_flags, exitcode)
         if (exitcode /= 0) return
@@ -4736,13 +4700,10 @@ contains
             end if
             helper_flags(i) = merged_flags
         end do
-        test_includes = ''
+        n_test_includes = n_dep_includes + 1
+        allocate (test_includes(n_test_includes))
         test_includes(1) = trim(mod_dir)
-        n_test_includes = 1
-        do i = 1, min(n_dep_includes, MAX_DEP_DIRS - 1)
-            n_test_includes = n_test_includes + 1
-            test_includes(i + 1) = dep_includes(i)
-        end do
+        test_includes(2:) = dep_includes(:n_dep_includes)
         call compile_test_helpers(project_dir, obj_dir, tunits(:n_tests), &
             dag, filenames, is_prog, &
             topo_order, n_order, run_nodes, n_run, incl_flag, log_file, &
@@ -4751,21 +4712,16 @@ contains
             dep_includes(:n_dep_includes), test_includes, n_test_includes)
         if (exitcode /= 0) return
 
-        test_dep_objs = dep_objs
+        test_dep_objs = dep_objs(:n_dep_objs)
         n_test_dep_objs = n_dep_objs
         call compile_dep_c_sources(devsrcs, n_dev, project_dir, obj_dir, &
             log_file, test_dep_objs, n_test_dep_objs, exitcode)
         if (exitcode /= 0) return
 
-        allocate (all_lib_objs(MAX_SRC_OBJS))
-        n_all_lib = 0
-        do i = 1, n_lib_objs
-            if (n_all_lib >= MAX_SRC_OBJS) exit
-            n_all_lib = n_all_lib + 1
-            all_lib_objs(n_all_lib) = lib_objs(i)
-        end do
+        allocate (all_lib_objs(n_lib_objs + n_helper_objs))
+        n_all_lib = n_lib_objs
+        all_lib_objs(:n_lib_objs) = lib_objs(:n_lib_objs)
         do i = 1, n_helper_objs
-            if (n_all_lib >= MAX_SRC_OBJS) exit
             in_lib = .false.
             do d = 1, n_lib_objs
                 if (trim(helper_objs(i)) == trim(lib_objs(d))) then
@@ -4787,7 +4743,7 @@ contains
         link_base = ''
         if (cache_ierr == 0) call link_base_digest(project_dir, all_lib_objs, n_all_lib, &
             test_dep_objs, n_test_dep_objs, link_libs, n_link_libs, link_base)
-        allocate (link_inputs(MAX_SRC_OBJS))
+        allocate (link_inputs(1))
         link_inputs = ''
         n_link_inputs = 0
         n_link_dep_objs = n_test_dep_objs
@@ -5122,7 +5078,7 @@ contains
         integer, intent(in) :: n_objects
         character(len=*), intent(out) :: so_path
         integer, intent(out) :: exitcode
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs, n_link_libs
         character(len=128), intent(in) :: link_libs(*)
         character(len=*), intent(in) :: flags
@@ -5759,14 +5715,14 @@ contains
         integer, intent(in) :: topo_order(:), n_order, run_nodes(:), n_run
         character(len=*), intent(in) :: incl_flag
         character(len=*), intent(in) :: source_flags(:)
-        character(len=512), intent(out) :: helper_objs(:)
+        character(len=512), allocatable, intent(inout) :: helper_objs(:)
         integer, intent(out) :: n_helper_objs
         integer, intent(out) :: exitcode
         type(cache_t), intent(in) :: compile_cache
         integer, intent(in) :: compile_cache_ierr
         character(len=*), intent(in) :: compiler, mod_dir
         character(len=512), intent(in) :: dep_includes(:)
-        character(len=512), intent(in) :: module_dirs(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: module_dirs(:)
         integer, intent(in) :: n_module_dirs
 
         integer :: i, j, k, node_id, n_levels, lvl, n_level, n_dep, team_size
@@ -5785,9 +5741,10 @@ contains
         type(key_inputs_memo_t) :: key_memo
 
         n_helper_objs = 0
+        call reserve(helper_objs, 0)
         exitcode = 0
         if (n_run == 0) return
-        allocate (needed(MAX_NODES))
+        allocate (needed(dag%n_nodes))
         needed = .false.
         do i = 1, n_run
             call mark_reachable(dag, run_nodes(i), needed)
@@ -5898,8 +5855,8 @@ contains
                         mod_dir, interfaces(j)%modules, output_key, cache_ierr, &
                         smod_names=interfaces(j)%submodules)
                 end if
-                if (n_helper_objs >= size(helper_objs)) cycle
                 n_helper_objs = n_helper_objs + 1
+                call reserve(helper_objs, n_helper_objs)
                 helper_objs(n_helper_objs) = obj_path
             end do
             if (exitcode /= 0) return
@@ -6127,15 +6084,15 @@ contains
             n_dep_includes, dep_objs, n_dep_objs, lib_objs, n_lib_objs)
         character(len=*), intent(in) :: project_dir, obj_dir
         type(fpm_config_t), intent(in) :: config
-        character(len=512), intent(in) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: dep_includes(:)
         integer, intent(in) :: n_dep_includes
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
-        character(len=512), intent(out) :: lib_objs(MAX_SRC_OBJS)
+        character(len=512), allocatable, intent(inout) :: lib_objs(:)
         integer, intent(out) :: n_lib_objs
 
         type(scan_unit_t), allocatable :: units(:), all_units(:)
-        type(resolved_src_t) :: deps(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: deps(:)
         type(dag_t) :: dag
         character(len=MAX_PATH), allocatable :: filenames(:)
         logical, allocatable :: is_prog(:), is_test_arr(:)
@@ -6147,7 +6104,7 @@ contains
         character(len=512) :: obj_path, c_line
 
         n_lib_objs = 0
-        lib_objs = ''
+        call reserve(lib_objs, 0)
         n_deps = 0
         call scan_dir(trim(project_dir)//'/'//trim(config%source_dir), units, &
             n_units, ierr)
@@ -6162,11 +6119,9 @@ contains
         call add_dep_sources(project_dir, all_units, n_all, deps, n_deps)
 
         if (n_all > 0) then
-            allocate (filenames(MAX_NODES), is_prog(MAX_NODES), &
-                is_test_arr(MAX_NODES))
-            allocate (topo_order(MAX_NODES))
             call build_dag_from_units(all_units, n_all, dag, filenames, &
                 is_test_arr, is_prog)
+            allocate (topo_order(dag%n_nodes))
             call dag_topo_sort(dag, topo_order, n_order, has_cycle)
             do i = 1, n_order
                 node_id = topo_order(i)
@@ -6180,7 +6135,6 @@ contains
             deallocate (filenames, is_prog, is_test_arr, topo_order)
         end if
 
-        allocate (cfiles(MAX_SRC_OBJS))
         call collect_c_family(trim(project_dir)//'/'//trim(config%source_dir), &
             cfiles, n_cfiles)
         do ic = 1, n_cfiles
@@ -6203,7 +6157,7 @@ contains
 
     subroutine append_current_lib_obj(obj_path, lib_objs, n_lib_objs)
         character(len=*), intent(in) :: obj_path
-        character(len=512), intent(inout) :: lib_objs(MAX_SRC_OBJS)
+        character(len=512), allocatable, intent(inout) :: lib_objs(:)
         integer, intent(inout) :: n_lib_objs
 
         integer :: i
@@ -6212,10 +6166,9 @@ contains
         do i = 1, n_lib_objs
             if (trim(lib_objs(i)) == trim(obj_path)) return
         end do
-        if (n_lib_objs < MAX_SRC_OBJS) then
-            n_lib_objs = n_lib_objs + 1
-            lib_objs(n_lib_objs) = trim(obj_path)
-        end if
+        n_lib_objs = n_lib_objs + 1
+        call reserve(lib_objs, n_lib_objs)
+        lib_objs(n_lib_objs) = trim(obj_path)
     end subroutine append_current_lib_obj
 
     logical function source_is_in_dir(source_path, project_dir, relative_dir)
@@ -6615,7 +6568,7 @@ contains
 
     subroutine make_includes_flag(mod_dir, dep_includes, n_dep_includes, flag)
         character(len=*), intent(in) :: mod_dir
-        character(len=512), intent(in) :: dep_includes(MAX_DEP_DIRS)
+        character(len=512), intent(in) :: dep_includes(:)
         integer, intent(in) :: n_dep_includes
         character(len=:), allocatable, intent(out) :: flag
 
@@ -7007,15 +6960,16 @@ contains
         !! the two extensions in one list means every call site that already
         !! handled .c handles .cpp without a second loop.
         character(len=*), intent(in) :: root
-        character(len=512), intent(out) :: items(:)
+        character(len=512), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
 
+        character(len=512), allocatable :: cxx(:)
         integer :: n_cxx
 
         call fs_collect_files(root, '', '.c', '', items, n_items)
-        if (n_items >= size(items)) return
-        call fs_collect_files(root, '', '.cpp', '', &
-            items(n_items + 1:), n_cxx)
+        call fs_collect_files(root, '', '.cpp', '', cxx, n_cxx)
+        call reserve(items, n_items + n_cxx)
+        items(n_items + 1:n_items + n_cxx) = cxx(:n_cxx)
         n_items = n_items + n_cxx
     end subroutine collect_c_family
 
@@ -7096,7 +7050,7 @@ contains
         integer, intent(out) :: exitcode
         logical, intent(in) :: include_dev_deps
         type(fpm_config_t), allocatable :: config
-        character(len=512) :: directories(MAX_DEP_DIRS), objects(MAX_DEP_OBJS)
+        character(len=512), allocatable :: directories(:), objects(:)
         character(:), allocatable :: packed
         integer :: n_args, n_directories, n_objects, i
 
@@ -7134,7 +7088,7 @@ contains
         character(len=*), intent(in) :: prog_obj, output, log_file
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib_objs
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
         character(len=128), intent(in) :: link_libs(*)
         integer, intent(in) :: n_link_libs
@@ -7348,7 +7302,7 @@ contains
         character(len=*), intent(in) :: project_dir, prog_obj, output, flags
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib_objs
-        character(len=512), intent(in) :: dep_objs(MAX_DEP_OBJS)
+        character(len=512), intent(in) :: dep_objs(:)
         integer, intent(in) :: n_dep_objs
         character(len=128), intent(in) :: link_libs(*)
         integer, intent(in) :: n_link_libs
@@ -7466,7 +7420,7 @@ contains
         integer, intent(in) :: n_link_libs
         character(len=:), allocatable, intent(out) :: flags
 
-        character(len=512) :: dirs(2*MAX_DEP_DIRS)
+        character(len=512), allocatable :: dirs(:)
         character(len=1024) :: token
         integer :: n_dirs, n_env, i
 

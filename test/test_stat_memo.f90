@@ -679,7 +679,8 @@ contains
     subroutine test_failed_publication_retry(root)
         character(len=*), intent(in) :: root
         character(len=512) :: cache, blocker, prior, source, later, memo_path
-        character(len=512) :: directory, stored_path, paths(8)
+        character(len=512) :: directory, stored_path
+        character(len=512), allocatable :: paths(:)
         character(len=64) :: memo_h, direct, stored_hash
         integer :: ierr, direct_ierr, env_status, u, ios, count, n_paths
         integer(c_long_long) :: mt, ct, sz, dev, ino
@@ -783,7 +784,8 @@ contains
 
     subroutine test_io_failure_retry(root)
         character(len=*), intent(in) :: root
-        character(len=512) :: cache, prior, source, memo_path, directory, paths(8)
+        character(len=512) :: cache, prior, source, memo_path, directory
+        character(len=512), allocatable :: paths(:)
         character(len=64) :: hash, before, after, direct
         character(len=24) :: mode_text
         integer :: mode, ierr, direct_ierr, n_paths, u, ios, count
@@ -999,7 +1001,7 @@ contains
     subroutine memo_temp_size(directory, size_bytes)
         character(len=*), intent(in) :: directory
         integer(c_long_long), intent(out) :: size_bytes
-        character(len=512) :: paths(8)
+        character(len=512), allocatable :: paths(:)
         integer :: n_paths, n_bytes, ios
 
         size_bytes = -1_c_long_long

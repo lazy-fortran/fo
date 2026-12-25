@@ -1,5 +1,5 @@
 module fo_scan_cache
-    use fo_scan_types, only: scan_unit_t, MAX_PATH, MAX_UNITS
+    use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH
     use fo_fs, only: fs_make_dir, fs_rename, fs_stat, fs_touch_if_older, &
         fs_dir_trim_lru
     use fo_cache, only: cache_env_size
@@ -90,7 +90,7 @@ contains
         read (u, iostat=ios) magic, stored_root, n_stored
         if (ios /= 0 .or. magic /= CACHE_MAGIC .or. &
             trim(stored_root) /= trim(root) .or. n_stored < 0 .or. &
-            n_stored > MAX_UNITS) then
+            int(n_stored, c_long_long)*MAX_PATH > file_bytes(u)) then
             close (u)
             return
         end if
@@ -197,6 +197,12 @@ contains
             record%dependency_columns(:record%n_deps)
     end subroutine write_scan_unit
 
+    integer(c_long_long) function file_bytes(unit)
+        integer, intent(in) :: unit
+
+        inquire (unit=unit, size=file_bytes)
+    end function file_bytes
+
     subroutine read_scan_unit(unit, record, ios)
         integer, intent(in) :: unit
         type(scan_unit_t), intent(out) :: record
@@ -208,16 +214,18 @@ contains
             record%has_other_units, &
             record%source_line, record%source_column, record%n_deps, n_modules
         if (ios /= 0) return
-        if (n_modules < 0 .or. n_modules > MAX_UNITS) then
+        if (n_modules < 0 .or. int(n_modules, c_long_long)*MAX_NAME > &
+            file_bytes(unit)) then
             ios = 1
             return
         end if
         allocate (record%additional_modules(n_modules))
         if (n_modules > 0) read (unit, iostat=ios) record%additional_modules
         if (ios /= 0) return
-        ! Corrupt cache counts cannot allocate an unbounded record. A rejected
-        ! cache is rescanned; this bound does not limit source scanning.
-        if (record%n_deps < 0 .or. record%n_deps > MAX_UNITS) then
+        ! A corrupt count cannot allocate more than the file holds. A rejected
+        ! cache is rescanned.
+        if (record%n_deps < 0 .or. int(record%n_deps, c_long_long)*MAX_NAME > &
+            file_bytes(unit)) then
             ios = 1
             return
         end if

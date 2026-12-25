@@ -6,7 +6,7 @@ module fo_util
     implicit none
     private
     public :: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
-    public :: temporary_root
+    public :: temporary_root, environment_text
     public :: clean_root_build_artifacts, read_text_file_alloc
     public :: strip_path_prefix_in_str
     public :: strip_toml_comment
@@ -41,6 +41,18 @@ contains
             seconds = 0.0_real64
         end if
     end function wall_time_seconds
+
+    subroutine environment_text(name, text)
+        !! The whole value of an environment variable, empty when it is unset.
+        character(len=*), intent(in) :: name
+        character(len=:), allocatable, intent(out) :: text
+        integer :: length, status
+
+        call get_environment_variable(name, length=length, status=status)
+        if (status /= 0) length = 0
+        allocate (character(len=length) :: text)
+        if (length > 0) call get_environment_variable(name, text)
+    end subroutine environment_text
 
     function temporary_root() result(root)
         !! Explicit TMPDIR, otherwise the native platform temporary directory.
@@ -224,7 +236,6 @@ contains
         suffixes(1) = '.mod'
         suffixes(2) = '.smod'
         suffixes(3) = '.o'
-        allocate (hits(1024))
         do s = 1, 3
             ! Top-level build artifacts only (find -maxdepth 1), removed one by
             ! one. Editors and stray builds drop these in the project root where

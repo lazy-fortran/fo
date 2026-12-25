@@ -19,6 +19,7 @@ program test_external_modules
     call test_undeclared_module_is_not_located()
     call test_case_insensitive_module_name()
     call test_duplicate_directories_collapse()
+    call test_long_search_path()
 
     write (output_unit, '(a,i0,a,i0,a)') 'external_modules: ', n_pass, &
         ' pass, ', n_fail, ' fail'
@@ -51,14 +52,14 @@ contains
     subroutine test_declared_module_is_located()
         character(len=*), parameter :: dir = '/tmp/fo_extmod_located'
         character(len=128) :: names(1)
-        character(len=512) :: dirs(4)
+        character(len=512), allocatable :: dirs(:)
         integer :: n_dirs
 
         call plant_module(dir, 'pretend_hdf5')
         call set_module_path(dir)
         names(1) = 'pretend_hdf5'
         n_dirs = 0
-        call collect_external_module_dirs(names, 1, dirs, n_dirs, 4)
+        call collect_external_module_dirs(names, 1, dirs, n_dirs)
         call assert(n_dirs == 1, 'declared module yields one directory')
         if (n_dirs == 1) then
             call assert(trim(dirs(1)) == dir, &
@@ -70,14 +71,14 @@ contains
     subroutine test_undeclared_module_is_not_located()
         character(len=*), parameter :: dir = '/tmp/fo_extmod_absent'
         character(len=128) :: names(1)
-        character(len=512) :: dirs(4)
+        character(len=512), allocatable :: dirs(:)
         integer :: n_dirs
 
         call fs_make_dir(dir)
         call set_module_path(dir)
         names(1) = 'module_that_is_not_installed'
         n_dirs = 0
-        call collect_external_module_dirs(names, 1, dirs, n_dirs, 4)
+        call collect_external_module_dirs(names, 1, dirs, n_dirs)
         call assert(n_dirs == 0, 'module with no .mod anywhere yields nothing')
         call fs_remove_tree(dir)
     end subroutine test_undeclared_module_is_not_located
@@ -87,14 +88,14 @@ contains
         !! used, so a manifest naming "HDF5" must still resolve.
         character(len=*), parameter :: dir = '/tmp/fo_extmod_case'
         character(len=128) :: names(1)
-        character(len=512) :: dirs(4)
+        character(len=512), allocatable :: dirs(:)
         integer :: n_dirs
 
         call plant_module(dir, 'pretend_mixed')
         call set_module_path(dir)
         names(1) = 'Pretend_Mixed'
         n_dirs = 0
-        call collect_external_module_dirs(names, 1, dirs, n_dirs, 4)
+        call collect_external_module_dirs(names, 1, dirs, n_dirs)
         call assert(n_dirs == 1, 'mixed-case manifest name resolves')
         call fs_remove_tree(dir)
     end subroutine test_case_insensitive_module_name
@@ -104,7 +105,7 @@ contains
         !! command line twice.
         character(len=*), parameter :: dir = '/tmp/fo_extmod_dup'
         character(len=128) :: names(2)
-        character(len=512) :: dirs(4)
+        character(len=512), allocatable :: dirs(:)
         integer :: n_dirs
 
         call plant_module(dir, 'pretend_one')
@@ -113,10 +114,35 @@ contains
         names(1) = 'pretend_one'
         names(2) = 'pretend_two'
         n_dirs = 0
-        call collect_external_module_dirs(names, 2, dirs, n_dirs, 4)
+        call collect_external_module_dirs(names, 2, dirs, n_dirs)
         call assert(n_dirs == 1, 'two modules in one directory yield one -I')
         call fs_remove_tree(dir)
     end subroutine test_duplicate_directories_collapse
+
+    subroutine test_long_search_path()
+        !! The directory after 100 others, more than 4096 characters into
+        !! FO_MODULE_PATH, is searched like the first one.
+        character(len=*), parameter :: dir = '/tmp/fo_extmod_last'
+        character(len=128) :: names(1)
+        character(len=512), allocatable :: dirs(:)
+        character(len=:), allocatable :: search
+        character(len=8) :: number
+        integer :: n_dirs, i
+
+        call plant_module(dir, 'pretend_last')
+        search = ''
+        do i = 1, 100
+            write (number, '(i0)') i
+            search = search//'/tmp/fo_extmod_absent_'//repeat('x', 40)// &
+                trim(number)//':'
+        end do
+        call set_module_path(search//dir)
+        names(1) = 'pretend_last'
+        n_dirs = 0
+        call collect_external_module_dirs(names, 1, dirs, n_dirs)
+        call assert(n_dirs == 1, 'the last of 101 search directories is searched')
+        call fs_remove_tree(dir)
+    end subroutine test_long_search_path
 
     subroutine set_module_path(dir)
         character(len=*), intent(in) :: dir

@@ -370,7 +370,7 @@ contains
         !! (each a full path). Recurses unless recursive is .false. Replaces a
         !! find pipeline.
         character(len=*), intent(in) :: root, infix, suffix, path_needle
-        character(len=*), intent(out) :: items(:)
+        character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         logical, intent(in), optional :: recursive, reject_aliases
         integer, intent(out), optional :: ierr
@@ -399,7 +399,7 @@ contains
         end do
         if (present(ierr)) then
             ierr = 0
-            if (rc < 0 .or. rc > size(items)) ierr = 1
+            if (rc < 0) ierr = 1
             if (rc == -2) ierr = 2
         end if
         call unpack_buffer(buf, int(rc), items, n_items)
@@ -410,22 +410,24 @@ contains
     subroutine fs_collect_git_checkouts(root, items, n_items, ok)
         !! Immediate children of root that have a .git directory or file.
         character(len=*), intent(in) :: root
-        character(len=*), intent(out) :: items(:)
+        character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         logical, intent(out) :: ok
         character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc
+        integer(c_int) :: rc, capacity
 
-        allocate (buf(FS_COLLECT_CAP))
-        rc = fo_c_collect_git_checkouts(trim(root)//c_null_char, buf, &
-            int(FS_COLLECT_CAP, c_int), int(len(items), c_int))
-        ok = rc >= 0 .and. rc <= size(items)
-        n_items = 0
-        if (ok) then
-            call unpack_buffer(buf, int(rc), items, n_items)
-            call sort_items(items, n_items)
-        end if
-        deallocate (buf)
+        capacity = FS_COLLECT_CAP
+        do
+            allocate (buf(capacity))
+            rc = fo_c_collect_git_checkouts(trim(root)//c_null_char, buf, capacity, &
+                int(len(items), c_int))
+            if (rc /= -3 .or. capacity > huge(capacity) - capacity) exit
+            deallocate (buf)
+            capacity = 2*capacity
+        end do
+        ok = rc >= 0
+        call unpack_buffer(buf, int(rc), items, n_items)
+        call sort_items(items, n_items)
     end subroutine fs_collect_git_checkouts
 
     function fs_mkdir_excl(path) result(state)
@@ -642,14 +644,19 @@ contains
         !! Recursively collect unique parent directories of *.mod files under
         !! root. Replaces `find -name '*.mod' -printf '%h\n' | sort -u`.
         character(len=*), intent(in) :: root
-        character(len=*), intent(out) :: items(:)
+        character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc
+        integer(c_int) :: rc, capacity
 
-        allocate (buf(FS_COLLECT_CAP))
-        rc = fo_c_collect_mod_dirs(trim(root)//c_null_char, buf, &
-            int(FS_COLLECT_CAP, c_int))
+        capacity = FS_COLLECT_CAP
+        do
+            allocate (buf(capacity))
+            rc = fo_c_collect_mod_dirs(trim(root)//c_null_char, buf, capacity)
+            if (rc /= -3 .or. capacity > huge(capacity) - capacity) exit
+            deallocate (buf)
+            capacity = 2*capacity
+        end do
         call unpack_buffer(buf, int(rc), items, n_items)
         call sort_items(items, n_items)
         deallocate (buf)
@@ -679,19 +686,22 @@ contains
     end subroutine sort_items
 
     subroutine unpack_buffer(buf, rc, items, n_items)
-        !! Split a NUL-separated C buffer of rc entries into items(:).
+        !! Split a NUL-separated C buffer of rc entries into items(:), which
+        !! is allocated to hold them all.
         character(kind=c_char), intent(in) :: buf(:)
         integer, intent(in) :: rc
-        character(len=*), intent(out) :: items(:)
+        character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         integer :: i, start, k
 
         n_items = 0
+        if (allocated(items)) deallocate (items)
+        allocate (items(max(rc, 0)))
         if (rc <= 0) return
         start = 1
         k = 0
         do i = 1, size(buf)
-            if (k >= rc .or. n_items >= size(items)) exit
+            if (k >= rc) exit
             if (buf(i) == c_null_char) then
                 if (i > start) then
                     n_items = n_items + 1

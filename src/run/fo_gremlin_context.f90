@@ -8,7 +8,7 @@ module fo_gremlin_context
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, fpm_dep_t, &
         dep_kind, DEP_PATH
     use fo_dep_update, only: dep_acquire_sources
-    use fo_dep_resolve, only: resolved_src_t, MAX_RESOLVED, &
+    use fo_dep_resolve, only: resolved_src_t, &
         resolve_dep_srcs, resolve_dev_dep_srcs
     use fo_gremlin_generation, only: generation_context_t, &
         generation_t, generation_capture, generation_load_inventory, &
@@ -297,7 +297,6 @@ contains
 
         ierr = 0
         message = ''
-        allocate (deps(MAX_RESOLVED), devs(MAX_RESOLVED))
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         if (ierr /= 0) return
         call resolve_dev_dep_srcs(project_dir, devs, n_devs, ierr)

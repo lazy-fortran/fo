@@ -4,7 +4,7 @@ program test_lint_testfail_wiring
     !! pipeline never calls, so a vacuous test could be added and `fo` would
     !! still print "Lint: OK". These tests cover the entry point the pipeline
     !! uses, on a real project layout.
-    use fo_lint, only: lint_warning_t, lint_testfail_files, MAX_WARNINGS
+    use fo_lint, only: lint_warning_t, lint_testfail_files
     use fo_fs, only: fs_remove_tree
     use fo_fs, only: fs_make_dir
     implicit none
@@ -64,7 +64,6 @@ contains
         type(lint_warning_t), allocatable :: w(:)
         character(len=512) :: sel(1)
 
-        allocate (w(MAX_WARNINGS))
         sel(1) = trim(path)
         call lint_testfail_files(trim(root), sel, 1, w, n_found)
         deallocate (w)

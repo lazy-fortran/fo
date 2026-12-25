@@ -630,7 +630,7 @@ contains
 
         type(json_value_t), allocatable :: responses(:)
         type(json_value_t) :: field
-        character(:), allocatable :: messages, text
+        character(:), allocatable :: messages, text, expected
 
         call edit(dir, 'src/tw_phys.f90')
         call run_fo(driver, split_words('test --only-changed'), dir, cache, result, env)
@@ -663,15 +663,20 @@ contains
         text = json_string_value(field)
         call assert_contains(text, 'test_phys_b', tag//' MCP runs test_phys_b')
         call assert_not_contains(text, 'test_core_a', tag//' MCP skips test_core_a')
-        ! The changed action lists model cases: a cold cache counts every
-        ! source as changed, so it names the default selection, the same on
-        ! both backends (no slow case, no per-program duplicates).
+        ! The changed action lists model cases. CMake takes the edit from Git.
+        ! fpm counts every source as changed with a cold cache, so it names the
+        ! default selection (no slow case, no per-program duplicates).
         field = json_member(json_element(json_member(json_member(responses(2), &
             'result'), 'content'), 1), 'text')
         text = json_string_value(field)
-        call assert_contains(text, 'affected tests (3):'//new_line('a')// &
-            '  test_core_a'//new_line('a')//'  test_io_c'//new_line('a')// &
-            '  test_phys_b', tag//' MCP changed lists the affected model cases')
+        if (tag == 'cmake') then
+            expected = 'affected tests (1):'//new_line('a')//'  test_phys_b'
+        else
+            expected = 'affected tests (3):'//new_line('a')//'  test_core_a'// &
+                new_line('a')//'  test_io_c'//new_line('a')//'  test_phys_b'
+        end if
+        call assert_contains(text, expected, &
+            tag//' MCP changed lists the affected model cases')
     end subroutine run_affected
 
     function case_names(report) result(text)

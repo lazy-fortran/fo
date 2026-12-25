@@ -59,6 +59,7 @@ program test_backend_gfortran
         call test_gfortran_preprocesses_lowercase_f90()
         call test_gfortran_builds_nested_auto_example()
         call test_gfortran_builds_c_source_with_public_header()
+        call test_gfortran_uses_every_include_directory()
         call test_gfortran_builds_path_dependency()
         call test_gfortran_names_binary_from_manifest_executable()
         call test_gfortran_path_dep_ignores_coexisting_fpm_tree()
@@ -1162,6 +1163,42 @@ contains
         call remove_tree(project_dir)
         call fs_remove_file(log_file)
     end subroutine test_gfortran_builds_c_source_with_public_header
+
+    subroutine test_gfortran_uses_every_include_directory()
+        !! The header lies in the last of 70 declared include directories.
+        character(len=512) :: project_dir, log_file
+        character(len=:), allocatable :: list
+        character(len=8) :: number
+        integer :: u, i, exitcode
+
+        call make_tmp_path('fo_many_includes', project_dir)
+        call make_tmp_path('fo_many_includes_log', log_file)
+        call remove_tree(project_dir)
+        call make_dir(trim(project_dir)//'/src')
+        list = ''
+        do i = 1, 70
+            write (number, '(i0)') i
+            call make_dir(trim(project_dir)//'/inc'//trim(number))
+            list = list//'"inc'//trim(number)//'"'
+            if (i < 70) list = list//', '
+        end do
+        open (newunit=u, file=trim(project_dir)//'/fpm.toml', status='replace')
+        write (u, '(a)') 'name = "many-includes"'
+        write (u, '(a)') '[library]'
+        write (u, '(a)') 'include-dir = ['//list//']'
+        close (u)
+        open (newunit=u, file=trim(project_dir)//'/inc70/last.h', status='replace')
+        write (u, '(a)') '#define LAST 70'
+        close (u)
+        open (newunit=u, file=trim(project_dir)//'/src/last.c', status='replace')
+        write (u, '(a)') '#include "last.h"'
+        write (u, '(a)') 'int last(void) { return LAST; }'
+        close (u)
+        call gfortran_build(project_dir, log_file, exitcode, use_cache=.false.)
+        call assert(exitcode == 0, 'all 70 include directories reach the C compiler')
+        call remove_tree(project_dir)
+        call fs_remove_file(log_file)
+    end subroutine test_gfortran_uses_every_include_directory
 
     subroutine test_gfortran_named_test_uses_manifest_name()
         character(len=512) :: project_dir, log_file

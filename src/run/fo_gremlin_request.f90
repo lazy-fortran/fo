@@ -7,7 +7,6 @@ module fo_gremlin_request
         JSON_ARRAY_END, JSON_KEY, JSON_STRING, JSON_INTEGER, JSON_BOOL, &
         JSON_NULL_VAL, JSON_REAL, &
         JSON_ERROR, JSON_END_OF_INPUT, JSON_ERR_TRAILING
-    use fx_dag, only: MAX_NODES
     use fo_case_filter, only: case_filter_t, filter_parse
     implicit none
     private
@@ -238,9 +237,7 @@ contains
         call json_parser_init_strict(parser, json)
         call json_parser_next(parser, event)
         if (event%event_type /= JSON_OBJECT_START) return
-        allocate (request%gate_cases(MAX_NODES), request%targets(MAX_NODES))
-        request%gate_cases = ''
-        request%targets = ''
+        allocate (request%gate_cases(0), request%targets(0))
         allocate (request%labels(0), request%exclude_labels(0), request%layers(0))
         seen = .false.
         do
@@ -437,12 +434,6 @@ contains
             if (event%event_type /= JSON_STRING .or. &
                 .not. allocated(event%string_val)) return
             item = ''
-            if (is_target) then
-                if (request%n_targets >= size(request%targets)) then
-                    message = 'too many target names'
-                    return
-                end if
-            end if
             if (len_trim(event%string_val) == 0 .or. &
                 len(event%string_val) > len(item)) then
                 if (is_target) then
@@ -468,8 +459,7 @@ contains
                     message = 'duplicate target name: '//trim(item)
                     return
                 end if
-                request%n_targets = request%n_targets + 1
-                request%targets(request%n_targets) = item
+                call append_item(request%targets, request%n_targets, item)
             case ('labels')
                 call append_item(request%labels, request%n_labels, item)
             case ('exclude_labels')

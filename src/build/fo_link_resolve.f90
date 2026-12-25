@@ -6,6 +6,8 @@ module fo_link_resolve
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, &
         fpm_config_allocate, dep_kind, DEP_PATH
     use fo_dep_resolve, only: join_path
+    use fo_reserve, only: reserve
+    use fo_util, only: environment_text
     implicit none
     private
 
@@ -246,11 +248,12 @@ contains
         !! independence, while the trailing system dirs prefer the shared .so
         !! (always on the default runtime search path), avoiding broken links
         !! when a system .a needs transitive deps not listed in `link`.
-        character(len=512), intent(out) :: dirs(:)
+        character(len=512), allocatable, intent(inout) :: dirs(:)
         integer, intent(out) :: n
         integer, intent(out) :: n_env
 
         n = 0
+        call reserve(dirs, 0)
         call add_env_path_list('LIBRARY_PATH', dirs, n)
         call add_env_path_list('FO_LIBRARY_PATH', dirs, n)
         n_env = n
@@ -263,26 +266,25 @@ contains
 
     subroutine add_env_path_list(var, dirs, n)
         character(len=*), intent(in) :: var
-        character(len=512), intent(inout) :: dirs(:)
+        character(len=512), allocatable, intent(inout) :: dirs(:)
         integer, intent(inout) :: n
 
-        character(len=4096) :: val
-        integer :: status, i, start
+        character(len=:), allocatable :: val
+        integer :: i, start
 
-        call get_environment_variable(var, val, status=status)
-        if (status /= 0 .or. len_trim(val) == 0) return
+        call environment_text(var, val)
+        val = trim(val)//':'
         start = 1
-        do i = 1, len_trim(val) + 1
-            if (i > len_trim(val) .or. val(i:i) == ':') then
-                if (i > start) call add_search_dir(val(start:i - 1), dirs, n)
-                start = i + 1
-            end if
+        do i = 1, len(val)
+            if (val(i:i) /= ':') cycle
+            if (i > start) call add_search_dir(val(start:i - 1), dirs, n)
+            start = i + 1
         end do
     end subroutine add_env_path_list
 
     subroutine add_search_dir(dir, dirs, n)
         character(len=*), intent(in) :: dir
-        character(len=512), intent(inout) :: dirs(:)
+        character(len=512), allocatable, intent(inout) :: dirs(:)
         integer, intent(inout) :: n
 
         integer :: i
@@ -291,8 +293,8 @@ contains
         do i = 1, n
             if (trim(dirs(i)) == trim(dir)) return
         end do
-        if (n >= size(dirs)) return
         n = n + 1
+        call reserve(dirs, n)
         dirs(n) = trim(dir)
     end subroutine add_search_dir
 

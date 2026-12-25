@@ -1622,7 +1622,7 @@
         integer :: exitcode, u, ios
         character(len=512) :: base, libdir, appdir, log_file, outfile
         character(len=64) :: line
-        character(len=512) :: found(64)
+        character(len=512), allocatable :: found(:)
         integer :: n_found, k
 
         call make_tmp_path('fo_test_partial_gitdep', base)
