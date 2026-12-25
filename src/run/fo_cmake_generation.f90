@@ -17,6 +17,7 @@ module fo_cmake_generation
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file, &
         read_text_file_alloc
     use fo_dep_resolve, only: normalize_path
+    use fo_reserve, only: reserve
     use fo_cache, only: cache_digest, HASH_LEN
     use fo_process, only: argv_push, process_run_argv_logged
     use fo_cmake_model, only: cmake_model_load_cases, cmake_plan_load, &
@@ -30,7 +31,7 @@ module fo_cmake_generation
         JSON_ARRAY_START, JSON_ARRAY_END, JSON_OBJECT_START, JSON_OBJECT_END
     implicit none
     private
-    integer, parameter :: PATH_LEN = 4096, MAX_ROOTS = 60
+    integer, parameter :: PATH_LEN = 4096
     type :: path_alias_t
         character(:), allocatable :: authored, replacement
     end type path_alias_t
@@ -50,7 +51,7 @@ contains
         character(:), allocatable :: arguments(:), previous_seed, help, pending_help
         type(string_t), allocatable :: words(:)
         integer :: cursor, count, i, width, old_count, unit, n_roots, equals
-        character(len=PATH_LEN) :: source_roots(MAX_ROOTS)
+        character(len=PATH_LEN), allocatable :: source_roots(:)
         logical :: exists, source_key
 
         ierr = 0
@@ -84,6 +85,7 @@ contains
         script = ''
         generator = ''
         n_roots = 0
+        call reserve(source_roots, 0)
         inquire(file=caller//'/CMakeCache.txt', exist=exists)
         if (exists) then
             call read_text_file_alloc(caller//'/CMakeCache.txt', cache, ierr)
@@ -110,8 +112,9 @@ contains
             do i = 1, count
                 if (index(words(i)%s, '-DFETCHCONTENT_SOURCE_DIR_') /= 1) cycle
                 equals = index(words(i)%s, '=')
-                if (equals == 0 .or. n_roots == MAX_ROOTS) cycle
+                if (equals == 0) cycle
                 n_roots = n_roots + 1
+                call reserve(source_roots, n_roots)
                 source_roots(n_roots) = words(i)%s(equals + 1:)
             end do
             cursor = 1
@@ -124,12 +127,8 @@ contains
                 end if
                 if (.not. source_key .or. len_trim(value) == 0) cycle
                 if (any(source_roots(:n_roots) == value)) cycle
-                if (n_roots == MAX_ROOTS) then
-                    ierr = 1
-                    message = 'CMake seed exceeds supported source root capacity'
-                    return
-                end if
                 n_roots = n_roots + 1
+                call reserve(source_roots, n_roots)
                 source_roots(n_roots) = value
             end do
             cursor = 1
@@ -250,8 +249,8 @@ contains
         type(input_inventory_t), intent(out) :: inventory
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        character(len=PATH_LEN) :: roots(MAX_ROOTS), bundles(MAX_ROOTS)
-        character(len=256) :: labels(MAX_ROOTS), names(MAX_ROOTS)
+        character(len=PATH_LEN), allocatable :: roots(:), bundles(:)
+        character(len=256), allocatable :: labels(:), names(:)
         character(len=PATH_LEN) :: log_file, metadata_dir, normalized
         character(len=HASH_LEN) :: digest
         character(len=:), allocatable :: cache_text
@@ -321,10 +320,10 @@ contains
         if (ierr /= 0) return
         fetchcontent_base = trim(build_path)//'/_deps'
         n_roots = 0
-        roots = ''
-        bundles = ''
-        labels = ''
-        names = ''
+        call reserve(roots, 0)
+        call reserve(bundles, 0)
+        call reserve(labels, 0)
+        call reserve(names, 0)
         generator = ''
         cursor = 1
         do while (next_cache_line(cache_text, cursor, line))
@@ -552,8 +551,9 @@ contains
             ierr, message, freeze_inputs=.true.)
         if (ierr == 0) call capture_provider_link_inputs(backend, inventory, &
             ierr, message)
-        if (ierr == 0) call validate_cmake_paths(backend, roots(:n_roots), &
-            ierr, message, inventory)
+        roots = roots(:n_roots)
+        if (ierr == 0) call validate_cmake_paths(backend, roots, ierr, message, &
+            inventory)
         if (ierr /= 0) call fs_remove_tree(trim(metadata_dir), cleanup_status)
     end subroutine cmake_capture_inventory
 
@@ -602,7 +602,8 @@ contains
         type(backend_t), intent(in) :: backend
         character(len=*), intent(in) :: base
         integer, intent(inout) :: n
-        character(len=*), intent(inout) :: roots(:), bundles(:), labels(:), names(:)
+        character(len=*), allocatable, intent(inout) :: roots(:), bundles(:)
+        character(len=*), allocatable, intent(inout) :: labels(:), names(:)
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         character(len=PATH_LEN), allocatable :: files(:)
@@ -612,16 +613,15 @@ contains
         type(json_event_t) :: event
         integer :: n_files, i, slash
         logical :: resolved
-        allocate(files(2048))
         allocate(character(len=1048576) :: text)
         ierr = 0
         message = ''
         call fs_collect_files(cmake_context_build_path(backend%cmake)// &
             '/.cmake/api/v1/reply', '', '.json', '', files, n_files, &
             recursive=.false.)
-        if (n_files == 0 .or. n_files == size(files)) then
+        if (n_files == 0) then
             ierr = 1
-            message = 'CMake input metadata is unavailable or exceeds capacity'
+            message = 'CMake input metadata is unavailable'
             return
         end if
         do i = 1, n_files
@@ -808,8 +808,8 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         type(backend_t) :: backend
-        character(len=PATH_LEN) :: roots(MAX_ROOTS), bundles(MAX_ROOTS)
-        character(len=256) :: labels(MAX_ROOTS), names(MAX_ROOTS)
+        character(len=PATH_LEN), allocatable :: roots(:), bundles(:)
+        character(len=256), allocatable :: labels(:), names(:)
         character(len=:), allocatable :: cache, line, key, kind, value, base, name
         integer :: cursor, n, i, pass
         logical :: exists
@@ -828,6 +828,10 @@ contains
             if (key == 'CMAKE_HOME_DIRECTORY') backend%project_dir = value
         end do
         n = 0
+        call reserve(roots, 0)
+        call reserve(bundles, 0)
+        call reserve(labels, 0)
+        call reserve(names, 0)
         ! CMake caches FETCHCONTENT_SOURCE_DIR_<NAME> for every declared
         ! dependency, populated or not, so it names each one exactly; a
         ! <project>_SOURCE_DIR entry exists only when the dependency calls
@@ -1128,7 +1132,8 @@ contains
         character(len=*), intent(in) :: path, name
         logical, intent(in) :: provider
         integer, intent(inout) :: n
-        character(len=*), intent(inout) :: roots(:), bundles(:), labels(:), names(:)
+        character(len=*), allocatable, intent(inout) :: roots(:), bundles(:)
+        character(len=*), allocatable, intent(inout) :: labels(:), names(:)
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         integer :: i
@@ -1137,11 +1142,6 @@ contains
         do i = 1, n
             if (trim(roots(i)) == trim(path)) return
         end do
-        if (n == size(roots)) then
-            ierr = 1
-            message = 'CMake dependency closure exceeds supported root capacity'
-            return
-        end if
         if (verify(name, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'// &
             '0123456789_-') /= 0) then
             ierr = 1
@@ -1149,6 +1149,10 @@ contains
             return
         end if
         n = n + 1
+        call reserve(roots, n)
+        call reserve(bundles, n)
+        call reserve(labels, n)
+        call reserve(names, n)
         roots(n) = path
         names(n) = name
         labels(n) = 'cmake-dependency:'//name
@@ -1650,12 +1654,13 @@ contains
     subroutine validate_cmake_paths(backend, roots, ierr, message, inventory, &
             n_roots, bundles, labels, names, sdk_frameworks)
         type(backend_t), intent(in) :: backend
-        character(len=*), intent(inout) :: roots(:)
+        character(len=*), allocatable, intent(inout) :: roots(:)
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         type(input_inventory_t), intent(inout), optional :: inventory
         integer, intent(inout), optional :: n_roots
-        character(len=*), intent(inout), optional :: bundles(:), labels(:), names(:)
+        character(len=*), allocatable, intent(inout), optional :: bundles(:)
+        character(len=*), allocatable, intent(inout), optional :: labels(:), names(:)
         !! Identity lines of the delegated SDK frameworks, one per framework.
         character(:), allocatable, intent(inout), optional :: sdk_frameworks
         character(len=PATH_LEN), allocatable :: files(:)
@@ -1675,7 +1680,6 @@ contains
         logical :: generated(64), cmake_input(64), captured, exists, include_path
         logical :: delegated, implicit_include
 
-        allocate(files(2048))
         allocate(character(len=1048576) :: text)
         ierr = 0
         message = ''
@@ -1703,9 +1707,9 @@ contains
         end do
         call fs_collect_files(trim(build)//'/.cmake/api/v1/reply', '', '.json', &
             '', files, n_files, recursive=.false.)
-        if (n_files == 0 .or. n_files == size(files)) then
+        if (n_files == 0) then
             ierr = 1
-            message = 'CMake input metadata is unavailable or exceeds capacity'
+            message = 'CMake input metadata is unavailable'
             return
         end if
         do i = 1, n_files
@@ -2086,7 +2090,7 @@ contains
 
     subroutine cmake_registered_names(backend, names, count, ierr, message)
         type(backend_t), intent(in) :: backend
-        character(len=*), intent(out) :: names(:)
+        character(len=*), allocatable, intent(out) :: names(:)
         integer, intent(out) :: count, ierr
         character(len=*), intent(out) :: message
         type(project_model_t) :: model
@@ -2094,7 +2098,7 @@ contains
         type(cm_plan_t) :: native_plan
         integer :: n_args, i
 
-        names = ''
+        call reserve(names, 0)
         count = 0
         message = ''
         if (native_cmake_selected(backend%project_dir)) then
@@ -2102,10 +2106,7 @@ contains
             ierr = 1
             message = native_plan%error
             if (len_trim(message) > 0) return
-            if (size(native_plan%tests) > size(names)) then
-                message = 'native registered test inventory exceeds capacity'
-                return
-            end if
+            call reserve(names, size(native_plan%tests))
             do n_args = 1, size(native_plan%tests)
                 if (len(native_plan%tests(n_args)%name) > len(names)) then
                     message = 'native registered test name exceeds capacity'
@@ -2123,13 +2124,13 @@ contains
             message = detail
             return
         end if
+        call reserve(names, model%n_cases)
         do i = 1, model%n_cases
             ! Cases a test preset filters out are not part of the inventory.
             if (model%cases(i)%default_excluded) cycle
-            if (count == size(names) .or. &
-                len(model%cases(i)%name) > len(names)) then
+            if (len(model%cases(i)%name) > len(names)) then
                 ierr = 1
-                message = 'registered CTest inventory exceeds supported capacity'
+                message = 'registered CTest name exceeds supported length'
                 return
             end if
             count = count + 1

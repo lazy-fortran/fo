@@ -59,7 +59,7 @@ module fo_gremlin_owner
     use fo_util, only: int_text
     use fx_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_maintenance_tick, ACTION_RESULT_OK
-    use fx_dag, only: MAX_NODES
+    use fo_reserve, only: reserve
     use fx_immutable_root_compact, only: immutable_store_compact_generation_roots
     use fx_immutable_store, only: IMMUTABLE_OK
     implicit none
@@ -198,8 +198,7 @@ contains
         exitcode = 0
         o%project_dir = project_dir
         o%request = request
-        allocate (o%selected(MAX_NODES))
-        o%selected = ''
+        call reserve(o%selected, 1)
         o%lane_jobs = gremlin_lane_jobs(request)
         o%seed = request%seed
         if (o%seed == 0) then

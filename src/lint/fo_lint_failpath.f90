@@ -29,15 +29,13 @@ module fo_lint_failpath
     use fo_lint_lex, only: lex_read_logical_line, word_pos, next_token, &
         prev_token, skip_blanks
     use fo_fs, only: fs_collect_files
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: failpath_line_exits_nonzero, failpath_load_helpers
     public :: failpath_line_calls_helper, failpath_helper_count
 
     integer, parameter :: MAXLEN = 4096
-    integer, parameter :: MAX_HELPERS = 8192
-    integer, parameter :: MAX_FILES = 20000
-    integer, parameter :: MAX_PASSES = 4
 
     ! Helper set for the project loaded last, sorted by name for binary search.
     ! Written only inside failpath_load_helpers, which callers enter before any
@@ -64,7 +62,7 @@ contains
         character(len=*), intent(in) :: root
 
         character(len=512), allocatable :: files(:)
-        integer :: n_files, pass, added
+        integer :: n_files, added
 
         !$omp critical (fo_failpath_cache)
         if (.not. (root_loaded .and. trim(loaded_root) == trim(root))) then
@@ -72,9 +70,9 @@ contains
             n_func_helpers = 0
             func_first = .false.
             if (len_trim(root) > 0) then
-                allocate (files(MAX_FILES))
                 call collect_project_sources(root, files, n_files)
-                do pass = 1, MAX_PASSES
+                ! Every pass but the last adds a helper, so the sweep ends.
+                do
                     added = 0
                     call collect_pass(files, n_files, added)
                     if (added == 0) exit
@@ -95,7 +93,7 @@ contains
 
     subroutine collect_project_sources(root, files, n_files)
         character(len=*), intent(in) :: root
-        character(len=512), intent(out) :: files(:)
+        character(len=512), allocatable, intent(out) :: files(:)
         integer, intent(out) :: n_files
 
         character(len=512), allocatable :: hits(:)
@@ -104,19 +102,18 @@ contains
         integer :: t, s, i, n_hits
 
         n_files = 0
-        allocate (hits(MAX_FILES))
+        call reserve(files, 0)
         do t = 1, size(trees)
             do s = 1, size(suffixes)
                 call fs_collect_files(trim(root)//trim(trees(t)), '', &
                     trim(suffixes(s)), '', hits, n_hits)
+                call reserve(files, n_files + n_hits)
                 do i = 1, n_hits
-                    if (n_files >= size(files)) exit
                     n_files = n_files + 1
                     files(n_files) = hits(i)
                 end do
             end do
         end do
-        deallocate (hits)
     end subroutine collect_project_sources
 
     subroutine collect_pass(files, n_files, added)
@@ -297,8 +294,9 @@ contains
             added = added + 1
             return
         end if
-        if (n_helpers >= MAX_HELPERS) return
-        call reserve_helpers(n_helpers + 1)
+        call reserve(helper_name, n_helpers + 1)
+        call reserve(helper_as_sub, n_helpers + 1)
+        call reserve(helper_as_func, n_helpers + 1)
         do i = n_helpers, pos, -1
             helper_name(i + 1) = helper_name(i)
             helper_as_sub(i + 1) = helper_as_sub(i)
@@ -606,30 +604,5 @@ contains
             end if
         end do
     end function all_digits
-
-    subroutine reserve_helpers(needed)
-        !! Room for needed helpers, doubling from 64.
-        integer, intent(in) :: needed
-        character(len=64), allocatable :: names(:)
-        logical, allocatable :: as_sub(:), as_func(:)
-        integer :: capacity
-
-        if (allocated(helper_name)) then
-            if (size(helper_name) >= needed) return
-            capacity = 2*size(helper_name)
-        else
-            capacity = 64
-        end if
-        capacity = min(max(capacity, needed), MAX_HELPERS)
-        allocate (names(capacity), as_sub(capacity), as_func(capacity))
-        if (n_helpers > 0) then
-            names(1:n_helpers) = helper_name(1:n_helpers)
-            as_sub(1:n_helpers) = helper_as_sub(1:n_helpers)
-            as_func(1:n_helpers) = helper_as_func(1:n_helpers)
-        end if
-        call move_alloc(names, helper_name)
-        call move_alloc(as_sub, helper_as_sub)
-        call move_alloc(as_func, helper_as_func)
-    end subroutine reserve_helpers
 
 end module fo_lint_failpath

@@ -3,11 +3,11 @@ program test_dep_resolve
     !! source-dir from the dep's own manifest, and path normalization.
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
-    use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, MAX_RESOLVED, &
+    use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, &
         normalize_path, join_path, merge_dep_link_libs
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse
     use fo_process, only: process_getpid
-    use fo_fs, only: fs_make_dir
+    use fo_fs, only: fs_make_dir, fs_remove_tree
     implicit none
     integer :: n_pass, n_fail
 
@@ -41,6 +41,7 @@ program test_dep_resolve
     call test_normalize()
     call test_join()
     call test_transitive_and_dedup()
+    call test_large_closure()
     call test_root_external_dep_shadows_transitive_path()
     call test_registry_counted_unresolved()
     call test_linked_worktree_fallback()
@@ -90,7 +91,7 @@ contains
     subroutine test_transitive_and_dedup()
         !! root -> a (path), root -> b (path), a -> b (path). b must appear once.
         character(len=512) :: base, root, da, db
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr, i, n_b
 
         call make_tmp('fo_test_resolve', base)
@@ -115,11 +116,36 @@ contains
         call assert(n_b == 1, 'shared dep b compiled once')
     end subroutine test_transitive_and_dedup
 
+    subroutine test_large_closure()
+        !! Every one of 300 path dependencies is resolved.
+        integer, parameter :: MANY = 300
+        character(len=512) :: base
+        character(len=:), allocatable :: block
+        character(len=8) :: number
+        type(resolved_src_t), allocatable :: out(:)
+        integer :: n_out, n_unres, ierr, i
+
+        call make_tmp('fo_test_resolve_large', base)
+        block = '[dependencies]'
+        do i = 1, MANY
+            write (number, '(i0)') i
+            block = block//new_line('a')//'p'//trim(number)// &
+                ' = { path = "../p'//trim(number)//'" }'
+            call mkproj(trim(base)//'/p'//trim(number), '')
+        end do
+        call mkproj(trim(base)//'/root', block)
+        call resolve_dep_srcs(trim(base)//'/root', out, n_out, n_unres, ierr)
+        call assert(ierr == 0 .and. n_out == MANY, 'all 300 packages are resolved')
+        if (n_out == MANY) call assert(trim(out(MANY)%name) == 'p300', &
+            'the last package is kept')
+        call fs_remove_tree(trim(base))
+    end subroutine test_large_closure
+
     subroutine test_root_external_dep_shadows_transitive_path()
         !! fpm resolves a same-named transitive path provider through the
         !! root's direct Git provider, so fo must compile that provider once.
         character(len=512) :: base, root, da, shadow
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr
 
         call make_tmp('fo_test_resolve_shadow', base)
@@ -144,7 +170,7 @@ contains
         !! A registry/version dep is not a path dep: it is counted as unresolved
         !! and contributes no source dir here.
         character(len=512) :: base, root
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr
 
         call make_tmp('fo_test_resolve_reg', base)
@@ -158,7 +184,7 @@ contains
 
     subroutine test_linked_worktree_fallback()
         character(len=512) :: base, primary, sibling, worktree
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr
 
         call make_tmp('fo_test_worktree_dep', base)
@@ -180,7 +206,7 @@ contains
 
     subroutine test_direct_path_wins_in_worktree()
         character(len=512) :: base, primary, primary_dep, direct_dep, worktree
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr
 
         call make_tmp('fo_test_worktree_direct', base)
@@ -204,7 +230,7 @@ contains
     subroutine test_malformed_git_pointer_keeps_direct_path()
         character(len=512) :: base, worktree, expected
         character(len=1024) :: diagnostic
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr, unit
 
         call make_tmp('fo_test_worktree_bad_git', base)
@@ -226,7 +252,7 @@ contains
     subroutine test_missing_gitdir_keeps_direct_path()
         character(len=512) :: base, worktree, expected
         character(len=1024) :: diagnostic
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr, unit
 
         call make_tmp('fo_test_worktree_missing_gitdir', base)
@@ -248,7 +274,7 @@ contains
     subroutine test_directory_git_keeps_direct_path()
         character(len=512) :: base, worktree, expected
         character(len=1024) :: diagnostic
-        type(resolved_src_t) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable :: out(:)
         integer :: n_out, n_unres, ierr
 
         call make_tmp('fo_test_worktree_git_dir', base)
@@ -341,7 +367,7 @@ contains
         !! return the text it wrote. An explicit error is then checked by the
         !! dependency it names, not only by its return code.
         character(len=*), intent(in) :: project_dir
-        type(resolved_src_t), intent(out) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(out) :: out(:)
         integer, intent(out) :: n_out, n_unres, ierr
         character(len=*), intent(out) :: diagnostic
 

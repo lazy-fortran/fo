@@ -12,6 +12,7 @@ module fo_lint
     use fortstd_json_build, only: json_escape_string
     use fortstd_string, only: to_lower
     use fo_lint_lex, only: is_ident_char
+    use fo_reserve, only: reserve, grown_size
     implicit none
     private
     public :: lint_finding_t, lint_file, lint_files, lint_dir
@@ -21,17 +22,9 @@ module fo_lint
     public :: lint_fix_dir
     public :: collect_fortran_sources, collect_dependency_sources
     public :: skip_generated_source
-    public :: MAX_FINDINGS, MAX_WARNINGS
 
-    integer, parameter :: MAX_FINDINGS = 512
-    ! Global aggregate cap across all files. Large so big projects are not
-    ! silently truncated (which also made the parallel-collected count
-    ! nondeterministic). Per-file passes use the smaller MAX_FILE_WARN buffer.
-    integer, parameter :: MAX_WARNINGS = 16384
-    integer, parameter :: MAX_FILE_WARN = 512
     ! A use line holds at most 1024 characters, so 512 symbols never overflow.
     integer, parameter :: MAX_SYMS = 512
-    logical :: findings_truncated = .false.
     integer, parameter :: MAX_SYM_LEN = 128
     ! Initial usage-scan buffer; it grows, because a module plus all of its
     ! submodule bodies can exceed any fixed size and a truncated scan reports
@@ -52,11 +45,54 @@ module fo_lint
         character(len=512) :: message = ''
     end type lint_warning_t
 
+    interface reserve
+        module procedure reserve_findings, reserve_warnings
+    end interface reserve
+
 contains
+
+    subroutine reserve_findings(list, needed)
+        type(lint_finding_t), allocatable, intent(inout) :: list(:)
+        integer, intent(in) :: needed
+        type(lint_finding_t), allocatable :: grown(:)
+        integer :: n
+
+        n = 0
+        if (allocated(list)) n = size(list)
+        if (allocated(list) .and. n >= needed) return
+        allocate (grown(grown_size(n, needed)))
+        if (n > 0) grown(1:n) = list
+        call move_alloc(grown, list)
+    end subroutine reserve_findings
+
+    subroutine reserve_warnings(list, needed)
+        type(lint_warning_t), allocatable, intent(inout) :: list(:)
+        integer, intent(in) :: needed
+        type(lint_warning_t), allocatable :: grown(:)
+        integer :: n
+
+        n = 0
+        if (allocated(list)) n = size(list)
+        if (allocated(list) .and. n >= needed) return
+        allocate (grown(grown_size(n, needed)))
+        if (n > 0) grown(1:n) = list
+        call move_alloc(grown, list)
+    end subroutine reserve_warnings
+
+    subroutine add_warning(warnings, n_warnings, file, line, column, message)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
+        integer, intent(inout) :: n_warnings
+        character(len=*), intent(in) :: file, message
+        integer, intent(in) :: line, column
+
+        n_warnings = n_warnings + 1
+        call reserve(warnings, n_warnings)
+        warnings(n_warnings) = lint_warning_t(file, line, column, message)
+    end subroutine add_warning
 
     subroutine lint_file(filename, findings, n_findings)
         character(len=*), intent(in) :: filename
-        type(lint_finding_t), intent(inout) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(inout) :: findings(:)
         integer, intent(inout) :: n_findings
 
         character(len=512) :: no_extra(1)
@@ -73,20 +109,19 @@ contains
         character(len=*), intent(in) :: filename
         character(len=*), intent(in) :: extra_files(:)
         integer, intent(in) :: n_extra
-        type(lint_finding_t), intent(inout) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(inout) :: findings(:)
         integer, intent(inout) :: n_findings
 
         character(len=1024), allocatable :: lines(:), lowered(:)
         character(len=256), allocatable :: seen(:)
         integer :: n_lines, n_main, i, n_seen
 
-        allocate (lines(INITIAL_LINT_LINES), seen(2048))
+        allocate (lines(INITIAL_LINT_LINES))
         n_seen = 0
 
         n_lines = 0
         call append_file_body(filename, lines, n_lines)
         if (n_lines == 0) then
-            deallocate (lines, lowered, seen)
             return
         end if
 
@@ -117,7 +152,6 @@ contains
         ! Skip such modules. Programs and submodules never re-export, so they
         ! are always linted.
         if (module_reexports_imports(lowered, n_main)) then
-            deallocate (lines, lowered, seen)
             return
         end if
 
@@ -135,7 +169,6 @@ contains
         integer, intent(inout) :: n_lines
 
         character(len=1024) :: line
-        character(len=1024), allocatable :: bigger(:)
         integer :: u, iostat
 
         open (newunit=u, file=filename, status='old', iostat=iostat)
@@ -143,12 +176,8 @@ contains
         do
             read (u, '(a)', iostat=iostat) line
             if (iostat /= 0) exit
-            if (n_lines >= size(lines)) then
-                allocate (bigger(2*size(lines)))
-                bigger(1:n_lines) = lines(1:n_lines)
-                call move_alloc(bigger, lines)
-            end if
             n_lines = n_lines + 1
+            call reserve(lines, n_lines)
             lines(n_lines) = line
         end do
         close (u)
@@ -164,7 +193,7 @@ contains
         character(len=*), intent(in) :: filename
         character(len=1024), allocatable, intent(inout) :: lines(:)
         integer, intent(inout) :: n_lines
-        character(len=256), intent(inout) :: seen(:)
+        character(len=256), allocatable, intent(inout) :: seen(:)
         integer, intent(inout) :: n_seen
 
         character(len=1024) :: line, incpath, dir, search_dir
@@ -198,10 +227,9 @@ contains
                 i = i + 1
                 cycle
             end if
-            if (n_seen < size(seen)) then
-                n_seen = n_seen + 1
-                seen(n_seen) = incname
-            end if
+            n_seen = n_seen + 1
+            call reserve(seen, n_seen)
+            seen(n_seen) = incname
 
             search_dir = dir
             found = .false.
@@ -291,7 +319,7 @@ contains
         character(len=*), intent(in) :: filename
         integer, intent(in) :: line_no, n_lines
         character(len=1024), intent(in) :: lowered(n_lines)
-        type(lint_finding_t), intent(inout) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(inout) :: findings(:)
         integer, intent(inout) :: n_findings
 
         character(len=1024) :: line
@@ -314,19 +342,10 @@ contains
         do i = 1, n_syms
             call is_symbol_used(local_names(i), line_no, lowered, n_lines, used)
             if (.not. used) then
-                if (n_findings < MAX_FINDINGS) then
-                    n_findings = n_findings + 1
-                    findings(n_findings)%file = filename
-                    findings(n_findings)%line = line_no
-                    findings(n_findings)%module_name = mod_name
-                    findings(n_findings)%symbol = syms(i)
-                else if (.not. findings_truncated) then
-                    findings_truncated = .true.
-                    write (error_unit, '(a,i0,a)') 'fo: lint: more than ', &
-                        MAX_FINDINGS, ' unused imports in one pass; later '// &
-                        'findings are not reported (first dropped in '// &
-                        trim(filename)//')'
-                end if
+                n_findings = n_findings + 1
+                call reserve(findings, n_findings)
+                findings(n_findings) = lint_finding_t(filename, line_no, mod_name, &
+                    syms(i))
             end if
         end do
     end subroutine check_use_line
@@ -488,14 +507,13 @@ contains
         character(len=4), parameter :: suffixes(4) = &
             ['.f90', '.F90', '.f  ', '.F  ']
 
-        allocate (files(20000))
-        allocate (hits(20000))
+        call reserve(files, 0)
         n_files = 0
         do s = 1, size(suffixes)
             call fs_collect_files(dir, '', trim(suffixes(s)), '', hits, n_hits)
+            call reserve(files, n_files + n_hits)
             do i = 1, n_hits
                 if (skip_generated_source(dir, hits(i), .true.)) cycle
-                if (n_files >= size(files)) exit
                 n_files = n_files + 1
                 files(n_files) = hits(i)
             end do
@@ -516,7 +534,6 @@ contains
                 files(j + 1) = key
             end block
         end do
-        deallocate (hits)
     end subroutine collect_fortran_sources
 
     subroutine collect_dependency_sources(dir, files, n_files)
@@ -533,7 +550,7 @@ contains
         integer :: b, k, s, i, n_roots, n_hits, at
         logical :: ok
 
-        allocate (files(20000), roots(512), hits(20000))
+        call reserve(files, 0)
         n_files = 0
         do b = 1, size(bases)
             call fs_collect_git_checkouts(trim(dir)//'/'//trim(bases(b)), roots, &
@@ -548,9 +565,9 @@ contains
                 do s = 1, size(suffixes)
                     call fs_collect_files(trim(roots(k)), '', trim(suffixes(s)), '', &
                         hits, n_hits)
+                    call reserve(files, n_files + n_hits)
                     do i = 1, n_hits
                         if (index(hits(i)(len_trim(roots(k)) + 1:), '/build/') > 0) cycle
-                        if (n_files >= size(files)) exit
                         n_files = n_files + 1
                         files(n_files) = hits(i)
                     end do
@@ -606,7 +623,7 @@ contains
 
     subroutine lint_dir(dir, findings, n_findings)
         character(len=*), intent(in) :: dir
-        type(lint_finding_t), intent(out) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(out) :: findings(:)
         integer, intent(out) :: n_findings
 
         character(len=512), allocatable :: files(:)
@@ -620,7 +637,7 @@ contains
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: selected(:)
         integer, intent(in) :: n_selected
-        type(lint_finding_t), intent(out) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(out) :: findings(:)
         integer, intent(out) :: n_findings
 
         character(len=512), allocatable :: files(:), extra(:)
@@ -628,6 +645,7 @@ contains
         integer :: n_files, i, j, n_extra
 
         n_findings = 0
+        call reserve(findings, 0)
         call collect_fortran_sources(dir, files, n_files)
 
         ! Root module identity per file: the module it defines, or for a
@@ -722,18 +740,19 @@ contains
 
     subroutine lint_compiler(dir, warnings, n_warnings, selected)
         character(len=*), intent(in) :: dir
-        type(lint_warning_t), intent(out) :: warnings(MAX_WARNINGS)
+        type(lint_warning_t), allocatable, intent(out) :: warnings(:)
         integer, intent(out) :: n_warnings
         character(len=*), intent(in), optional :: selected(:)
 
         character(len=512) :: moddir
         character(len=512), allocatable :: files(:)
-        character(len=2048) :: mod_flags
+        character(len=:), allocatable :: mod_flags
         character(len=256) :: test_dir
         integer :: n_files, i, n_removed, k, local_n
         type(lint_warning_t), allocatable :: local_w(:)
 
         n_warnings = 0
+        call reserve(warnings, 0)
         call find_mod_include_flags(dir, mod_flags)
         call project_test_dir(dir, test_dir)
 
@@ -746,8 +765,7 @@ contains
         ! shadow build/fo/mod and break later builds with stale module interfaces.
         call make_tmpfile('fo_lint_mod', moddir)
         call fs_make_dir(trim(moddir))
-        if (len_trim(mod_flags) + len_trim(moddir) + 4 <= len(mod_flags)) &
-            mod_flags = trim(mod_flags)//' -J'//trim(moddir)
+        mod_flags = mod_flags//' -J'//trim(moddir)
 
         if (present(selected)) then
             n_files = size(selected)
@@ -763,7 +781,6 @@ contains
         ! section. process_run and make_tmpfile are async-signal-safe and OpenMP-safe,
         ! the same primitives the build's parallel compile uses.
         !$omp parallel default(shared) private(i, k, local_w, local_n)
-        allocate (local_w(MAX_FILE_WARN))
         !$omp do schedule(dynamic)
         do i = 1, n_files
             if (len_trim(files(i)) /= 0) then
@@ -774,17 +791,15 @@ contains
                 if (is_test_source(dir, files(i), test_dir)) &
                     call lint_file_testfail(trim(files(i)), local_w, local_n)
                 !$omp critical (lint_merge)
+                call reserve(warnings, n_warnings + local_n)
                 do k = 1, local_n
-                    if (n_warnings < MAX_WARNINGS) then
-                        n_warnings = n_warnings + 1
-                        warnings(n_warnings) = local_w(k)
-                    end if
+                    n_warnings = n_warnings + 1
+                    warnings(n_warnings) = local_w(k)
                 end do
                 !$omp end critical (lint_merge)
             end if
         end do
         !$omp end do
-        deallocate (local_w)
         !$omp end parallel
 
         call sort_warnings(warnings, n_warnings)
@@ -793,28 +808,26 @@ contains
 
     subroutine find_mod_include_flags(dir, flags)
         character(len=*), intent(in) :: dir
-        character(len=*), intent(out) :: flags
+        character(len=:), allocatable, intent(out) :: flags
 
         character(len=512), allocatable :: moddirs(:)
         integer :: n_moddirs, i
 
         flags = ''
-        allocate (moddirs(4096))
         call fs_collect_mod_dirs(trim(dir)//'/build', moddirs, n_moddirs)
         do i = 1, n_moddirs
             if (len_trim(moddirs(i)) == 0) cycle
-            if (len_trim(flags) + len_trim(moddirs(i)) + 4 > len(flags)) exit
-            flags = trim(flags)//' -I'//trim(moddirs(i))
+            flags = flags//' -I'//trim(moddirs(i))
         end do
-        deallocate (moddirs)
     end subroutine find_mod_include_flags
 
     subroutine lint_file_lengths(filepath, warnings, n_warnings)
         character(len=*), intent(in) :: filepath
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
         character(len=2048) :: line
+        character(len=64) :: message
         integer :: u, iostat, lineno, linelen
 
         open (newunit=u, file=trim(filepath), status='old', iostat=iostat)
@@ -832,14 +845,9 @@ contains
                     stripped = adjustl(line)
                     if (stripped(1:1) == '#') cycle
                 end block
-                if (n_warnings < size(warnings)) then
-                    n_warnings = n_warnings + 1
-                    warnings(n_warnings)%file = trim(filepath)
-                    warnings(n_warnings)%line = lineno
-                    warnings(n_warnings)%column = 133
-                    write (warnings(n_warnings)%message, '(a,i0,a)') &
-                        'line exceeds 132 characters (', linelen, ' chars)'
-                end if
+                write (message, '(a,i0,a)') 'line exceeds 132 characters (', linelen, &
+                    ' chars)'
+                call add_warning(warnings, n_warnings, filepath, lineno, 133, message)
             end if
         end do
         close (u)
@@ -847,7 +855,7 @@ contains
 
     subroutine lint_file_compiler(filepath, mod_flags, warnings, n_warnings)
         character(len=*), intent(in) :: filepath, mod_flags
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
         character(len=512) :: errfile
@@ -901,7 +909,7 @@ contains
 
     subroutine sort_warnings(warnings, n_warnings)
         !! Stable order by (file, line, column) so parallel collection still yields
-        !! deterministic output. Insertion sort: n_warnings is small (<= MAX).
+        !! deterministic output. Insertion sort: warnings are few.
         type(lint_warning_t), intent(inout) :: warnings(:)
         integer, intent(in) :: n_warnings
 
@@ -937,43 +945,33 @@ contains
     subroutine lint_file_shortcircuit(filepath, warnings, n_warnings)
         !! Append short-circuit-evaluation hazards found by the textual detector.
         character(len=*), intent(in) :: filepath
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
-        integer :: hit_line(MAX_FILE_WARN), n_hits, k
-        character(len=512) :: hit_msg(MAX_FILE_WARN)
+        integer, allocatable :: hit_line(:)
+        integer :: n_hits, k
+        character(len=512), allocatable :: hit_msg(:)
 
         n_hits = 0
-        call shortcircuit_scan_file(filepath, hit_line, hit_msg, n_hits, MAX_FILE_WARN)
+        call shortcircuit_scan_file(filepath, hit_line, hit_msg, n_hits)
         do k = 1, n_hits
-            if (n_warnings >= size(warnings)) exit
-            n_warnings = n_warnings + 1
-            warnings(n_warnings)%file = trim(filepath)
-            warnings(n_warnings)%line = hit_line(k)
-            warnings(n_warnings)%column = 0
-            warnings(n_warnings)%message = trim(hit_msg(k))
+            call add_warning(warnings, n_warnings, filepath, hit_line(k), 0, hit_msg(k))
         end do
     end subroutine lint_file_shortcircuit
 
     subroutine lint_file_testfail(filepath, warnings, n_warnings)
         !! Append the finding for a test program with no failure path.
         character(len=*), intent(in) :: filepath
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
-        integer :: hit_line(MAX_FILE_WARN), n_hits, k
-        character(len=512) :: hit_msg(MAX_FILE_WARN)
+        integer :: hit_line(1), n_hits
+        character(len=512) :: hit_msg(1)
 
         n_hits = 0
-        call testfail_scan_file(filepath, hit_line, hit_msg, n_hits, MAX_FILE_WARN)
-        do k = 1, n_hits
-            if (n_warnings >= size(warnings)) exit
-            n_warnings = n_warnings + 1
-            warnings(n_warnings)%file = trim(filepath)
-            warnings(n_warnings)%line = hit_line(k)
-            warnings(n_warnings)%column = 0
-            warnings(n_warnings)%message = trim(hit_msg(k))
-        end do
+        call testfail_scan_file(filepath, hit_line, hit_msg, n_hits, 1)
+        if (n_hits > 0) call add_warning(warnings, n_warnings, filepath, &
+            hit_line(1), 0, hit_msg(1))
     end subroutine lint_file_testfail
 
     subroutine lint_testfail_files(dir, selected, n_selected, warnings, n_warnings)
@@ -987,7 +985,7 @@ contains
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: selected(:)
         integer, intent(in) :: n_selected
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(out) :: n_warnings
 
         character(len=64) :: test_dir
@@ -995,6 +993,7 @@ contains
         logical :: already
 
         n_warnings = 0
+        call reserve(warnings, 0)
         call project_test_dir(dir, test_dir)
         do i = 1, n_selected
             if (len_trim(selected(i)) == 0) cycle
@@ -1067,7 +1066,7 @@ contains
         character(len=*), intent(in) :: line
         character(len=256), intent(inout) :: cur_file
         integer, intent(inout) :: cur_line, cur_col
-        type(lint_warning_t), intent(inout) :: warnings(:)
+        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
         character(len=1024) :: clean
@@ -1106,13 +1105,7 @@ contains
         if (index(clean, 'Fatal Error') > 0) return
         if (index(clean, 'stack-var-size') > 0) return
         if (len_trim(cur_file) == 0) return
-        if (n_warnings >= size(warnings)) return
-
-        n_warnings = n_warnings + 1
-        warnings(n_warnings)%file = trim(cur_file)
-        warnings(n_warnings)%line = cur_line
-        warnings(n_warnings)%column = cur_col
-        warnings(n_warnings)%message = trim(clean)
+        call add_warning(warnings, n_warnings, cur_file, cur_line, cur_col, clean)
     end subroutine parse_gfortran_warning
 
     function lint_all_json(findings, n_findings, warnings, n_warnings, &
@@ -1247,20 +1240,18 @@ contains
 
     subroutine lint_fix_dir(dir, n_removed, n_remaining)
         !! Remove unused imports in place across all sources under dir.
-        !! Each pass removes up to MAX_FINDINGS imports, so several passes clear
-        !! projects that exceed the per-pass cap. n_remaining is the count still
+        !! Passes repeat while they remove imports. n_remaining is the count still
         !! flagged after fixing (symbols the rewriter could not place, e.g. on a
         !! continuation line rather than the use line itself).
         character(len=*), intent(in) :: dir
         integer, intent(out) :: n_removed, n_remaining
 
         type(lint_finding_t), allocatable :: findings(:)
-        integer :: n_findings, pass, removed_this_pass
+        integer :: n_findings, removed_this_pass
 
         n_removed = 0
         n_remaining = 0
-        allocate (findings(MAX_FINDINGS))
-        do pass = 1, 200
+        do
             call lint_dir(dir, findings, n_findings)
             if (n_findings == 0) exit
             call apply_findings(findings, n_findings, removed_this_pass)
@@ -1269,7 +1260,6 @@ contains
         end do
         call lint_dir(dir, findings, n_findings)
         n_remaining = n_findings
-        deallocate (findings)
     end subroutine lint_fix_dir
 
     subroutine apply_findings(findings, n_findings, n_removed)

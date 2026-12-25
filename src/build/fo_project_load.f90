@@ -12,7 +12,7 @@ module fo_project_load
         json_to_string
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
     use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, &
-        resolve_dev_dep_srcs, MAX_RESOLVED
+        resolve_dev_dep_srcs
     use fo_fpm_config, only: DEP_PATH
     use fo_build_backend, only: backend_t, BACKEND_NATIVE, BACKEND_CMAKE, &
         cmake_configure, backend_test_names, backend_test_cases, backend_test, &
@@ -659,7 +659,6 @@ contains
         if (.not. ok) return
         inquire (file=trim(project_dir)//'/fpm.toml', exist=resolved)
         if (.not. resolved) return
-        allocate (deps(MAX_RESOLVED), devs(MAX_RESOLVED))
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         if (ierr /= 0) n_deps = 0
         call resolve_dev_dep_srcs(project_dir, devs, n_devs, ierr)
@@ -879,7 +878,6 @@ contains
             name = changed(k)%s(len(prefix) + 1:len(prefix) + slash - 1)
             if (any_path(done, name)) cycle
             call push_text(done, name)
-            allocate (found(20000))
             do s = 1, size(suffixes)
                 call fs_collect_files(project_dir//'/'//prefix//name, '', suffixes(s), &
                     '', found, n_found)
@@ -889,7 +887,6 @@ contains
                     call push_text(paths, trim(found(i)))
                 end do
             end do
-            deallocate (found)
         end do
     end subroutine add_dependency_sources
 
@@ -914,7 +911,6 @@ contains
             root = changed(k)%s(:at + 7 + finish + 2)
             if (any_path(done, root)) cycle
             call push_text(done, root)
-            allocate (found(20000))
             do s = 1, size(suffixes)
                 call fs_collect_files(project_dir//'/'//root, '', suffixes(s), '', &
                     found, n_found)
@@ -922,7 +918,6 @@ contains
                     call push_text(paths, trim(found(i)))
                 end do
             end do
-            deallocate (found)
         end do
     end subroutine add_fetchcontent_sources
 

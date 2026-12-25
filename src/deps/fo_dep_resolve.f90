@@ -12,13 +12,12 @@ module fo_dep_resolve
     use fo_fs, only: fs_native_path, fs_path_root_len, fs_is_windows, &
         fs_path_has_drive, fs_identity
     use, intrinsic :: iso_fortran_env, only: error_unit
+    use fo_reserve, only: grown_size
     implicit none
     private
-    public :: resolved_src_t, resolve_dep_srcs, resolve_dev_dep_srcs, MAX_RESOLVED
+    public :: resolved_src_t, resolve_dep_srcs, resolve_dev_dep_srcs
     public :: normalize_path, join_path
     public :: merge_dep_link_libs
-
-    integer, parameter :: MAX_RESOLVED = 256
 
     type :: resolved_src_t
         character(len=256) :: name = ''
@@ -35,12 +34,13 @@ contains
         !! Missing Git checkouts are counted; registry/config errors are explicit.
         !! out excludes the root project's own sources.
         character(len=*), intent(in) :: project_dir
-        type(resolved_src_t), intent(out) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(out) :: out(:)
         integer, intent(out) :: n_out, n_unresolved, ierr
 
         type(fpm_config_t), allocatable :: root_config
         character(len=512) :: root
 
+        allocate (out(0))
         n_out = 0
         n_unresolved = 0
         ierr = 0
@@ -58,7 +58,7 @@ contains
         !! resolve to the fpm bootstrapped layout build/dependencies/<name>.
         !! Each dev-dep's regular dependency closure is included for tests.
         character(len=*), intent(in) :: project_dir
-        type(resolved_src_t), intent(out) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(out) :: out(:)
         integer, intent(out) :: n_out, ierr
 
         type(fpm_config_t), allocatable :: cfg
@@ -66,6 +66,7 @@ contains
         integer :: i, k, kind, n_unresolved
         logical :: seen
 
+        allocate (out(0))
         n_out = 0
         ierr = 0
         call fpm_config_allocate(cfg)
@@ -132,7 +133,6 @@ contains
         type(fpm_config_t), allocatable :: dcfg
         integer :: n_deps, n_devs, n_unresolved, ierr, i, j
 
-        allocate (deps(MAX_RESOLVED), devs(MAX_RESOLVED))
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         if (ierr /= 0) n_deps = 0
         call resolve_dev_dep_srcs(project_dir, devs, n_devs, ierr)
@@ -166,7 +166,7 @@ contains
         !! shadowed by one is not counted again. Dev-dependency closures never
         !! walk the root's entries, so there the shadowed edge is the one count.
         character(len=*), intent(in) :: dir
-        type(resolved_src_t), intent(inout) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(inout) :: out(:)
         integer, intent(inout) :: n_out, n_unresolved
         integer, intent(out) :: ierr
         integer, intent(in) :: depth
@@ -257,7 +257,7 @@ contains
 
     subroutine record_dep_src(name, dep_dir, out, n_out, kind, ierr)
         character(len=*), intent(in) :: name, dep_dir
-        type(resolved_src_t), intent(inout) :: out(MAX_RESOLVED)
+        type(resolved_src_t), allocatable, intent(inout) :: out(:)
         integer, intent(inout) :: n_out
         integer, intent(in), optional :: kind
         integer, intent(out) :: ierr
@@ -267,12 +267,6 @@ contains
         character(len=512) :: src
 
         ierr = 0
-        if (n_out >= MAX_RESOLVED) then
-            write (error_unit, '(a)') 'fo: dependency closure exceeds '// &
-                'maximum of '//itoa(MAX_RESOLVED)//' entries'
-            ierr = 1
-            return
-        end if
         call fpm_config_allocate(dcfg)
         call fpm_config_parse(dep_dir, dcfg, derr)
         ierr = derr
@@ -297,6 +291,7 @@ contains
             src = trim(dep_dir)//'/src'
         end if
         n_out = n_out + 1
+        call reserve_sources(out, n_out)
         out(n_out)%name = trim(name)
         out(n_out)%dir = trim(dep_dir)
         out(n_out)%src_dir = trim(src)
@@ -304,11 +299,16 @@ contains
         if (present(kind)) out(n_out)%kind = kind
     end subroutine record_dep_src
 
-    function itoa(value) result(text)
-        integer, intent(in) :: value
-        character(len=16) :: text
-        write (text, '(i0)') value
-    end function itoa
+    subroutine reserve_sources(list, needed)
+        type(resolved_src_t), allocatable, intent(inout) :: list(:)
+        integer, intent(in) :: needed
+        type(resolved_src_t), allocatable :: grown(:)
+
+        if (needed <= size(list)) return
+        allocate (grown(grown_size(size(list), needed)))
+        grown(:size(list)) = list
+        call move_alloc(grown, list)
+    end subroutine reserve_sources
 
     subroutine resolve_path_dep(base, rel, out)
         character(len=*), intent(in) :: base, rel

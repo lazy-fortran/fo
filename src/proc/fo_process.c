@@ -300,6 +300,16 @@ int fo_c_has_fortran_source_ext(const char *path) {
     return 0;
 }
 
+/* A directory with a CMake cache is a build tree, whatever its name: its
+   sources are generated or preprocessed copies. */
+static int is_cmake_build_tree(const char *path) {
+    char cache[FO_SCAN_PATH_CAPACITY];
+    struct stat st;
+
+    return join_scan_path(cache, sizeof(cache), path, "CMakeCache.txt") == 0 &&
+           stat(cache, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static int scan_sources_recursive(const char *dir, struct path_list *list,
                                   struct scan_directory_set *visited,
                                   int required, int is_proj_root, int depth) {
@@ -353,6 +363,7 @@ static int scan_sources_recursive(const char *dir, struct path_list *list,
                 return 1;
             }
             if (depth >= 0 && nested_project) continue;
+            if (is_cmake_build_tree(path)) continue;
             if (scan_sources_recursive(path, list, visited, 0, is_proj_root,
                                        depth + 1) != 0) {
                 closedir(handle);

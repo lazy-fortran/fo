@@ -5,7 +5,7 @@ module fo_cmake_native
     use fo_cmake_context, only: cmake_context_t
     use fo_gfortran_build, only: native_compile_units, native_link_target, &
            native_archive_target, make_obj_path, native_run_test, write_test_result_line
-    use fo_scan, only: scan_unit_t, scan_file, MAX_UNITS
+    use fo_scan, only: scan_unit_t, scan_file
     use fo_fs, only: fs_make_dir, fs_write_text
     implicit none
     private
@@ -94,10 +94,6 @@ contains
                     if (trim(units(k)%filename) == source) duplicate = .true.
                 end do
                 if (duplicate) cycle
-                if (size(units) >= MAX_UNITS) then
-                    plan%error = 'native CMake: declared source capacity exceeded'
-                    exit
-                end if
                 if (len(source) > 512 .or. len(compile_flags) > 4096) then
                     plan%error = 'native CMake: source or flag capacity exceeded'
                     exit

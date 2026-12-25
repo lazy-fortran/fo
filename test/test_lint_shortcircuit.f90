@@ -279,7 +279,9 @@ contains
         integer, intent(out) :: flagged(:)
         integer, intent(out) :: n_flag
 
-        character(len=512) :: path, msgs(64)
+        character(len=512) :: path
+        character(len=512), allocatable :: msgs(:)
+        integer, allocatable :: lines_no(:)
         integer :: u, i
 
         call make_tmpfile('fo_sc', path)
@@ -290,7 +292,9 @@ contains
         close (u)
 
         n_flag = 0
-        call shortcircuit_scan_file(trim(path), flagged, msgs, n_flag, 64)
+        call shortcircuit_scan_file(trim(path), lines_no, msgs, n_flag)
+        n_flag = min(n_flag, size(flagged))
+        if (n_flag > 0) flagged(:n_flag) = lines_no(:n_flag)
         call delete_tmpfile(path)
     end subroutine scan_lines
 

@@ -40,7 +40,7 @@ module fo_fpm_model
     use fo_build_tree, only: native_output_dir
     use fo_dep_update, only: dep_acquire_sources
     use fo_dep_resolve, only: resolved_src_t, resolve_dep_srcs, &
-        resolve_dev_dep_srcs, MAX_RESOLVED
+        resolve_dev_dep_srcs
     use fo_gfortran_build, only: scan_project_test_units, scan_project_app_units, &
         gfortran_app_source_name, gfortran_test_source_name, &
         test_source_eligible, scanned_dispatcher_available, &
@@ -154,7 +154,6 @@ contains
                 return
             end if
         end if
-        allocate (deps(MAX_RESOLVED), devs(MAX_RESOLVED))
         call resolve_dep_srcs(project_dir, deps, n_deps, n_unresolved, ierr)
         if (ierr /= 0) then
             message = 'cannot resolve dependencies'

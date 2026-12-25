@@ -85,7 +85,8 @@ contains
         type(compiler_dialect_t) :: dialect
         character(len=512) :: compiler, object_path
         type(string_list_t) :: invocation
-        character(len=512) :: module_dirs(64), dependency_module_dir
+        character(len=512), allocatable :: module_dirs(:)
+        character(len=512) :: dependency_module_dir
         character(len=256) :: source
         integer :: i, status, exitcode, n_module_dirs
         logical :: module_exists

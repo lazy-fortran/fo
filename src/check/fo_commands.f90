@@ -4,8 +4,8 @@ module fo_commands
     !! prints them and the MCP server wraps them. Nothing here writes to a
     !! stream, and every text is a deferred-length string, so output is never
     !! truncated by a buffer.
-    use fo_scan, only: scan_unit_t, scan_dir, MAX_UNITS, MAX_PATH
-    use fx_dag, only: dag_t, dag_to_dot, MAX_NODES
+    use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
+    use fx_dag, only: dag_t, dag_to_dot
     use fo_dag_bridge, only: build_dag_from_units
     use fo_build_backend, only: backend_t, detect_backend, backend_clean, &
         BACKEND_NONE, BACKEND_NATIVE, BACKEND_CMAKE
@@ -20,8 +20,7 @@ module fo_commands
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_finding_t, lint_warning_t, lint_files, lint_compiler, &
         lint_dedup_warnings, collect_fortran_sources, lint_all_json, lint_fix_dir, &
-        collect_dependency_sources, &
-        MAX_FINDINGS, MAX_WARNINGS
+        collect_dependency_sources
     use fo_lint_deep, only: lint_deep_run
     use fo_progress, only: progress_suppress
     use fo_project_load, only: project_has_model, project_affected
@@ -89,7 +88,6 @@ contains
         character(len=:), allocatable :: dot_out
         integer :: n_units, ierr, i, j
 
-        allocate (units(MAX_UNITS))
         err_text = ''
         b = detect_backend(trim(dir))
         call scan_dir(scan_root_of(dir, b), units, n_units, ierr)
@@ -142,7 +140,6 @@ contains
             text = trim(cap_text)//LF
             return
         end if
-        allocate (units(MAX_UNITS))
         b = detect_backend(trim(dir))
         call out%clear()
         select case (b%kind)
@@ -173,8 +170,8 @@ contains
         integer, intent(out) :: exitcode
 
         type(dag_t) :: dag
-        integer :: changed_ids(MAX_NODES), n_changed
-        integer :: affected_ids(MAX_NODES), n_affected
+        integer, allocatable :: changed_ids(:), affected_ids(:)
+        integer :: n_changed, n_affected
         integer :: n_cached, ierr, i
         character(len=MAX_PATH), allocatable :: filenames(:)
         type(backend_t) :: b
@@ -185,7 +182,6 @@ contains
         type(builder_t) :: out
         character(len=:), allocatable :: message
 
-        allocate (filenames(MAX_NODES))
         err_text = ''
         call fo_changed_modules(trim(dir), dag, changed_ids, n_changed, &
             affected_ids, n_affected, n_cached, ierr, filenames=filenames)
@@ -439,7 +435,6 @@ contains
         character(len=16) :: kind
 
         had_error = .false.
-        allocate (units(MAX_UNITS))
         call scan_dir(dir, units, n_units, ierr)
         if (ierr /= 0 .or. n_units < 1) return
         allocate (diags(64))
@@ -520,7 +515,6 @@ contains
             return
         end if
 
-        allocate (findings(MAX_FINDINGS), warnings(MAX_WARNINGS))
         call collect_fortran_sources(root, files, n_files)
         allocate (wanted(n_files))
         wanted = size(sources) == 0

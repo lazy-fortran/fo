@@ -1,7 +1,7 @@
 program test_lint_testfail
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
     use fo_lint_testfail, only: testfail_scan_file
-    use fo_lint, only: lint_warning_t, lint_compiler, MAX_WARNINGS
+    use fo_lint, only: lint_warning_t, lint_compiler
     use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_fs, only: fs_make_dir, fs_remove_tree
     implicit none
@@ -470,7 +470,6 @@ contains
         character(len=512) :: root
         integer :: n_warnings, u, n_hits_test, n_hits_app
 
-        allocate (warnings(MAX_WARNINGS))
         call make_tmpfile('fo_testfail_proj', root)
         call fs_make_dir(trim(root))
         call fs_make_dir(trim(root)//'/test')

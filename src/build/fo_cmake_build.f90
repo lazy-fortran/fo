@@ -24,7 +24,7 @@ module fo_cmake_build
     use fo_cmake_model, only: cmake_plan_t, cmake_target_t, cmake_group_t, &
         cmake_plan_load, cmake_split_fragment
     use fo_scan, only: scan_unit_t, scan_file_preprocessed, scan_file_regex, &
-        MAX_UNITS, scan_file_cached
+        scan_file_cached
     use fo_gfortran_build, only: native_action_t, native_compile_actions, &
         native_link_exact, native_archive_target, make_obj_path
     use fo_compiler_dialect, only: compiler_dialect, compiler_dialect_t
@@ -884,11 +884,6 @@ contains
         do t = 1, size(route%plan%targets)
             if (route%mode(t) == MODE_NATIVE) n = n + size(route%actions(t)%a)
         end do
-        if (n > MAX_UNITS) then
-            call native_failure(log_file, 'declared source capacity exceeded')
-            exitcode = 1
-            return
-        end if
         allocate (units(n), actions(n), unit_files(n), unit_commands(n))
         ntab = 64
         do while (ntab < 4*n)

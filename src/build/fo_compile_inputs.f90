@@ -427,13 +427,12 @@ contains
         digest = ''
         record = ''
         suffixes = [character(len=5) :: '.mod', '.smod']
-        allocate (files(1024))
         do k = 1, size(suffixes)
             call fs_collect_files(dir, '', trim(suffixes(k)), '', files, n, &
                 recursive=.false., ierr=ierr)
-            ! More module files than fit: no digest can stand for them.
+            ! No digest can stand for files that cannot be listed.
             if (ierr /= 0) record = record//'unlisted '//trim(suffixes(k))//nl
-            do i = 1, min(n, size(files))
+            do i = 1, n
                 if (len_trim(files(i)) == 0) cycle
                 call cache_file_digest(trim(files(i)), content)
                 record = record//trim(files(i)(index(files(i), '/', back=.true.) + 1:))// &

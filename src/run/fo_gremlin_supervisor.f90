@@ -52,7 +52,6 @@ module fo_gremlin_supervisor
     use fo_process, only: argv_push, process_scope_t, &
         process_scope_begin, process_scope_end
     use fo_util, only: int_text
-    use fx_dag, only: MAX_NODES
     use fortstd_json_build, only: json_builder_t, json_new, &
         array_open => json_array_start, array_close => json_array_end
     implicit none
@@ -684,7 +683,7 @@ contains
         type(backend_t) :: backend
         type(exec_job_t) :: job
         character(len=PATH_LEN) :: message, log_file, build_log, driver_state_dir, detail
-        character(len=NAME_LEN) :: selected(MAX_NODES)
+        character(len=NAME_LEN), allocatable :: selected(:)
         character(len=HASH_LEN) :: identity
         character(len=16) :: outcome
         character(len=GREMLIN_STATE_TEXT_MAX) :: status_text
@@ -826,8 +825,7 @@ contains
             end if
         end if
         selection_request = request
-        selection_request%targets = ''
-        selection_request%targets(1) = request%case_id
+        selection_request%targets = [request%case_id]
         selection_request%n_targets = 1
         selection_request%random_count = 0
         call discover_campaign(generation, session, selection_request, selected, &

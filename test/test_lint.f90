@@ -1,6 +1,6 @@
 program test_lint
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
-    use fo_lint, only: lint_finding_t, lint_file, lint_files, lint_dir, MAX_FINDINGS
+    use fo_lint, only: lint_finding_t, lint_file, lint_files, lint_dir
     use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_fs, only: fs_make_dir, fs_remove_tree
     implicit none
@@ -31,7 +31,7 @@ program test_lint
 contains
 
     subroutine test_lint_files_checks_only_selected_sources()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         character(len=512) :: selected(1), dir, clean_file, legacy_file
         integer :: n_findings, u
 
@@ -69,7 +69,7 @@ contains
     subroutine test_import_used_late_in_large_submodule()
         ! A module plus its submodules may exceed the initial scan buffer; an
         ! import used only past that point must still count as used.
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         character(len=512) :: selected(1), dir, parent_file, child_file
         integer :: n_findings, u, i
 
@@ -121,7 +121,7 @@ contains
     end subroutine assert
 
     subroutine test_symbol_used_after_prefixed_occurrence()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(8)
 
@@ -141,7 +141,7 @@ contains
     end subroutine test_symbol_used_after_prefixed_occurrence
 
     subroutine test_kind_suffix_counts_as_use()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(6)
 
@@ -158,7 +158,7 @@ contains
     end subroutine test_kind_suffix_counts_as_use
 
     subroutine test_use_prefixed_symbol_assignment_counts_as_use()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(8)
 
@@ -178,7 +178,7 @@ contains
     end subroutine test_use_prefixed_symbol_assignment_counts_as_use
 
     subroutine test_unused_import_still_reported()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(6)
 
@@ -199,7 +199,7 @@ contains
     end subroutine test_unused_import_still_reported
 
     subroutine test_operator_import_usage()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(10)
 
@@ -223,7 +223,7 @@ contains
     end subroutine test_operator_import_usage
 
     subroutine test_intrinsic_operator_between_operands()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings
         character(len=1024) :: lines(8)
 
@@ -243,7 +243,7 @@ contains
     end subroutine test_intrinsic_operator_between_operands
 
     subroutine test_symbol_used_only_in_include()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u, slash
         character(len=512) :: main_path, inc_path, inc_base
 
@@ -279,7 +279,7 @@ contains
     end subroutine test_symbol_used_only_in_include
 
     subroutine test_symbol_used_only_in_cpp_include_macro()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u
         character(len=512) :: root, main_path, inc_path
 
@@ -315,7 +315,7 @@ contains
     subroutine test_symbol_used_only_in_nested_include()
         !! main includes frag1, frag1 includes frag2, and the import is used only
         !! in frag2. Include expansion must be transitive to see it.
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u, slash
         character(len=512) :: main_path, f1_path, f2_path, f1_base, f2_base
 
@@ -359,7 +359,7 @@ contains
     end subroutine test_symbol_used_only_in_nested_include
 
     subroutine test_lint_dir_skips_nested_build_tree()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u
         character(len=512) :: root, src_dir, build_dir
 
@@ -393,7 +393,7 @@ contains
     end subroutine test_lint_dir_skips_nested_build_tree
 
     subroutine test_lint_dir_skips_skbuild_tree()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u
         character(len=512) :: root, generated_dir
 
@@ -417,7 +417,7 @@ contains
     end subroutine test_lint_dir_skips_skbuild_tree
 
     subroutine test_lint_dir_skips_cmake_generated_sources()
-        type(lint_finding_t) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable :: findings(:)
         integer :: n_findings, u
         character(len=512) :: root, src_dir, cmake_dir
 
@@ -455,7 +455,7 @@ contains
         character(len=*), intent(in) :: prefix
         character(len=1024), intent(in) :: lines(:)
         integer, intent(in) :: n_lines
-        type(lint_finding_t), intent(out) :: findings(MAX_FINDINGS)
+        type(lint_finding_t), allocatable, intent(out) :: findings(:)
         integer, intent(out) :: n_findings
 
         character(len=512) :: path

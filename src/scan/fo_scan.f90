@@ -3,7 +3,7 @@ module fo_scan
     use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_process, only: process_scan_sources, process_run_argv_logged, argv_push, &
         process_self_executable
-    use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_UNITS, MAX_DEPS
+    use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_DEPS
     use fo_scan_lines, only: line_scan_t, scan_source_lines
     use fo_scan_cache, only: scan_cache_load, scan_cache_load_trusted, &
         scan_cache_save
@@ -22,7 +22,7 @@ module fo_scan
         scan_dir_cached
     public :: scan_shard_main, prefetch_scan_cache, prefetch_scan_dirs
     public :: is_slow_test, source_defines_module, scan_provides_name
-    public :: MAX_NAME, MAX_PATH, MAX_UNITS, scan_file_parse_count
+    public :: MAX_NAME, MAX_PATH, scan_file_parse_count
     public :: scan_file_lines, scan_file_ast
 
     integer, save :: parsed_files = 0
@@ -258,19 +258,20 @@ contains
     logical function failed_scan_cached(key, remember) result(hit)
         character(len=*), intent(in) :: key
         logical, intent(in) :: remember
+        integer, parameter :: SLOTS = 8192
         integer :: slot, probe
 
         ! Failed facts remain conservative and expire with this parser process.
         hit = .false.
         !$omp critical (fo_failed_scan_cache)
         ! The table exists only once a scan has failed.
-        if (remember .and. .not. allocated(failed_scans)) allocate (failed_scans(MAX_UNITS))
+        if (remember .and. .not. allocated(failed_scans)) allocate (failed_scans(SLOTS))
         if (allocated(failed_scans)) then
-            slot = int(modulo(fnv1a_string(key), int(MAX_UNITS, int64))) + 1
+            slot = int(modulo(fnv1a_string(key), int(SLOTS, int64))) + 1
             do probe = 1, 16
                 if (.not. allocated(failed_scans(slot)%s)) exit
                 if (failed_scans(slot)%s == key .or. probe == 16) exit
-                slot = mod(slot, MAX_UNITS) + 1
+                slot = mod(slot, SLOTS) + 1
             end do
             if (allocated(failed_scans(slot)%s)) hit = failed_scans(slot)%s == key
             if (remember .and. .not. hit) failed_scans(slot)%s = key
@@ -702,12 +703,6 @@ contains
                 ierr = 1
             end if
         end do
-        if (n_files > MAX_UNITS) then
-            write (error_unit, '(a,i0,a,i0,a)') 'fo: ', n_files, &
-                ' source files exceed the supported maximum of ', MAX_UNITS, &
-                ' under '//trim(dirname)
-            ierr = 1
-        end if
         if (ierr /= 0) then
             close (funit)
             call delete_tmpfile(tmpfile)

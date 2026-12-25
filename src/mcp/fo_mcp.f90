@@ -37,7 +37,8 @@ module fo_mcp
     private
     public :: mcp_serve
 
-    integer, parameter :: MAX_LINE = 32768
+    !! Bound of one request. mcp_read_message reports a longer one as TOO_LARGE.
+    integer, parameter :: MAX_LINE = 32768, TOO_LARGE = -2
     integer, parameter :: CANCEL_RETRY_INITIAL_DELAY_MS = 100
     !! How soon an idle server notices a reinstalled fo.
     integer, parameter :: IDLE_POLL_MS = 2000
@@ -110,6 +111,11 @@ contains
                 ! The client stops writing but may still read: answer as shutdown does.
                 call deferred_settle(async_state, framing)
                 exit
+            end if
+            if (read_status == TOO_LARGE) then
+                write (method, '(a,i0,a)') 'request exceeds ', MAX_LINE, ' bytes'
+                call rpc_error('null', -32600, trim(method), response)
+                call mcp_send_response(response, framing)
             end if
             if (read_status /= 0) cycle
             if (len_trim(line) == 0) cycle

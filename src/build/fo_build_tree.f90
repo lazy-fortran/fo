@@ -10,6 +10,7 @@ module fo_build_tree
     !! shared: they are restored from the content-addressed cache on a switch.
     use fo_cache, only: cache_digest, HASH_LEN
     use fo_fs, only: fs_collect_files, fs_make_dir, fs_write_text
+    use fo_reserve, only: reserve
     implicit none
     private
 
@@ -97,9 +98,9 @@ contains
         !! Requested-flag sets, other than request_flags, whose tree holds an
         !! executable named target. The default tree is labelled ''.
         character(len=*), intent(in) :: project_dir, request_flags, target
-        character(len=*), intent(out) :: labels(:)
+        character(len=*), allocatable, intent(inout) :: labels(:)
         integer, intent(out) :: n_labels
-        character(len=1024) :: found(256)
+        character(len=1024), allocatable :: found(:)
         character(len=:), allocatable :: profiles, own, dir
         integer :: i, n_found, cut
         logical :: exists
@@ -108,8 +109,9 @@ contains
         if (len_trim(request_flags) > 0) then
             inquire (file=trim(project_dir)//'/build/fo/bin/'//trim(target), &
                 exist=exists)
-            if (exists .and. size(labels) > 0) then
+            if (exists) then
                 n_labels = 1
+                call reserve(labels, n_labels)
                 labels(1) = ''
             end if
         end if
@@ -118,7 +120,6 @@ contains
         call fs_collect_files(native_profiles_dir(project_dir), trim(target), &
             trim(target), '', found, n_found)
         do i = 1, n_found
-            if (n_labels >= size(labels)) exit
             if (index(found(i), profiles) /= 1) cycle
             if (trim(found(i)) == own) cycle
             dir = trim(found(i)(len(profiles) + 1:))
@@ -126,6 +127,7 @@ contains
             if (cut <= 1) cycle
             if (dir(cut:) /= '/bin/'//trim(target)) cycle
             n_labels = n_labels + 1
+            call reserve(labels, n_labels)
             labels(n_labels) = read_recorded_flags(profiles//dir(:cut - 1))
         end do
     end subroutine native_other_builds

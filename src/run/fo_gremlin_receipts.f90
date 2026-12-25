@@ -25,7 +25,7 @@ module fo_gremlin_receipts
     use fo_gremlin_state, only: gremlin_session_t, gremlin_session_state_dir
     use fo_project_model, only: model_find_case
     use fo_json_object, only: json_value_raw, json_object_member
-    use fx_dag, only: MAX_NODES
+    use fo_reserve, only: reserve
     use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_key, json_value_string, json_key_string, json_key_int, &
         json_key_bool, json_to_string, array_open => json_array_start, &
@@ -126,9 +126,8 @@ contains
         character(len=HASH_LEN) :: active_id, candidate_id, receipt_generation
         character(len=NAME_LEN) :: status_name, case_id, raw, receipt_session
         character(len=PATH_LEN) :: journal_path, session_journal_path, campaign_state_dir
-        character(len=NAME_LEN) :: gate_cases(MAX_NODES)
-        character(len=NAME_LEN) :: gate_success_cases(MAX_NODES)
-        character(len=16) :: gate_success_status(MAX_NODES)
+        character(len=NAME_LEN), allocatable :: gate_cases(:), gate_success_cases(:)
+        character(len=16), allocatable :: gate_success_status(:)
         integer :: i, j, ios, gate_count, gate_success_count, journal_index, at
         integer :: receipt_epoch
         logical :: build_passed, gate_failure
@@ -211,9 +210,9 @@ contains
 
         build_passed = .false.
         gate_failure = .false.
-        gate_cases = ''
-        gate_success_cases = ''
-        gate_success_status = ''
+        call reserve(gate_cases, 0)
+        call reserve(gate_success_cases, 0)
+        call reserve(gate_success_status, 0)
         gate_count = 0
         gate_success_count = 0
         if (.not. allocated(session%project_key) .or. &
@@ -278,9 +277,9 @@ contains
                 if (.not. gate_receipt_matches(records(i)%json, active_id, &
                     input%requirement_digest, case_id, status_name)) cycle
                 if (len_trim(case_id) == 0) cycle
-                if (.not. any(gate_cases(:gate_count) == trim(case_id)) .and. &
-                    gate_count < size(gate_cases)) then
+                if (.not. any(gate_cases(:gate_count) == trim(case_id))) then
                     gate_count = gate_count + 1
+                    call reserve(gate_cases, gate_count)
                     gate_cases(gate_count) = trim(case_id)
                 end if
                 if (trim(status_name) /= 'PASS' .and. &
@@ -290,8 +289,9 @@ contains
                     if (gate_success_cases(j) == trim(case_id)) at = j
                 end do
                 if (at == 0) then
-                    if (gate_success_count == size(gate_cases)) cycle
                     gate_success_count = gate_success_count + 1
+                    call reserve(gate_success_cases, gate_success_count)
+                    call reserve(gate_success_status, gate_success_count)
                     at = gate_success_count
                     gate_success_cases(at) = trim(case_id)
                 end if

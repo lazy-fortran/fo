@@ -8,6 +8,7 @@ module fo_lint_shortcircuit
     !! only when the guard and the protected access name the SAME variable, so
     !! `len(a) > 0 .and. n < size(b)` (independent operands) is left alone.
     use fo_lint_lex, only: lex_read_logical_line, is_ident_char, boundary_before
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: shortcircuit_scan_file
@@ -16,13 +17,12 @@ module fo_lint_shortcircuit
 
 contains
 
-    subroutine shortcircuit_scan_file(filepath, lines_no, msgs, n, cap)
+    subroutine shortcircuit_scan_file(filepath, lines_no, msgs, n)
         !! Scan one Fortran source, appending one (line, message) per hazard.
         character(len=*), intent(in) :: filepath
-        integer, intent(inout) :: lines_no(:)
-        character(len=*), intent(inout) :: msgs(:)
+        integer, allocatable, intent(inout) :: lines_no(:)
+        character(len=512), allocatable, intent(inout) :: msgs(:)
         integer, intent(inout) :: n
-        integer, intent(in) :: cap
 
         character(len=MAXLEN) :: logical_buf
         integer :: u, iostat, phys_no, start_line
@@ -34,31 +34,30 @@ contains
         do
             call lex_read_logical_line(u, logical_buf, start_line, phys_no, iostat)
             if (iostat /= 0) exit
-            call scan_logical(logical_buf, start_line, lines_no, msgs, n, cap)
+            call scan_logical(logical_buf, start_line, lines_no, msgs, n)
         end do
         close (u)
     end subroutine shortcircuit_scan_file
 
-    subroutine scan_logical(code, start_line, lines_no, msgs, n, cap)
+    subroutine scan_logical(code, start_line, lines_no, msgs, n)
         !! Scan a joined logical line. In a one-line `if (cond) action` the
         !! condition guards the action as a statement, not as an operand, so
         !! `if (present(x)) ok = ok .and. f(x)` is sound: the condition and the
         !! action are scanned separately.
         character(len=*), intent(in) :: code
         integer, intent(in) :: start_line
-        integer, intent(inout) :: lines_no(:)
-        character(len=*), intent(inout) :: msgs(:)
+        integer, allocatable, intent(inout) :: lines_no(:)
+        character(len=512), allocatable, intent(inout) :: msgs(:)
         integer, intent(inout) :: n
-        integer, intent(in) :: cap
 
         integer :: cond_end
 
         cond_end = one_line_if_condition_end(code)
         if (cond_end > 0) then
-            call scan_text(code(:cond_end), start_line, lines_no, msgs, n, cap)
-            call scan_text(code(cond_end + 1:), start_line, lines_no, msgs, n, cap)
+            call scan_text(code(:cond_end), start_line, lines_no, msgs, n)
+            call scan_text(code(cond_end + 1:), start_line, lines_no, msgs, n)
         else
-            call scan_text(code, start_line, lines_no, msgs, n, cap)
+            call scan_text(code, start_line, lines_no, msgs, n)
         end if
     end subroutine scan_logical
 
@@ -98,16 +97,15 @@ contains
         cond_end = i
     end function one_line_if_condition_end
 
-    subroutine scan_text(code, start_line, lines_no, msgs, n, cap)
+    subroutine scan_text(code, start_line, lines_no, msgs, n)
         !! Walk statement text; for every .and./.or. pair the operand to
         !! its left is the guard candidate and the operand to its right the
         !! protected access.
         character(len=*), intent(in) :: code
         integer, intent(in) :: start_line
-        integer, intent(inout) :: lines_no(:)
-        character(len=*), intent(inout) :: msgs(:)
+        integer, allocatable, intent(inout) :: lines_no(:)
+        character(len=512), allocatable, intent(inout) :: msgs(:)
         integer, intent(inout) :: n
-        integer, intent(in) :: cap
 
         character(len=MAXLEN) :: left, right
         character(len=128) :: var, kind
@@ -123,7 +121,7 @@ contains
                 call extract_left(code, i - 1, left)
                 call extract_right(code, i + ol, L, right)
                 call analyze_pair(left, right, hazard, var, kind)
-                if (hazard) call record(start_line, var, kind, lines_no, msgs, n, cap)
+                if (hazard) call record(start_line, var, kind, lines_no, msgs, n)
                 i = i + ol
             else
                 i = i + 1
@@ -131,16 +129,16 @@ contains
         end do
     end subroutine scan_text
 
-    subroutine record(line_no, var, kind, lines_no, msgs, n, cap)
+    subroutine record(line_no, var, kind, lines_no, msgs, n)
         integer, intent(in) :: line_no
         character(len=*), intent(in) :: var, kind
-        integer, intent(inout) :: lines_no(:)
-        character(len=*), intent(inout) :: msgs(:)
+        integer, allocatable, intent(inout) :: lines_no(:)
+        character(len=512), allocatable, intent(inout) :: msgs(:)
         integer, intent(inout) :: n
-        integer, intent(in) :: cap
 
-        if (n >= cap) return
         n = n + 1
+        call reserve(lines_no, n)
+        call reserve(msgs, n)
         lines_no(n) = line_no
         msgs(n) = "short-circuit reliance: "//trim(kind)//" guard on '"// &
             trim(var)//"' may not protect its use ("// &

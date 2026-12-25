@@ -10,6 +10,7 @@ module fo_install
     use fo_process, only: process_getpid
     use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: install_native_executables
@@ -24,18 +25,18 @@ contains
 
         type(fpm_config_t) :: config
         type(scan_unit_t), allocatable :: units(:)
-        character(len=128) :: names(256)
+        character(len=128), allocatable :: names(:)
         character(len=512) :: stage, source, target
         character(len=512) :: log_path
         character(len=32) :: line_text
         type(diagnostic_t) :: diag
         character(len=32) :: pid_text
         character(len=128) :: name
-        character(len=512) :: prefix_files(256)
         character(len=:), allocatable :: release_flags, bin_dir
         integer :: ierr, n_units, n_names, i, build_status, pid, attempt, stage_rc
         integer :: cleanup_rc
-        logical :: exists, had_previous(256), published(256), rollback_ok
+        logical :: exists, rollback_ok
+        logical, allocatable :: had_previous(:), published(:)
 
         message = ''
         exitcode = 1
@@ -61,6 +62,7 @@ contains
             return
         end if
         n_names = 0
+        call reserve(names, 0)
         do i = 1, n_units
             if (.not. units(i)%is_program .or. units(i)%is_test) cycle
             name = gfortran_app_source_name(config, units(i)%filename)
@@ -70,11 +72,8 @@ contains
                 return
             end if
             if (name_in_list(names, n_names, trim(name))) cycle
-            if (n_names == size(names)) then
-                message = 'fo install: too many executable targets'
-                return
-            end if
             n_names = n_names + 1
+            call reserve(names, n_names)
             names(n_names) = name
         end do
         if (n_names == 0) then
@@ -117,8 +116,8 @@ contains
         end if
         call fs_make_dir(trim(stage)//'/incoming')
         call fs_make_dir(trim(stage)//'/previous')
-        had_previous = .false.
-        published = .false.
+        call reserve(had_previous, n_names)
+        call reserve(published, n_names)
         bin_dir = native_output_dir(backend%project_dir, release_flags, 'bin')
         do i = 1, n_names
             source = trim(bin_dir)//'/'//trim(names(i))
@@ -137,7 +136,7 @@ contains
             inquire (file=trim(target), exist=exists)
             if (exists) then
                 if (.not. regular_prefix_file(trim(prefix)//'/bin', &
-                        trim(names(i)), prefix_files)) then
+                        trim(names(i)))) then
                     call fs_remove_tree(trim(stage), cleanup_rc)
                     message = 'fo install: non-regular prefix entry: '//trim(target)
                     if (cleanup_rc /= 0) message = trim(message)// &
@@ -255,10 +254,11 @@ contains
         end if
     end function unsupported_install_description
 
-    logical function regular_prefix_file(bin_dir, name, files)
+    logical function regular_prefix_file(bin_dir, name)
         character(len=*), intent(in) :: bin_dir, name
-        character(len=*), intent(out) :: files(:)
+        character(len=512), allocatable :: files(:)
         integer :: count, i
+
         call fs_collect_files(bin_dir, name, '', '', files, count, recursive=.false.)
         regular_prefix_file = .false.
         do i = 1, count

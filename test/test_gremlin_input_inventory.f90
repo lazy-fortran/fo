@@ -236,6 +236,7 @@ program test_gremlin_input_inventory
     call check_whole_root_outputs(trim(fixture))
     call check_flattened_git_dependencies(trim(fixture))
     call check_dependency_directory_inputs(trim(fixture))
+    call check_many_dependencies(trim(fixture))
     call fs_remove_tree(trim(fixture))
 
 contains
@@ -603,6 +604,47 @@ contains
         call fs_remove_tree(trim(root))
         call fs_remove_tree(trim(dependency_target))
     end subroutine check_dependency_directory_inputs
+
+    subroutine check_many_dependencies(parent)
+        !! 70 dependency directories and 20 names of one of them: every root
+        !! and every alias enters the inventory.
+        character(len=*), intent(in) :: parent
+        character(len=:), allocatable :: root, manifest
+        character(len=8) :: number
+        type(input_inventory_t) :: inventory
+        type(input_declaration_t) :: none(0)
+        integer :: i, status
+        logical :: named
+
+        root = parent//'/many-project'
+        manifest = 'name = "many"'//new_line('a')//'[dependencies]'
+        do i = 1, 70
+            write (number, '(i0)') i
+            call fs_make_dir(parent//'/many-'//trim(number)//'/src')
+            call write(parent//'/many-'//trim(number)//'/fpm.toml', &
+                'name = "many-'//trim(number)//'"')
+            manifest = manifest//new_line('a')//'d'//trim(number)// &
+                ' = { path = "../many-'//trim(number)//'" }'
+        end do
+        do i = 1, 20
+            write (number, '(i0)') i
+            manifest = manifest//new_line('a')//'alias'//trim(number)// &
+                ' = { path = "../many-1" }'
+        end do
+        call fs_make_dir(root//'/src')
+        call write(root//'/fpm.toml', manifest)
+        call input_inventory_discover(root, none, inventory, status, diagnostic)
+        call require(status == 0, 'many dependencies: '//trim(diagnostic))
+        call require(inventory%root_count == 71, &
+            'the project and all 70 dependency roots are kept')
+        named = .true.
+        do i = 1, 20
+            write (number, '(i0)') i
+            named = named .and. has_root_alias(inventory, &
+                'dependency:alias'//trim(number))
+        end do
+        call require(named, 'all 20 aliases of one root are kept')
+    end subroutine check_many_dependencies
 
     subroutine discover(inventory, status, message)
         type(input_inventory_t), intent(out) :: inventory

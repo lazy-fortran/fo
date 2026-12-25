@@ -176,10 +176,11 @@ contains
     logical function has_archive(directory)
         use fo_fs, only: fs_collect_files
         character(len=*), intent(in) :: directory
-        character(len=512) :: files(16)
+        character(len=512), allocatable :: files(:)
         integer :: n
 
-        call fs_collect_files(directory, 'objects_', '.a', '', files, n, .false.)
+        call fs_collect_files(directory, 'objects_', '.a', '', files, n, &
+            recursive=.false.)
         has_archive = n > 0
     end function has_archive
 

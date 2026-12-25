@@ -3,25 +3,25 @@ module fo_check
     use fo_util, only: make_tmpfile, delete_tmpfile, wall_time_seconds
     use fo_scan, only: scan_unit_t, scan_dir, MAX_NAME, MAX_PATH, &
         scan_provides_name
-    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_affected_set, MAX_NODES
+    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_affected_set
     use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider
     use fo_process, only: process_run_argv_logged, argv_push
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &
         BACKEND_NONE
-    use fo_project_load, only: project_run_affected
+    use fo_project_load, only: project_run_affected, project_changed_files
     use fortstd_string, only: string_t
     use fo_cache, only: cache_t, cache_init, cache_lookup, cache_key_for, &
         cache_action_mod_key, hash_mod_file, HASH_LEN
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, is_runner_crash
     use fo_fs, only: fs_collect_files
     use fo_test_results, only: read_logical_line
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: check_result_t, test_result_t, fo_check_run, fo_changed_modules
     public :: should_report_frontend_diagnostics
     public :: collect_failed_test_names
 
-    integer, parameter :: MAX_EXT_DEPS = 256
 
     type :: test_result_t
         character(len=:), allocatable :: name
@@ -75,12 +75,12 @@ contains
             n_in_cycle, filenames, is_test_arr)
         character(len=*), intent(in) :: dir
         type(dag_t), intent(out) :: dag
-        integer, intent(out) :: changed_ids(MAX_NODES), n_changed
-        integer, intent(out) :: affected_ids(MAX_NODES), n_affected
+        integer, allocatable, intent(out) :: changed_ids(:), affected_ids(:)
+        integer, intent(out) :: n_changed, n_affected
         integer, intent(out) :: n_cached, ierr
         integer, intent(out), optional :: n_in_cycle
-        character(len=MAX_PATH), optional, intent(out) :: filenames(MAX_NODES)
-        logical, optional, intent(out) :: is_test_arr(MAX_NODES)
+        character(len=MAX_PATH), allocatable, optional, intent(out) :: filenames(:)
+        logical, allocatable, optional, intent(out) :: is_test_arr(:)
 
         type(scan_unit_t), allocatable :: units(:)
         type(cache_t) :: c
@@ -98,11 +98,10 @@ contains
         integer :: n_ext
         character(len=MAX_PATH), allocatable :: local_filenames(:)
         logical, allocatable :: local_is_test_arr(:)
-        logical :: has_cycle, found_mod_key
-
-        allocate (order(MAX_NODES))
-        allocate (keys(MAX_NODES), mod_keys(MAX_NODES), local_filenames(MAX_NODES))
-        allocate (local_is_test_arr(MAX_NODES))
+        logical :: has_cycle, found_mod_key, native, git_ok
+        type(string_t), allocatable :: edited(:)
+        character(len=:), allocatable :: reason
+        integer :: j
 
         ierr = 0
         n_changed = 0
@@ -120,11 +119,37 @@ contains
 
         call build_dag_from_units(units, n_units, dag, local_filenames, &
             local_is_test_arr)
+        associate (n => dag%n_nodes)
+            allocate (order(n), keys(n), mod_keys(n), changed_ids(n), affected_ids(n))
+        end associate
         if (present(filenames)) filenames = local_filenames
         if (present(is_test_arr)) is_test_arr = local_is_test_arr
         call dag_topo_sort(dag, order, n_order, has_cycle)
         if (present(n_in_cycle)) n_in_cycle = dag%n_nodes - n_order
         ierr = 0
+
+        ! Only a native build records its actions in the cache. In a CMake
+        ! project the modules that differ from Git HEAD are the changed ones,
+        ! as in fo test --only-changed.
+        inquire (file=trim(project_dir)//'/fpm.toml', exist=native)
+        if (.not. native) then
+            call project_changed_files(trim(project_dir), edited, git_ok, reason)
+            if (git_ok) then
+                do i = 1, dag%n_nodes
+                    do j = 1, size(edited)
+                        if (trim(local_filenames(i)) /= &
+                            trim(project_dir)//'/'//edited(j)%s) cycle
+                        n_changed = n_changed + 1
+                        changed_ids(n_changed) = i
+                        exit
+                    end do
+                end do
+                n_cached = dag%n_nodes - n_changed
+                if (n_changed > 0) call dag_affected_set(dag, changed_ids, &
+                    n_changed, affected_ids, n_affected)
+                return
+            end if
+        end if
 
         call detect_compiler(compiler)
         call cache_init(c, ierr)
@@ -250,7 +275,6 @@ contains
             if (exists) call keep_smaller(best, candidate)
 
             ! Candidate 2: build/gfortran_* dirs from compile_commands.json
-            allocate (gf_dirs(MAX_EXT_DEPS))
             call collect_gfortran_dirs(trim(cc_file), trim(project_dir), gf_dirs, n_gf)
             do k = 1, n_gf
                 gfdir = gf_dirs(k)
@@ -258,17 +282,14 @@ contains
                 inquire (file=trim(candidate), exist=exists)
                 if (exists) call keep_smaller(best, candidate)
             end do
-            deallocate (gf_dirs)
 
             ! Candidate 3: recursively under build/dependencies as <lower>.mod
-            allocate (dep_items(MAX_EXT_DEPS))
             call fs_collect_files(trim(dep_dir), '', trim(mod_file), '', &
                 dep_items, n_dep)
             do k = 1, n_dep
                 if (basename_eq(trim(dep_items(k)), trim(mod_file))) &
                     call keep_smaller(best, dep_items(k))
             end do
-            deallocate (dep_items)
 
             if (len_trim(best) > 0) then
                 modpath = trim(best)
@@ -301,7 +322,7 @@ contains
         !! Scan compile_commands.json for build/gfortran_[A-Za-z0-9_]* substrings
         !! and emit unique <project_dir>/<match> directories.
         character(len=*), intent(in) :: cc_file, project_dir
-        character(len=*), intent(out) :: dirs(:)
+        character(len=*), allocatable, intent(inout) :: dirs(:)
         integer, intent(out) :: n_dirs
 
         character(len=4096) :: line
@@ -341,8 +362,9 @@ contains
                         exit
                     end if
                 end do
-                if (.not. dup .and. n_dirs < size(dirs)) then
+                if (.not. dup) then
                     n_dirs = n_dirs + 1
+                    call reserve(dirs, n_dirs)
                     dirs(n_dirs) = full
                 end if
                 pos = e
@@ -365,7 +387,7 @@ contains
         integer, intent(in) :: n_units, n_ext
         character(len=*), intent(in) :: source_path
         type(dag_t), intent(in) :: dag
-        character(len=HASH_LEN), intent(in) :: mod_keys(MAX_NODES)
+        character(len=HASH_LEN), intent(in) :: mod_keys(:)
         character(len=MAX_NAME), intent(in) :: ext_names(:)
         character(len=HASH_LEN), intent(in) :: ext_keys(:)
         character(len=HASH_LEN), allocatable, intent(out) :: dep_keys(:)
@@ -407,8 +429,8 @@ contains
         type(check_result_t), intent(out) :: res
 
         type(dag_t) :: dag
-        integer :: changed_ids(MAX_NODES), n_changed
-        integer :: affected_ids(MAX_NODES), n_affected
+        integer, allocatable :: changed_ids(:), affected_ids(:)
+        integer :: n_changed, n_affected
         integer :: n_cached, ierr, exitcode
         real(real64) :: t0, t1
         character(len=512) :: build_log, test_log

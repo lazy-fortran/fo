@@ -10,6 +10,7 @@ module fo_fmt
     use fo_process, only: process_run_argv_logged, argv_push
     use fortstd_string, only: to_lower
     use fx_path, only: path_dirname
+    use fo_reserve, only: reserve
     implicit none
     private
     public :: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
@@ -34,15 +35,14 @@ contains
         character(len=4), parameter :: suffixes(2) = ['.f90', '.F90']
         character(len=512), allocatable :: files(:)
 
-        allocate (files(20000))
-        allocate (hits(20000))
+        call reserve(files, 0)
         n_files = 0
         do s = 1, size(suffixes)
             call fs_collect_files(trim(scan_root), '', trim(suffixes(s)), '', &
                 hits, n_hits)
+            call reserve(files, n_files + n_hits)
             do i = 1, n_hits
                 if (fmt_skips_source(scan_root, hits(i))) cycle
-                if (n_files >= size(files)) exit
                 n_files = n_files + 1
                 files(n_files) = hits(i)
             end do

@@ -76,7 +76,8 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(len=PATH_LEN) :: app_files(256), source, destination
+        character(len=PATH_LEN), allocatable :: app_files(:)
+        character(len=PATH_LEN) :: source, destination
         character(len=PATH_LEN) :: relative, legacy_source, legacy_dest
         integer :: n_files, i, root_len, source_len, last_slash, rc
         logical :: exists
@@ -94,11 +95,6 @@ contains
 
         call fs_collect_files(trim(app_output_dir), '', '', '', app_files, &
             n_files, .false.)
-        if (n_files >= size(app_files)) then
-            ierr = 1
-            message = 'application output inventory exceeds 256 files'
-            return
-        end if
         root_len = len_trim(build_project_root)
         do i = 1, n_files
             source = trim(app_files(i))
