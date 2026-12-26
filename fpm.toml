@@ -16,7 +16,7 @@ module-naming = false
 library = false
 
 [dependencies]
-fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "2848e160326eea4b1daf867aec375dbc773d5a49" }
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "41652589fe5ea420981fd5ba367da226e1da9cc4" }
 fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "4c25eaa4c69cd9360dea1f2bdcd83b7a5c994034" }
 # Explicit arena defaults support the full Flang bootstrap.
 fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "06d029e2a52504579fb92d8eb8ef481d8ce8b1ac" }
@@ -316,16 +316,6 @@ main = "test_gremlin_journal_recovery.f90"
 name = "test_async_process_boundary_slow"
 source-dir = "test"
 main = "test_async_process_boundary_slow.f90"
-
-[[test]]
-name = "test_async_adopted_reap"
-source-dir = "test"
-main = "test_async_adopted_reap.f90"
-
-[[test]]
-name = "test_async_job_orphans"
-source-dir = "test"
-main = "test_async_job_orphans.f90"
 
 [[test]]
 name = "test_gremlin_process_boundary_slow"

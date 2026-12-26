@@ -55,7 +55,6 @@ module fo_gremlin_owner
         GREMLIN_STATE_TEXT_MAX
     use fo_gremlin_status_json, only: gremlin_status_json, gremlin_simple_response, &
         gremlin_error_response
-    use fo_process, only: process_reap_adopted_scope_zombies, process_set_async_scope
     use fo_util, only: int_text
     use fx_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_maintenance_tick, ACTION_RESULT_OK
@@ -117,7 +116,7 @@ module fo_gremlin_owner
         integer(int64) :: campaign_started_ms = 0_int64
         !! Loop state: the lane state name, capture debounce and maintenance.
         character(len=32) :: state = 'starting'
-        integer(int64) :: debounce_ms = 0_int64, reaped_ms = 0_int64
+        integer(int64) :: debounce_ms = 0_int64
         integer(int64) :: maintained_ms = 0_int64
         integer :: cache_cursor = 0
         logical :: cache_warned = .false., stop_requested = .false.
@@ -213,16 +212,6 @@ contains
         end if
         if (o%session%attached) then
             call gremlin_attach_response('run', project_dir, request, response, exitcode)
-            return
-        end if
-        call process_set_async_scope(o%session%state_dir, o%session%owner_pid, &
-            o%session%owner_start, ierr)
-        if (ierr /= 0) then
-            call gremlin_session_release(o%session, status, detail)
-            if (status == 0) call refuse('cannot configure exact process ownership: '// &
-                int_text(ierr))
-            if (status /= 0) call refuse('cannot release owner after process '// &
-                'ownership setup failure: '//trim(detail))
             return
         end if
         call gremlin_owner_trap_term(ierr)
@@ -497,22 +486,13 @@ contains
     end subroutine start_build
 
     subroutine maintain_idle(o)
-        !! With no child running: reap adopted zombies and tick the cache.
+        !! With no child running: tick the cache.
         type(owner_t), intent(inout) :: o
         integer(int64) :: now_ms
         integer :: status
 
         if (o%build%job%pid > 0 .or. running_count(o) > 0) return
         now_ms = exec_clock_ms()
-        if (now_ms == 0_int64 .or. now_ms - o%reaped_ms >= 1000_int64) then
-            call process_reap_adopted_scope_zombies(status)
-            if (status /= 0) then
-                call fail(o, 'cannot reap adopted Gremlin children ('// &
-                    int_text(status)//')')
-                return
-            end if
-            o%reaped_ms = now_ms
-        end if
         if (o%state /= 'quiescent' .and. now_ms - o%maintained_ms >= 5000_int64) then
             call maintain_fo_cache(o%cache_cursor, status)
             if (status /= 0 .and. .not. o%cache_warned) &

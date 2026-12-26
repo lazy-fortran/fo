@@ -107,10 +107,6 @@ uint64_t fo_test_process_start_time(int pid) {
     return pid > 0 ? process_start_time((pid_t)pid) : 0;
 }
 
-int fo_test_private_mode(const char *path, int directory) {
-    return chmod(path, directory ? 0700 : 0600);
-}
-
 typedef struct {
     pid_t pid;
     pid_t parent;

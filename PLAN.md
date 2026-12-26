@@ -10,9 +10,9 @@ failure detection. The workspace master plan, when present, owns delivery order.
 ## System interface (2026-12-26)
 
 fo reaches the operating system only through the [system interface](https://github.com/lazy-fortran/fortstd/blob/main/SYSTEM.md) of fortstd, on Linux, macOS and
-Windows. Folder watching is done. The other C sources are deleted in this order: files and folders
-(`fo_sys.c`), programs (`fo_process.c`), Gremlin state. Process control that dat needs
-too moves to fx ([#113](https://github.com/lazy-fortran/fx/issues/113)). Each step passes the affected tests on Linux and macOS, and an
+Windows. Watching, the environment, finding sources and all programs are done: programs of a crashed fo end by
+themselves, and a lane or a host slot is free only when they have ended. The remaining C sources go in this order:
+files and folders (`fo_sys.c`), Gremlin state. Each step passes the affected tests on Linux and macOS, and an
 unchanged `fo test` does not become slower ([plan](https://github.com/lazy-fortran/fortstd/blob/main/PLAN.md#d5-system-interface)).
 
 ## Safe Fortran profile (2026-12-20)

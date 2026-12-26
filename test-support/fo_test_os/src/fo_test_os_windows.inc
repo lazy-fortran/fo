@@ -431,29 +431,6 @@ int fo_test_setenv(const char *name, const char *value, int overwrite) {
     free(n); free(v); return crt ? -1 : 0;
 }
 
-/* Real protected owner-only DACL; Unix mode-bit inspection has no Win32 meaning. */
-#include <sddl.h>
-int fo_test_private_mode(const char *path, int directory) {
-    HMODULE security = LoadLibraryW(L"advapi32.dll");
-    if (!security) return -1;
-    typedef BOOL (WINAPI *convert_fn)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR *, PULONG);
-    typedef BOOL (WINAPI *set_fn)(LPCWSTR, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR);
-    union { FARPROC raw; convert_fn typed; } convert;
-    union { FARPROC raw; set_fn typed; } set;
-    convert.raw = GetProcAddress(security, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
-    set.raw = GetProcAddress(security, "SetFileSecurityW");
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    wchar_t *wide = fx_win32_utf16(path);
-    BOOL changed = wide && convert.raw && set.raw && convert.typed(directory ? L"D:P(A;OICI;FA;;;OW)" : L"D:P(A;;FA;;;OW)",
-        SDDL_REVISION_1, &descriptor, NULL) && set.typed(wide,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor);
-    if (descriptor) LocalFree(descriptor);
-    free(wide); FreeLibrary(security); return changed ? 0 : -1;
-}
-
-
-
-
 int fo_test_is_regular_file(const char *path) {
     wchar_t *wide = fx_win32_utf16(path);
     if (!wide) return 0;

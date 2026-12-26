@@ -24,7 +24,7 @@ module fo_mcp
     use fo_gremlin_request, only: GREMLIN_OPTIONS, N_GREMLIN_OPTIONS, &
         gremlin_apply_adapter_defaults
     use fo_process, only: argv_push, process_self_executable, process_suppress_heartbeats, &
-        process_self_image_replaced, process_self_reexec
+        process_self_image_remember, process_self_image_replaced, process_self_reexec
     use fo_version_info, only: FO_VERSION
     use fo_exec_service, only: exec_job_t, exec_queue_t, exec_start, exec_poll, &
         exec_cancel, exec_clock_ms, RUN_RUNNING
@@ -84,6 +84,7 @@ contains
         type(json_event_t) :: envelope_event
         type(mcp_async_state_t) :: async_state
 
+        call process_self_image_remember()
         call process_suppress_heartbeats(.true.)
         call progress_mute()
         framing = MCP_FRAME_UNKNOWN

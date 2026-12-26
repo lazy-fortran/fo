@@ -1,7 +1,7 @@
 program test_gremlin_state_loss
     !! A lane never outlives its state: deleting the state directory of a
     !! running owner, queued behind a full admission domain or admitted, makes
-    !! that owner exit within a bound and its admission guardian release the
+    !! that owner exit within a bound and its admission release the
     !! host work slots. A directory recreated at the same path (as a payload's
     !! mkdir -p into its execution view does) is not the deleted state.
     use fo_test_harness, only: string_list_t, process_result_t, list_add
@@ -44,7 +44,7 @@ program test_gremlin_state_loss
     ! An admitted owner whose deleted state directory reappears empty.
     call lose_state('recreated-loss', .false., .true.)
 
-    ! All admission guardians release their slots although the lane state
+    ! All admissions release their slots although the lane state
     ! they watched is gone.
     do attempt = 1, 200
         call gremlin_host_lease_acquire_weighted(GREMLIN_HOST_WORK_LEASE, 2, 2, &
