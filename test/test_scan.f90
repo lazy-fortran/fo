@@ -44,6 +44,7 @@ program test_scan
     call test_forced_regex_with_fallback_permission()
     call test_scan_module_def()
     call test_scan_mixed_units()
+    call test_scan_program_after_external_function()
     call test_scan_valid_source_fortfront_rejects()
     call test_scan_module_name_containing_procedure()
     call test_scan_submodule_def()
@@ -145,6 +146,30 @@ contains
         end if
         call fs_remove_file(trim(path))
     end subroutine test_scan_valid_source_fortfront_rejects
+
+    subroutine test_scan_program_after_external_function()
+        type(scan_unit_t) :: info
+        integer :: ierr
+        character(len=512) :: path
+        character(len=80) :: lines(8)
+
+        lines(1) = 'integer function twice(n)'
+        lines(2) = '    integer, intent(in) :: n'
+        lines(3) = '    twice = 2*n'
+        lines(4) = 'end function twice'
+        lines(5) = 'program check_twice'
+        lines(6) = '    integer, external :: twice'
+        lines(7) = '    if (twice(2) /= 4) error stop 1'
+        lines(8) = 'end program check_twice'
+        call make_tmp_path('fo_test_external_first', path, '.f90')
+        call write_file(path, lines, 8)
+        call scan_file(path, info, ierr)
+        call assert(ierr == 0, 'external_first: no error')
+        call assert(info%is_program, 'external_first: program is found')
+        call assert(trim(info%program_name) == 'check_twice', &
+            'external_first: program name')
+        call fs_remove_file(trim(path))
+    end subroutine test_scan_program_after_external_function
 
     subroutine test_scan_mixed_units()
         type(scan_unit_t) :: info
