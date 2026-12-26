@@ -358,7 +358,7 @@ contains
             select case (name)
             case ('.git', '.hg', '.svn', '.bzr', '.gremlin')
                 return
-            ! Never inputs of Fortran, and one .lake can hold gigabytes.
+                ! Never inputs of Fortran, and one .lake can hold gigabytes.
             case ('.lake', 'node_modules', '__pycache__', '.pytest_cache', &
                     '.mypy_cache', '.ruff_cache')
                 return

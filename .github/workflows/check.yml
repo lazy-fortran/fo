@@ -1,0 +1,126 @@
+# Reusable check: build and test a repository with the last fo that passed its
+# own checks, in the gcc:16 image (GNU Fortran 16 on Debian). A caller needs
+# only:
+#
+#   name: ci
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#     schedule:
+#       - cron: '17 1 * * *'
+#   permissions:
+#     contents: read
+#   jobs:
+#     check:
+#       uses: lazy-fortran/fo/.github/workflows/check.yml@main
+#
+# A push runs the cases the change affects, the nightly run all of them unless
+# main is unchanged. .github/ci/check replaces both where a repository has one,
+# and .github/ci/apt-packages lists Debian packages, one per line. A pull
+# request from a branch of the repository itself is not run, because it lands at
+# once and the push to main runs the same check.
+name: check
+on:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.repository }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    container: gcc:16
+    timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 20 }}
+    env:
+      GIT_TERMINAL_PROMPT: 0
+      MPLBACKEND: Agg
+      DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Skip a nightly run of an unchanged main
+        id: stale
+        if: github.event_name == 'schedule'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          age=$(( $(date +%s) - $(git log -1 --format=%ct) ))
+          if [ "$age" -gt 90000 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Packages
+        if: steps.stale.outputs.skip != 'true'
+        run: |
+          apt-get update -qq
+          { echo cmake ninja-build curl ca-certificates ccache jq python3
+            [ ! -f .github/ci/apt-packages ] || grep -v '^#' .github/ci/apt-packages
+          } | xargs apt-get install -y -qq --no-install-recommends > /dev/null
+          # The image installs GCC under /usr/local; tests that run with a
+          # minimal PATH expect a distribution's /usr/bin.
+          for t in gcc g++ gfortran cpp gcc-ar gcc-nm gcc-ranlib gcov; do
+            ln -sf "/usr/local/bin/$t" "/usr/bin/$t"
+          done
+      - name: fo
+        if: steps.stale.outputs.skip != 'true'
+        run: |
+          tools="$RUNNER_TEMP/fo"
+          # .github/ci/check keeps the dependencies it provisions in TMPDIR.
+          mkdir -p "$tools" "$RUNNER_TEMP/tmp"
+          # The asset is absent for a moment while a newer one replaces it.
+          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+            https://github.com/lazy-fortran/fo/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz |
+            tar -xzf - -C "$tools"
+          "$tools/bin/fo" --version
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          {
+            echo "FO_TOOLS=$tools"
+            echo "FO_COMMIT=$(cat "$tools/commit")"
+            echo "FO_CACHE_DIR=$RUNNER_TEMP/fo-cache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >> "$GITHUB_ENV"
+      - name: Build cache
+        if: steps.stale.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # fpm's cache.toml goes with the checkouts: without it fpm keeps a
+          # restored dependency at its old revision after a new pin.
+          path: |
+            ${{ env.FO_CACHE_DIR }}
+            ${{ env.CCACHE_DIR }}
+            build/dependencies
+            build/cache.toml
+          # Saved once per fo commit and build description, not per run,
+          # so that saving does not dominate the job.
+          key: check-${{ env.FO_COMMIT }}-${{ hashFiles('fpm.toml', 'CMakeLists.txt') }}
+          restore-keys: |
+            check-${{ env.FO_COMMIT }}-
+            check-
+      - name: Dependency cache
+        if: steps.stale.outputs.skip != 'true' && hashFiles('.github/ci/check') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TMPDIR }}/fort*
+          key: deps-${{ hashFiles('.github/ci/**', 'pyproject.toml') }}
+      - name: Check
+        if: steps.stale.outputs.skip != 'true'
+        env:
+          SELECTION: ${{ github.event_name == 'schedule' && '--all' || '--since HEAD^' }}
+        run: |
+          # Tests of permission errors need a user that file modes bind, so
+          # they do not run as the container's root.
+          useradd -u 1001 -m ci 2> /dev/null || true
+          chown -R ci "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          # HEAD^ is the base the change lands on: the target branch of a
+          # pull request's merge commit, or the previous main on a push.
+          # shellcheck disable=SC2016
+          exec setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh -euc '
+            [ -f .github/ci/check ] && exec ./.github/ci/check
+            fo build
+            exec fo test $SELECTION'
