@@ -14,6 +14,8 @@ program test_gremlin_journal
     call test_durable_receipts_and_reconnect()
     call test_bounded_lane_journal()
     call test_native_skip_receipt()
+    call test_receipt_fields()
+    call test_damaged_journal()
     write (output_unit, '(a,i0,a,i0,a)') 'gremlin journal: ', passed, &
         ' pass, ', failed, ' fail'
     if (failed > 0) stop 1
@@ -214,6 +216,11 @@ contains
                 status, message)
             call assert(status == JOURNAL_OK, 'lane policy receipt is durable before trim')
         end do
+        call journal_compact_tail(trim(path), 15, status, message)
+        call journal_read_page(trim(path), 0_int64, 40, 65536_int64, records, &
+            next_cursor, status, message)
+        call assert(status == JOURNAL_OK .and. size(records) == 30, &
+            'journal of twice the bound is left as it is')
         call journal_compact_tail(trim(path), 12, status, message)
         call assert(status == JOURNAL_OK, 'lane journal compacts atomically to its retention bound')
         call journal_read_page(trim(path), 0_int64, 20, 65536_int64, records, &
@@ -230,6 +237,85 @@ contains
         end if
         call remove_file(trim(path))
     end subroutine test_bounded_lane_journal
+
+    subroutine test_receipt_fields()
+        !! Which records are receipts of the case 'a'.
+        call check('{"outcome":"pass","completion_id":"a"}', JOURNAL_OK)
+        call check(' { "completion_id" : "\u0061" , "outcome" : "fail" } ', JOURNAL_OK)
+        call check('{"completion_id":"a","outcome":"pass","x":{"outcome":1}}', JOURNAL_OK)
+        call check('{"completion_id":"b","outcome":"pass"}', JOURNAL_INVALID)
+        call check('{"completion_id":"a ","outcome":"pass"}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome":"pass "}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome":["pass"]}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","x":{"outcome":"pass"}}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome ":"pass"}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome":"pass","outcome":"pass"}', &
+            JOURNAL_INVALID)
+        call check('{"completion_id":"a","completion_id":"a","outcome":"pass"}', &
+            JOURNAL_INVALID)
+        call check('[{"completion_id":"a","outcome":"pass"}]', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome":"pass"} {}', JOURNAL_INVALID)
+        call check('{"completion_id":"a",'//achar(10)//'"outcome":"pass"}', JOURNAL_INVALID)
+        call check('{"completion_id":"a","outcome":"pass","x":"'// &
+            repeat('x', 256*1024)//'"}', JOURNAL_TOO_LARGE)
+    end subroutine test_receipt_fields
+
+    subroutine check(record, expected)
+        character(len=*), intent(in) :: record
+        integer, intent(in) :: expected
+        character(len=256) :: path, message
+        integer :: status
+        write (path, '(a,i0,a)') temporary_root()//'/fo-gremlin-fields-', &
+            process_getpid(), '.jsonl'
+        call remove_file(trim(path))
+        call journal_append(trim(path), 'a', record, status, message)
+        call assert(status == expected, record(:min(80, len(record))))
+        call remove_file(trim(path))
+    end subroutine check
+
+    subroutine test_damaged_journal()
+        !! A line that is no receipt stops readers after the receipts before it,
+        !! and nothing is appended or dropped.
+        type(journal_record_t), allocatable :: records(:)
+        character(len=*), parameter :: good = '{"completion_id":"a","outcome":"pass"}'
+        character(len=256) :: path, message
+        integer(int64) :: next_cursor
+        integer :: status, unit, size_before, size_after
+
+        write (path, '(a,i0,a)') temporary_root()//'/fo-gremlin-damaged-', &
+            process_getpid(), '.jsonl'
+        call remove_file(trim(path))
+        open (newunit=unit, file=trim(path), access='stream', form='unformatted')
+        write (unit) good//achar(10)//'{"completion_id":'//achar(10)// &
+            '{"completion_id":"b","outcome":"pass"}'//achar(10)
+        close (unit)
+        inquire (file=trim(path), size=size_before)
+        call journal_read_page(trim(path), 0_int64, 10, 4096_int64, records, &
+            next_cursor, status, message)
+        call assert(status == JOURNAL_INVALID .and. size(records) == 1 .and. &
+            next_cursor == len(good) + 1, 'reader stops before a damaged line')
+        call journal_append(trim(path), 'c', '{"completion_id":"c","outcome":"pass"}', &
+            status, message)
+        call assert(status == JOURNAL_INVALID, 'damaged journal takes no receipt')
+        call journal_compact_tail(trim(path), 1, status, message)
+        call assert(status /= JOURNAL_OK, 'damaged journal is not compacted')
+        inquire (file=trim(path), size=size_after)
+        call assert(size_after == size_before, 'damaged journal is left as it is')
+        call remove_file(trim(path))
+        call journal_compact_tail(trim(path), 1, status, message)
+        call assert(status == JOURNAL_OK, 'a missing journal needs no compaction')
+        open (newunit=unit, file=trim(path), access='stream', form='unformatted')
+        write (unit) ' '//good//achar(10)//'{"completion_id":"","outcome":"pass"}'//achar(10)
+        close (unit)
+        call journal_read_page(trim(path), 1_int64, 1, 4096_int64, records, &
+            next_cursor, status, message)
+        call assert(status == JOURNAL_INVALID .and. next_cursor == 1, &
+            'cursor inside a line is refused, also where valid text follows')
+        call journal_read_page(trim(path), int(len(good) + 2, int64), 1, 4096_int64, &
+            records, next_cursor, status, message)
+        call assert(status == JOURNAL_INVALID, 'a receipt needs a completion_id')
+        call remove_file(trim(path))
+    end subroutine test_damaged_journal
 
     subroutine remove_file(path)
         character(len=*), intent(in) :: path
