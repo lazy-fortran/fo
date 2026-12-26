@@ -36,7 +36,8 @@ module fo_cli_entry
     use fo_process, only: process_exit, process_run_argv_logged, argv_push, &
         process_configure_openmp, process_enter_toolchain, &
         process_restore_toolchain, process_export_self_driver, &
-        process_configure_pkg_config, process_has_fortran_source_ext
+        process_configure_pkg_config
+    use fo_source_files, only: is_fortran_source
     use fo_ffc_cli, only: ffc_cmd_build, ffc_cmd_run, ffc_native_requested
     use fo_hook, only: hook_cli
     use fo_gremlin_cli, only: gremlin_cli_run, print_gremlin_usage
@@ -744,7 +745,7 @@ contains
             end if
             scratch = .false.
             if (trim(action) == 'run' .and. &
-                process_has_fortran_source_ext(trim(parsed%target))) &
+                is_fortran_source(trim(parsed%target))) &
                 inquire (file=trim(parsed%target), exist=scratch)
 
             call backend_profile(b, parsed%profile)

@@ -252,7 +252,6 @@ contains
         integer :: status
 
         budget = process_memory_available_kb()/2
-        if (budget < 0) budget = 0
         if (present(config)) then
             if (len_trim(config%test_memory_budget) > 0) &
                 budget = size_kb(config%test_memory_budget)

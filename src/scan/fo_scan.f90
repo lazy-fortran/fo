@@ -1,7 +1,8 @@
 module fo_scan
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
     use fo_util, only: make_tmpfile, delete_tmpfile
-    use fo_process, only: process_scan_sources, process_run_argv_logged, argv_push, &
+    use fo_source_files, only: source_files
+    use fo_process, only: process_run_argv_logged, argv_push, &
         process_self_executable
     use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_DEPS
     use fo_scan_lines, only: line_scan_t, scan_source_lines
@@ -13,7 +14,7 @@ module fo_scan
         program_unit_query_t, use_statement_query_t, INPUT_MODE_STANDARD
     use fortstd_hash, only: sha256_file, fnv1a_string
     use fo_stat_memo, only: memo_hash_file
-    use fortstd_string, only: to_lower, string_t
+    use fortstd_string, only: to_lower, string_list_t, string_t
     implicit none
     private
 
@@ -665,61 +666,32 @@ contains
         logical, intent(in) :: regex_only
 
         character(len=512), allocatable :: paths(:)
-        character(len=512) :: tmpfile, diagnostic
-        ! The native scanner allows paths up to 4096 characters.
-        character(len=4096) :: line
-        integer :: funit, iostat, sub_ierr, n_files, i
+        character(len=512) :: diagnostic
+        type(string_list_t) :: files
+        integer :: sub_ierr, n_files, i
         logical :: cache_hit
 
         ierr = 0
         n_units = 0
-        n_files = 0
-        call make_tmpfile('fo_scan_files', tmpfile)
-
-        call process_scan_sources(dirname, tmpfile, sub_ierr)
-        if (sub_ierr /= 0) then
-            ierr = 1
-            allocate (units(0))
-            call delete_tmpfile(tmpfile)
-            return
-        end if
-
-        open (newunit=funit, file=tmpfile, status='old', iostat=iostat)
-        if (iostat /= 0) then
-            ierr = 1
-            allocate (units(0))
-            call delete_tmpfile(tmpfile)
-            return
-        end if
-
-        do
-            read (funit, '(a)', iostat=iostat) line
-            if (iostat /= 0) exit
-            if (len_trim(line) == 0) cycle
-            n_files = n_files + 1
-            if (len_trim(line) > MAX_PATH) then
+        call source_files(trim(dirname), files, sub_ierr)
+        n_files = files%n
+        do i = 1, n_files
+            if (len(files%items(i)%s) > MAX_PATH) then
                 write (error_unit, '(a,i0,a)') 'fo: source path exceeds ', &
-                    MAX_PATH, ' characters: '//line(1:80)//'...'
-                ierr = 1
+                    MAX_PATH, ' characters: '//files%items(i)%s(1:80)//'...'
+                sub_ierr = 1
             end if
         end do
-        if (ierr /= 0) then
-            close (funit)
-            call delete_tmpfile(tmpfile)
-            n_files = 0
+        if (sub_ierr /= 0) then
+            ierr = 1
             allocate (units(0))
             return
         end if
 
         allocate (units(n_files), paths(n_files))
-        rewind (funit)
         do i = 1, n_files
-            read (funit, '(a)', iostat=iostat) line
-            if (iostat /= 0) exit
-            paths(i) = trim(line)
+            paths(i) = files%items(i)%s
         end do
-        close (funit)
-        call delete_tmpfile(tmpfile)
 
         if (.not. regex_only) then
             call scan_cache_load(dirname, paths, units, cache_hit)
@@ -853,29 +825,18 @@ contains
         !! still parses in parallel with the others.
         character(len=*), intent(in) :: dirs(:)
         character(len=MAX_PATH), allocatable :: paths(:)
-        character(len=MAX_PATH) :: tmpfile, line
-        integer :: d, unit, ios, status, n
+        type(string_list_t) :: files
+        integer :: d, k, status, n
 
         allocate (paths(0))
         n = 0
         do d = 1, size(dirs)
             if (len_trim(dirs(d)) == 0) cycle
-            call make_tmpfile('fo_prefetch_files', tmpfile)
-            call process_scan_sources(trim(dirs(d)), tmpfile, status)
-            if (status == 0) then
-                open (newunit=unit, file=trim(tmpfile), status='old', action='read', &
-                    iostat=ios)
-                if (ios == 0) then
-                    do
-                        read (unit, '(a)', iostat=ios) line
-                        if (ios /= 0) exit
-                        paths = [paths, line]
-                        n = n + 1
-                    end do
-                    close (unit)
-                end if
-            end if
-            call delete_tmpfile(tmpfile)
+            call source_files(trim(dirs(d)), files, status)
+            do k = 1, files%n
+                paths = [character(len=MAX_PATH) :: paths, files%items(k)%s]
+            end do
+            n = n + files%n
         end do
         if (n > 0) call prefetch_scan_cache(paths(1:n))
     end subroutine prefetch_scan_dirs
