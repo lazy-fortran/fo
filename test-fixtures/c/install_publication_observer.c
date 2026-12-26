@@ -10,7 +10,8 @@
 #include <dlfcn.h>
 #endif
 
-static int observed_rename(const char *source, const char *destination) {
+static int observed_rename(int from, const char *source, int to,
+                           const char *destination) {
     const char *target = getenv("FO_TEST_INSTALL_TARGET");
     const char *marker = getenv("FO_TEST_INSTALL_MARKER");
     const char *failure = getenv("FO_TEST_INSTALL_FAILURE_TARGET");
@@ -29,11 +30,12 @@ static int observed_rename(const char *source, const char *destination) {
         }
     }
 #ifdef __APPLE__
-    return rename(source, destination);
+    return renameat(from, source, to, destination);
 #else
-    int (*real_rename)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
+    int (*real_rename)(int, const char *, int, const char *) =
+        dlsym(RTLD_NEXT, "renameat");
     if (!real_rename) _exit(94);
-    return real_rename(source, destination);
+    return real_rename(from, source, to, destination);
 #endif
 }
 
@@ -41,13 +43,13 @@ static int observed_rename(const char *source, const char *destination) {
 /* dyld reads replacement/original pairs from this section. Some SDKs omit
  * the convenience header for constructing this record. */
 static const struct {
-    int (*replacement)(const char *, const char *);
-    int (*original)(const char *, const char *);
+    int (*replacement)(int, const char *, int, const char *);
+    int (*original)(int, const char *, int, const char *);
 } install_interpose __attribute__((used, section("__DATA,__interpose"))) = {
-    observed_rename, rename
+    observed_rename, renameat
 };
 #else
-int rename(const char *source, const char *destination) {
-    return observed_rename(source, destination);
+int renameat(int from, const char *source, int to, const char *destination) {
+    return observed_rename(from, source, to, destination);
 }
 #endif

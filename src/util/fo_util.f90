@@ -2,7 +2,7 @@ module fo_util
     use, intrinsic :: iso_fortran_env, only: int64, real64, iostat_eor
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use fo_fs, only: fs_collect_files, fs_remove_file, fs_native_path, &
-        fs_path_root_len
+        fs_path_root_len, fs_temporary_directory
     implicit none
     private
     public :: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
@@ -15,13 +15,6 @@ module fo_util
     public :: wall_time_seconds
 
     interface
-        integer(c_int) function fo_c_temp_directory(path, capacity) &
-                bind(C, name='fo_c_temp_directory')
-            import :: c_int, c_char
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: capacity
-        end function fo_c_temp_directory
-
         subroutine fo_c_getpid(pid_out) bind(C, name='fo_c_getpid')
             import :: c_int
             integer(c_int), intent(out) :: pid_out
@@ -66,24 +59,16 @@ contains
         ! static caller temporary (GCC PR 113797), so threads must use this.
         character(len=:), allocatable, intent(out) :: root
         character(len=512) :: tmpdir
-        integer :: tmpdir_len, tmpdir_status, i, root_len
-        character(kind=c_char) :: native_tmp(513)
-        integer(c_int) :: rc
+        character(len=:), allocatable :: native
+        integer :: tmpdir_len, tmpdir_status, root_len
 
         tmpdir = ''
         call get_environment_variable('TMPDIR', tmpdir, length=tmpdir_len, &
             status=tmpdir_status)
         if (tmpdir_status /= 0 .or. tmpdir_len <= 0 .or. &
             tmpdir_len > len(tmpdir)) then
-            rc = fo_c_temp_directory(native_tmp, int(size(native_tmp), c_int))
-            tmpdir = '.'
-            if (rc == 0) then
-                tmpdir = ''
-                do i = 1, len(tmpdir)
-                    if (native_tmp(i) == c_null_char) exit
-                    tmpdir(i:i) = native_tmp(i)
-                end do
-            end if
+            call fs_temporary_directory(native)
+            tmpdir = native
         end if
         root = fs_native_path(tmpdir)
         root_len = fs_path_root_len(root)

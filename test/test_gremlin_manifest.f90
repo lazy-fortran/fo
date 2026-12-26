@@ -1,5 +1,5 @@
 module generation_blob_freshen_oracle
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_ptr, c_funptr, &
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_ptr, c_null_funptr, &
         c_intptr_t, c_null_char, c_associated, c_f_procpointer
     use fx_immutable_store, only: immutable_store_t, immutable_store_blob_path, &
         immutable_store_freshen, IMMUTABLE_OK
@@ -11,14 +11,23 @@ module generation_blob_freshen_oracle
     character(len=64) :: freshen_digest
     logical :: armed = .false., observed = .false.
     integer :: freshen_count = 0
+    ! fortstd asks statx on Linux and fstatat on macOS.
     abstract interface
-        integer(c_int) function stat_reader(path, info) bind(C)
+        integer(c_int) function statx_reader(folder, path, flags, mask, info) bind(C)
             import :: c_char, c_int, c_ptr
+            integer(c_int), value :: folder, flags, mask
             character(kind=c_char), intent(in) :: path(*)
             type(c_ptr), value :: info
-        end function stat_reader
+        end function statx_reader
+        integer(c_int) function fstatat_reader(folder, path, info, flags) bind(C)
+            import :: c_char, c_int, c_ptr
+            integer(c_int), value :: folder, flags
+            character(kind=c_char), intent(in) :: path(*)
+            type(c_ptr), value :: info
+        end function fstatat_reader
     end interface
-    procedure(stat_reader), pointer :: real_stat => null()
+    procedure(statx_reader), pointer :: real_statx => null()
+    procedure(fstatat_reader), pointer :: real_fstatat => null()
     interface
         function c_dlsym(handle, name) bind(C, name='dlsym') result(address)
             import :: c_ptr, c_char
@@ -30,14 +39,15 @@ module generation_blob_freshen_oracle
 contains
     subroutine initialize_freshen_oracle()
         type(c_ptr) :: next, address
-        type(c_funptr) :: function_address
 
-        if (associated(real_stat)) return
+        if (associated(real_fstatat)) return
         next = transfer(-1_c_intptr_t, next)
-        address = c_dlsym(next, 'stat'//c_null_char)
-        if (.not. c_associated(address)) error stop 'cannot resolve libc stat'
-        function_address = transfer(address, function_address)
-        call c_f_procpointer(function_address, real_stat)
+        address = c_dlsym(next, 'statx'//c_null_char)
+        if (c_associated(address)) &
+            call c_f_procpointer(transfer(address, c_null_funptr), real_statx)
+        address = c_dlsym(next, 'fstatat'//c_null_char)
+        if (.not. c_associated(address)) error stop 'cannot resolve libc fstatat'
+        call c_f_procpointer(transfer(address, c_null_funptr), real_fstatat)
     end subroutine initialize_freshen_oracle
 
     subroutine arm_freshen_oracle(store, digest)
@@ -56,15 +66,33 @@ contains
         freshen_observed = observed .and. freshen_count == 1
     end function freshen_observed
 
-    recursive integer(c_int) function oracle_stat(path, info) &
-            bind(C, name='stat') result(status)
+    recursive integer(c_int) function oracle_statx(folder, path, flags, mask, info) &
+            bind(C, name='statx') result(status)
+        integer(c_int), value :: folder, flags, mask
         character(kind=c_char), intent(in) :: path(*)
         type(c_ptr), value :: info
-        integer :: i, freshen_status
 
         call initialize_freshen_oracle()
-        status = real_stat(path, info)
-        if (status /= 0 .or. .not. armed) return
+        status = real_statx(folder, path, flags, mask, info)
+        if (status == 0) call freshen_after_stat(path)
+    end function oracle_statx
+
+    recursive integer(c_int) function oracle_fstatat(folder, path, info, flags) &
+            bind(C, name='fstatat') result(status)
+        integer(c_int), value :: folder, flags
+        character(kind=c_char), intent(in) :: path(*)
+        type(c_ptr), value :: info
+
+        call initialize_freshen_oracle()
+        status = real_fstatat(folder, path, info, flags)
+        if (status == 0) call freshen_after_stat(path)
+    end function oracle_fstatat
+
+    recursive subroutine freshen_after_stat(path)
+        character(kind=c_char), intent(in) :: path(*)
+        integer :: i, freshen_status
+
+        if (.not. armed) return
         do i = 1, len(freshen_path)
             if (path(i) /= freshen_path(i:i)) return
         end do
@@ -74,7 +102,7 @@ contains
         freshen_count = freshen_count + 1
         call immutable_store_freshen(freshen_store, 1, freshen_digest, freshen_status)
         observed = freshen_status == IMMUTABLE_OK
-    end function oracle_stat
+    end subroutine freshen_after_stat
 end module generation_blob_freshen_oracle
 
 program test_gremlin_manifest
@@ -85,7 +113,7 @@ program test_gremlin_manifest
         c_size_t, c_long_long
     use, intrinsic :: iso_fortran_env, only: int64, error_unit
     use fo_cache, only: HASH_LEN, cache_file_digest, cache_digest
-    use fo_fs, only: fs_make_dir, fs_write_text
+    use fo_fs, only: fs_make_dir, fs_stat_key, fs_write_text
     use fo_input_inventory, only: input_inventory_t, input_declaration_t, &
         input_inventory_discover, INPUT_FILE
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
@@ -150,12 +178,6 @@ program test_gremlin_manifest
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
         end function freeze_tree
-        integer(c_int) function content_stat(path, mt, ct, sz, dev, ino) &
-                bind(C, name='fo_c_stat_change_fingerprint')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: mt, ct, sz, dev, ino
-        end function content_stat
         integer(c_int) function c_unlink(path) bind(C, name='unlink')
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
@@ -849,13 +871,13 @@ contains
             'rebuilt bundle preserves the manifest executable mode')
         call require(c_access(trim(payload_path)//c_null_char, 2_c_int) /= 0, &
             'verified payload is born read-only')
-        local_status = content_stat(trim(payload_path)//c_null_char, &
+        local_status = fs_stat_key(trim(payload_path), &
             mt, ct, sz, dev, ino)
         call require(local_status == 0, 'stat verified payload before freezing')
         before_ct = ct
         local_status = freeze_tree(trim(bundle_root)//c_null_char)
         call require(local_status == 0, 'freeze verified bundle')
-        local_status = content_stat(trim(payload_path)//c_null_char, &
+        local_status = fs_stat_key(trim(payload_path), &
             mt, ct, sz, dev, ino)
         call require(local_status == 0 .and. ct == before_ct, &
             'freezing a verified payload preserves its content fingerprint')

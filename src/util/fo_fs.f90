@@ -1,9 +1,14 @@
 module fo_fs
-    !! Shell-free filesystem operations. Every routine here calls a libc
-    !! primitive (via fo_fs.c) or pure Fortran I/O, never execute_command_line,
-    !! so nothing forks /bin/sh and nothing is corrupted from an OpenMP region.
+    !! Shell-free filesystem operations on fortstd's system interface, never
+    !! execute_command_line, so nothing forks /bin/sh and nothing is corrupted
+    !! from an OpenMP region.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
         c_long_long
+    use fortstd_containers, only: sort_index
+    use fortstd_hash, only: fnv1a_string
+    use fortstd_status, only: status_t, STD_ERR_NOT_FOUND, STD_ERR_EXISTS
+    use fortstd_string, only: string_list_t
+    use fortstd_system
     implicit none
     private
 
@@ -11,203 +16,34 @@ module fo_fs
     public :: fs_delete_suffix, fs_append_file, fs_write_text
     public :: fs_collect_files, fs_collect_mod_dirs
     public :: fs_mkdir_excl, fs_sleep_ms, fs_pid_alive, fs_lock_stale
-    public :: fs_copy_exec, fs_copy_mode, fs_rename, fs_stat, fs_identity
+    public :: fs_copy_exec, fs_copy_mode, fs_rename, fs_stat, fs_stat_key, fs_identity
     public :: fs_tree_fingerprint, fs_touch_if_older, fs_dir_trim_lru
     public :: fs_realpath, fs_find_executable, fs_canonical_path
     public :: fs_collect_git_checkouts, fs_archive_matches
     public :: fs_is_windows, fs_os_name, fs_native_path, fs_path_root_len
+    public :: fs_temporary_directory
     public :: fs_path_is_absolute, fs_path_has_drive, fs_parent_path
 
     interface
-        integer(c_int) function fo_c_is_windows() bind(C, name='fo_c_is_windows')
-            import :: c_int
-        end function fo_c_is_windows
-
-        integer(c_int) function fo_c_realpath(path, resolved, capacity) &
-                bind(C, name='fo_c_realpath')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(out) :: resolved(*)
-            integer(c_int), value :: capacity
-        end function fo_c_realpath
-
-        integer(c_int) function fo_c_rm_rf(path) bind(C, name='fo_c_rm_rf')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_rm_rf
-
-        integer(c_int) function fo_c_rm_file(path) bind(C, name='fo_c_rm_file')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_rm_file
-
-        integer(c_int) function fo_c_mkdir_p(path) bind(C, name='fo_c_mkdir_p')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_mkdir_p
-
-        integer(c_int) function fo_c_dir_entry_count(path) &
-                bind(C, name='fo_c_dir_entry_count')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_dir_entry_count
-
-        integer(c_int) function fo_c_delete_suffix(root, suffix, recursive) &
-                bind(C, name='fo_c_delete_suffix')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), suffix(*)
-            integer(c_int), value :: recursive
-        end function fo_c_delete_suffix
-
-        integer(c_int) function fo_c_append_file(src, dst) &
-                bind(C, name='fo_c_append_file')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: src(*), dst(*)
-        end function fo_c_append_file
-
-        integer(c_int) function fo_c_copy_exec(src, dst) &
-                bind(C, name='fo_c_copy_exec')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: src(*), dst(*)
-        end function fo_c_copy_exec
-
-        integer(c_int) function fo_c_copy_mode(src, dst) &
-                bind(C, name='fo_c_copy_mode')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: src(*), dst(*)
-        end function fo_c_copy_mode
-
-        integer(c_int) function fo_c_archive_matches(archive, objects, n) &
-                bind(C, name='fo_c_archive_matches')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: archive(*), objects(*)
-            integer(c_int), value :: n
-        end function fo_c_archive_matches
-
-        integer(c_int) function fo_c_rename_path(src, dst) &
-                bind(C, name='fo_c_rename_path')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: src(*), dst(*)
-        end function fo_c_rename_path
-
-        subroutine fo_c_touch_if_older(path, min_age) &
-                bind(C, name='fo_c_touch_if_older')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value, intent(in) :: min_age
-        end subroutine fo_c_touch_if_older
-
-        integer(c_int) function fo_c_dir_trim_lru(dir, max_bytes, period) &
-                bind(C, name='fo_c_dir_trim_lru')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: dir(*)
-            integer(c_long_long), value, intent(in) :: max_bytes
-            integer(c_int), value, intent(in) :: period
-        end function fo_c_dir_trim_lru
-
-        integer(c_int) function fo_c_collect_files(root, infix, suffix, &
-                path_needle, recursive, out, cap, reject_aliases) &
-                bind(C, name='fo_c_collect_files')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), infix(*), suffix(*)
-            character(kind=c_char), intent(in) :: path_needle(*)
-            integer(c_int), value :: recursive
-            character(kind=c_char), intent(out) :: out(*)
-            integer(c_int), value :: cap, reject_aliases
-        end function fo_c_collect_files
-
-        integer(c_int) function fo_c_collect_git_checkouts(root, out, cap, &
-                item_cap) bind(C, name='fo_c_collect_git_checkouts')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: out(*)
-            integer(c_int), value :: cap, item_cap
-        end function fo_c_collect_git_checkouts
-
-        integer(c_int) function fo_c_mkdir_excl(path) &
-                bind(C, name='fo_c_mkdir_excl')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_mkdir_excl
-
-        subroutine fo_c_sleep_ms(ms) bind(C, name='fo_c_sleep_ms')
-            import :: c_int
-            integer(c_int), value :: ms
-        end subroutine fo_c_sleep_ms
-
         integer(c_int) function fo_c_pid_alive(pid) &
                 bind(C, name='fo_c_pid_alive')
             import :: c_int
             integer(c_int), value :: pid
         end function fo_c_pid_alive
-
-        integer(c_int) function fo_c_stat_fingerprint(path, mtime_ns, size) &
-                bind(C, name='fo_c_stat_fingerprint')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: mtime_ns, size
-        end function fo_c_stat_fingerprint
-
-        integer(c_int) function fo_c_stat_identity(path, device, inode) &
-                bind(C, name='fo_c_stat_identity')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: device, inode
-        end function fo_c_stat_identity
-
-        integer(c_int) function fo_c_tree_fingerprint(path, input_mode, sum, &
-                mixed, count) bind(C, name='fo_c_tree_fingerprint')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: input_mode
-            integer(c_long_long), intent(out) :: sum, mixed, count
-        end function fo_c_tree_fingerprint
-
-        integer(c_int) function fo_c_find_executable(command, path, cap) &
-                bind(C, name='fo_c_find_executable')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: command(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: cap
-        end function fo_c_find_executable
-
-        integer(c_int) function fo_c_collect_mod_dirs(root, out, cap) &
-                bind(C, name='fo_c_collect_mod_dirs')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: out(*)
-            integer(c_int), value :: cap
-        end function fo_c_collect_mod_dirs
     end interface
 
-    integer, parameter :: FS_COLLECT_CAP = 262144
+    integer(c_long_long), parameter :: SECOND = 1000000000_c_long_long
 
 contains
 
     subroutine fs_os_name(name)
-        !! linux, macos, windows, cygwin, freebsd, openbsd or solaris.
-        use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer
+        !! linux, macos or windows, empty on every other system.
         character(len=:), allocatable, intent(out) :: name
-        interface
-            type(c_ptr) function c_os_name() bind(C, name='fo_c_os_name')
-                import :: c_ptr
-            end function c_os_name
-        end interface
-        character(kind=c_char), pointer :: chars(:)
-        integer :: n
-
-        call c_f_pointer(c_os_name(), chars, [16])
-        n = 0
-        do while (n < 16)
-            if (chars(n + 1) == c_null_char) exit
-            n = n + 1
-        end do
-        allocate (character(len=n) :: name)
-        name = transfer(chars(1:n), name)
+        name = trim(system_name())
     end subroutine fs_os_name
 
     logical function fs_is_windows() result(windows)
-        windows = fo_c_is_windows() /= 0
+        windows = system_name() == 'windows'
     end function fs_is_windows
 
     function fs_native_path(path) result(native)
@@ -302,54 +138,86 @@ contains
         !! Recursive delete (rm -rf). Missing path is success.
         character(len=*), intent(in) :: path
         integer, intent(out), optional :: ierr
-        integer(c_int) :: rc
+        type(status_t) :: status
         if (present(ierr)) ierr = 0
         if (len_trim(path) == 0) return
-        rc = fo_c_rm_rf(trim(path)//c_null_char)
-        if (present(ierr)) ierr = int(rc)
+        call folder_remove_tree(trim(path), status)
+        if (present(ierr) .and. .not. status%ok()) ierr = -1
     end subroutine fs_remove_tree
 
     subroutine fs_remove_file(path)
         !! Delete one file (rm -f). Missing file is success.
         character(len=*), intent(in) :: path
-        integer(c_int) :: rc
-        if (len_trim(path) == 0) return
-        rc = fo_c_rm_file(trim(path)//c_null_char)
+        type(status_t) :: status
+        if (len_trim(path) > 0) call file_remove(trim(path), status)
     end subroutine fs_remove_file
 
     subroutine fs_make_dir(path, ierr)
         !! Create path and missing parents (mkdir -p).
         character(len=*), intent(in) :: path
         integer, intent(out), optional :: ierr
-        integer(c_int) :: rc
+        type(status_t) :: status
         if (present(ierr)) ierr = 0
         if (len_trim(path) == 0) return
-        rc = fo_c_mkdir_p(trim(path)//c_null_char)
-        if (present(ierr)) ierr = int(rc)
+        call folder_create(trim(path), status, parents=.true.)
+        if (present(ierr) .and. .not. status%ok()) ierr = -1
     end subroutine fs_make_dir
 
     integer function fs_dir_entry_count(path) result(count)
         !! Entries in directory path excluding . and .., or -1 if unreadable.
         character(len=*), intent(in) :: path
-        count = int(fo_c_dir_entry_count(trim(path)//c_null_char))
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(status_t) :: status
+        call folder_list(trim(path), names, kinds, status)
+        count = merge(names%n, -1, status%ok())
     end function fs_dir_entry_count
 
-    subroutine fs_delete_suffix(root, suffix, recursive)
+    recursive subroutine fs_delete_suffix(root, suffix, recursive)
         !! Delete files under root whose name ends with suffix (find -delete).
         character(len=*), intent(in) :: root, suffix
         logical, intent(in) :: recursive
-        integer(c_int) :: rec, rc
-        rec = 0
-        if (recursive) rec = 1
-        rc = fo_c_delete_suffix(trim(root)//c_null_char, &
-            trim(suffix)//c_null_char, rec)
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(status_t) :: status
+        character(len=:), allocatable :: child
+        integer :: i
+
+        if (len_trim(root) == 0 .or. len_trim(suffix) == 0) return
+        call folder_list(trim(root), names, kinds, status)
+        do i = 1, names%n
+            child = trim(root)//'/'//names%items(i)%s
+            if (kinds(i) == KIND_FOLDER) then
+                if (recursive) call fs_delete_suffix(child, suffix, recursive)
+            else if (has_suffix(names%items(i)%s, trim(suffix))) then
+                call file_remove(child, status)
+            end if
+        end do
     end subroutine fs_delete_suffix
+
+    pure logical function has_suffix(name, suffix)
+        character(len=*), intent(in) :: name, suffix
+        has_suffix = .false.
+        if (len(name) >= len(suffix)) &
+            has_suffix = name(len(name) - len(suffix) + 1:) == suffix
+    end function has_suffix
 
     subroutine fs_append_file(src, dst)
         !! Append src onto dst (cat src >> dst).
         character(len=*), intent(in) :: src, dst
-        integer(c_int) :: rc
-        rc = fo_c_append_file(trim(src)//c_null_char, trim(dst)//c_null_char)
+        character(len=:), allocatable :: text
+        type(file_t) :: file
+        type(file_info_t) :: info
+        type(status_t) :: status
+
+        call file_read_all(trim(src), text, status)
+        if (.not. status%ok()) return
+        call file_open(file, trim(dst), OPEN_WRITE, status, CREATE_IF_MISSING)
+        if (.not. status%ok()) return
+        call file_info(file, info, status)
+        if (status%ok()) call file_write_at(file, info%size, text, &
+            len(text, c_long_long), status)
+        call file_close(file, status)
     end subroutine fs_append_file
 
     subroutine fs_write_text(path, text)
@@ -366,68 +234,101 @@ contains
     subroutine fs_collect_files(root, infix, suffix, path_needle, items, &
             n_items, recursive, ierr, reject_aliases)
         !! Collect regular files under root whose basename contains infix and
-        !! ends with suffix and whose path contains path_needle, into items
-        !! (each a full path). Recurses unless recursive is .false. Replaces a
-        !! find pipeline.
+        !! ends with suffix and whose directory contains path_needle, into items
+        !! (each a full path). Recurses unless recursive is .false. ierr is 1
+        !! for a failed listing and 2 for a symbolic link with reject_aliases.
         character(len=*), intent(in) :: root, infix, suffix, path_needle
         character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         logical, intent(in), optional :: recursive, reject_aliases
         integer, intent(out), optional :: ierr
-        character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc, rec, strict_aliases, capacity
+        type(string_list_t) :: found
+        type(file_info_t) :: info
+        type(status_t) :: status
+        logical :: descend, strict
+        integer :: failure
 
-        rec = 1
-        if (present(recursive)) then
-            if (.not. recursive) rec = 0
+        descend = .true.
+        if (present(recursive)) descend = recursive
+        strict = .false.
+        if (present(reject_aliases)) strict = reject_aliases
+        failure = 0
+        if (strict .and. len_trim(root) > 0) then
+            call file_info(trim(root), info, status, follow=.false.)
+            if (.not. status%ok() .and. status%code /= STD_ERR_NOT_FOUND) failure = 1
+            if (info%kind == KIND_LINK) failure = 2
         end if
-        strict_aliases = 0
-        if (present(reject_aliases)) then
-            if (reject_aliases) strict_aliases = 1
-        end if
-        capacity = FS_COLLECT_CAP
-        do
-            allocate (buf(capacity))
-            rc = fo_c_collect_files(trim(root)//c_null_char, &
-                trim(infix)//c_null_char, trim(suffix)//c_null_char, &
-                trim(path_needle)//c_null_char, rec, buf, capacity, strict_aliases)
-            if (rc /= -3) exit
-            ! Retry only buffer exhaustion; preserve I/O and alias errors.
-            if (capacity > huge(capacity) - capacity) exit
-            deallocate (buf)
-            capacity = 2*capacity
-        end do
-        if (present(ierr)) then
-            ierr = 0
-            if (rc < 0) ierr = 1
-            if (rc == -2) ierr = 2
-        end if
-        call unpack_buffer(buf, int(rc), items, n_items)
-        call sort_items(items, n_items)
-        deallocate (buf)
+        if (failure == 0 .and. len_trim(root) > 0) call collect_files(trim(root), &
+            trim(infix), trim(suffix), trim(path_needle), descend, strict, found, failure)
+        if (failure /= 0) found%n = 0
+        if (present(ierr)) ierr = failure
+        call sorted_items(found, items, n_items)
     end subroutine fs_collect_files
 
+    recursive subroutine collect_files(root, infix, suffix, path_needle, descend, &
+            strict, found, failure)
+        character(len=*), intent(in) :: root, infix, suffix, path_needle
+        logical, intent(in) :: descend, strict
+        type(string_list_t), intent(inout) :: found
+        integer, intent(inout) :: failure
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(status_t) :: status
+        logical :: wanted
+        integer :: i
+
+        call folder_list(root, names, kinds, status)
+        if (.not. status%ok()) then
+            ! A name that is there but no directory is also "not found".
+            if (status%code /= STD_ERR_NOT_FOUND .or. file_exists(root)) failure = 1
+            return
+        end if
+        ! A compiler name may also be part of a source name, so the needle counts
+        ! only in the directory.
+        wanted = index(root//'/', path_needle) > 0
+        do i = 1, names%n
+            select case (kinds(i))
+            case (KIND_LINK)
+                if (strict) failure = 2
+            case (KIND_FOLDER)
+                if (descend) call collect_files(root//'/'//names%items(i)%s, infix, &
+                    suffix, path_needle, descend, strict, found, failure)
+            case (KIND_FILE)
+                if (wanted .and. index(names%items(i)%s, infix) > 0 .and. &
+                    has_suffix(names%items(i)%s, suffix)) &
+                    call found%push(root//'/'//names%items(i)%s)
+            end select
+            if (failure /= 0) return
+        end do
+    end subroutine collect_files
+
     subroutine fs_collect_git_checkouts(root, items, n_items, ok)
-        !! Immediate children of root that have a .git directory or file.
+        !! Immediate children of root that have a .git directory or file (the
+        !! latter in a linked worktree).
         character(len=*), intent(in) :: root
         character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
         logical, intent(out) :: ok
-        character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc, capacity
+        type(string_list_t) :: names, found
+        integer, allocatable :: kinds(:)
+        type(file_info_t) :: info
+        type(status_t) :: status
+        character(len=:), allocatable :: child
+        integer :: i
 
-        capacity = FS_COLLECT_CAP
-        do
-            allocate (buf(capacity))
-            rc = fo_c_collect_git_checkouts(trim(root)//c_null_char, buf, capacity, &
-                int(len(items), c_int))
-            if (rc /= -3 .or. capacity > huge(capacity) - capacity) exit
-            deallocate (buf)
-            capacity = 2*capacity
+        call folder_list(trim(root), names, kinds, status)
+        ok = status%ok() .or. (status%code == STD_ERR_NOT_FOUND .and. len_trim(root) > 0)
+        do i = 1, names%n
+            if (.not. ok) exit
+            if (kinds(i) /= KIND_FOLDER) cycle
+            child = trim(root)//'/'//names%items(i)%s
+            call file_info(child//'/.git', info, status, follow=.false.)
+            if (status%code == STD_ERR_NOT_FOUND) cycle
+            ok = status%ok() .and. len(child) < len(items)
+            if (info%kind == KIND_FOLDER .or. info%kind == KIND_FILE) call found%push(child)
         end do
-        ok = rc >= 0
-        call unpack_buffer(buf, int(rc), items, n_items)
-        call sort_items(items, n_items)
+        if (.not. ok) found%n = 0
+        call sorted_items(found, items, n_items)
     end subroutine fs_collect_git_checkouts
 
     function fs_mkdir_excl(path) result(state)
@@ -435,13 +336,16 @@ contains
         !! -1 error.
         character(len=*), intent(in) :: path
         integer :: state
-        state = int(fo_c_mkdir_excl(trim(path)//c_null_char))
+        type(status_t) :: status
+        call folder_create(trim(path), status)
+        state = 0
+        if (.not. status%ok()) state = merge(1, -1, status%code == STD_ERR_EXISTS)
     end function fs_mkdir_excl
 
     subroutine fs_sleep_ms(ms)
         !! Sleep for ms milliseconds without a shell.
         integer, intent(in) :: ms
-        call fo_c_sleep_ms(int(ms, c_int))
+        call time_sleep(int(ms, c_long_long)*1000000_c_long_long)
     end subroutine fs_sleep_ms
 
     logical function fs_pid_alive(pid)
@@ -483,35 +387,151 @@ contains
     end function fs_lock_stale
 
     integer function fs_copy_exec(src, dst) result(rc)
-        !! Copy src over dst and make dst executable (0755). 0 on success.
+        !! Replace dst by src and make it executable (0755). 0 on success.
         character(len=*), intent(in) :: src, dst
-        rc = int(fo_c_copy_exec(trim(src)//c_null_char, trim(dst)//c_null_char))
+        type(status_t) :: status
+        call file_copy(trim(src), trim(dst), status)
+        if (status%ok()) call file_set_permissions(trim(dst), int(o'755'), status)
+        rc = merge(0, -1, status%ok())
     end function fs_copy_exec
 
     integer function fs_copy_mode(src, dst) result(rc)
         character(len=*), intent(in) :: src, dst
+        type(file_info_t) :: info
+        type(status_t) :: status
 
-        rc = int(fo_c_copy_mode(trim(src)//c_null_char, trim(dst)//c_null_char))
+        call file_info(trim(src), info, status)
+        if (status%ok()) call file_set_permissions(trim(dst), info%permissions, status)
+        rc = merge(0, -1, status%ok())
     end function fs_copy_mode
 
     logical function fs_archive_matches(archive, objects) result(matches)
         !! The archive's members are exactly these objects, by basename and bytes.
+        !! Reads System V/GNU and BSD archives, so no `ar t` and `ar x` is started.
         character(len=*), intent(in) :: archive, objects(:)
-        character(len=:), allocatable :: packed
-        integer :: i
+        integer(c_long_long), parameter :: HEADER = 60
+        type(file_t) :: file
+        type(file_info_t) :: info
+        type(status_t) :: status
+        character(len=:), allocatable :: names, name
+        character(len=60) :: head
+        integer(c_long_long) :: at, size_, content, got, k
+        logical :: matched(size(objects))
+        integer :: i, ios
 
-        packed = ''
-        do i = 1, size(objects)
-            packed = packed//trim(objects(i))//c_null_char
+        matches = .false.
+        if (size(objects) < 1) return
+        call file_open(file, trim(archive), OPEN_READ, status)
+        if (.not. status%ok()) return
+        call file_info(file, info, status)
+        matched = .false.
+        names = ''
+        call file_read_at(file, 0_c_long_long, head, 8_c_long_long, got, status)
+        at = 8
+        ios = merge(0, 1, status%ok() .and. got == 8 .and. head(1:8) == '!<arch>'//achar(10))
+        do while (ios == 0 .and. at < info%size)
+            ios = 1
+            call file_read_at(file, at, head, HEADER, got, status)
+            if (got /= HEADER .or. head(59:60) /= '`'//achar(10)) exit
+            read (head(49:58), *, iostat=ios) size_
+            if (ios /= 0) exit
+            ios = 1
+            at = at + HEADER
+            content = at
+            if (size_ < 0 .or. at + size_ > info%size) exit
+            at = at + size_ + modulo(size_, 2_c_long_long)
+            name = trim(head(1:16))
+            if (name == '//') then
+                call read_part(content, size_, names)
+                ios = 0
+                cycle
+            else if (index(name, '#1/') == 1) then
+                ! BSD puts a long name before the content.
+                read (name(4:), *, iostat=ios) k
+                if (ios /= 0) exit
+                ios = 1
+                if (k <= 0 .or. k > size_) exit
+                call read_part(content, k, name)
+                if (index(name, c_null_char) > 0) name = name(:index(name, c_null_char) - 1)
+                content = content + k
+                size_ = size_ - k
+            else if (len(name) > 1 .and. name(1:1) == '/' .and. &
+                    verify(name(2:), '0123456789') == 0) then
+                ! GNU gives the place of a long name in the member "//".
+                read (name(2:), *, iostat=ios) k
+                if (ios /= 0) exit
+                ios = 1
+                if (k >= len(names)) exit
+                i = index(names(k + 1:), achar(10))
+                if (i == 0) i = int(len(names) - k) + 1
+                name = names(k + 1:k + i - 1)
+                if (has_suffix(name, '/')) name = name(:len(name) - 1)
+            else if (name /= '/' .and. name /= '/SYM64/' .and. has_suffix(name, '/')) then
+                name = name(:len(name) - 1)
+            end if
+            ios = 0
+            if (is_index(name)) cycle
+            ios = 1
+            do i = 1, size(objects)
+                if (matched(i)) cycle
+                if (objects(i)(index(objects(i), '/', back=.true.) + 1:) /= name) cycle
+                matched(i) = same_bytes(trim(objects(i)))
+                if (.not. matched(i)) cycle
+                ios = 0
+                exit
+            end do
         end do
-        matches = fo_c_archive_matches(trim(archive)//c_null_char, &
-            packed//c_null_char, int(size(objects), c_int)) == 1_c_int
+        call file_close(file, status)
+        matches = ios == 0 .and. all(matched)
+
+    contains
+
+        subroutine read_part(offset, n, text)
+            integer(c_long_long), intent(in) :: offset, n
+            character(len=:), allocatable, intent(out) :: text
+            allocate (character(len=n) :: text)
+            call file_read_at(file, offset, text, n, got, status)
+            if (got /= n) text = ''
+        end subroutine read_part
+
+        logical function is_index(member)
+            character(len=*), intent(in) :: member
+            is_index = member == '/' .or. member == '/SYM64/' .or. &
+                index(member, '__.SYMDEF') == 1
+        end function is_index
+
+        logical function same_bytes(path)
+            character(len=*), intent(in) :: path
+            type(file_t) :: object
+            type(file_info_t) :: other
+            character(len=65536) :: a, b
+            integer(c_long_long) :: done, part, got_b
+
+            same_bytes = .false.
+            call file_open(object, path, OPEN_READ, status)
+            if (.not. status%ok()) return
+            call file_info(object, other, status)
+            done = 0
+            do while (other%size == size_ .and. done < size_)
+                part = min(size_ - done, len(a, c_long_long))
+                call file_read_at(file, content + done, a, part, got, status)
+                call file_read_at(object, done, b, part, got_b, status)
+                if (got /= part .or. got_b /= part) exit
+                if (a(:part) /= b(:part)) exit
+                done = done + part
+            end do
+            same_bytes = other%size == size_ .and. done == size_
+            call file_close(object, status)
+        end function same_bytes
+
     end function fs_archive_matches
 
     integer function fs_rename(src, dst) result(rc)
         !! Atomic rename src to dst. 0 on success.
         character(len=*), intent(in) :: src, dst
-        rc = int(fo_c_rename_path(trim(src)//c_null_char, trim(dst)//c_null_char))
+        type(status_t) :: status
+        call name_rename(trim(src), trim(dst), status)
+        rc = merge(0, -1, status%ok())
     end function fs_rename
 
     subroutine fs_stat(path, mtime_ns, size, ok)
@@ -520,34 +540,119 @@ contains
         character(len=*), intent(in) :: path
         integer(c_long_long), intent(out) :: mtime_ns, size
         logical, intent(out) :: ok
+        type(file_info_t) :: info
+        type(status_t) :: status
 
-        integer(c_int) :: rc
-
-        mtime_ns = 0_c_long_long
-        size = 0_c_long_long
-        rc = fo_c_stat_fingerprint(trim(path)//c_null_char, mtime_ns, size)
-        ok = (rc == 0)
+        call file_info(trim(path), info, status)
+        ok = status%ok()
+        mtime_ns = info%modified
+        size = info%size
     end subroutine fs_stat
+
+    integer function fs_stat_key(path, mtime_ns, ctime_ns, size, device, inode) &
+            result(rc)
+        !! Everything that tells a rewritten file from the old one. ctime moves
+        !! even if mtime is set back. 0 on success.
+        character(len=*), intent(in) :: path
+        integer(c_long_long), intent(out) :: mtime_ns, ctime_ns, size, device, inode
+        type(file_info_t) :: info
+        type(status_t) :: status
+
+        call file_info(trim(path), info, status)
+        mtime_ns = info%modified
+        ctime_ns = info%changed
+        size = info%size
+        device = info%device
+        inode = info%id
+        rc = merge(0, -1, status%ok())
+    end function fs_stat_key
 
     subroutine fs_touch_if_older(path, min_age)
         !! Set the mtime of a cache file to now when it is older than min_age
         !! seconds, marking it as recently used for fs_dir_trim_lru.
         character(len=*), intent(in) :: path
         integer, intent(in) :: min_age
+        type(file_info_t) :: info
+        type(status_t) :: status
+        integer(c_long_long) :: now
 
-        call fo_c_touch_if_older(trim(path)//c_null_char, int(min_age, c_int))
+        call file_info(trim(path), info, status)
+        if (.not. status%ok()) return
+        now = time_now()
+        if (info%modified <= now .and. now - info%modified < min_age*SECOND) return
+        call file_set_modified(trim(path), now, status)
     end subroutine fs_touch_if_older
 
     integer function fs_dir_trim_lru(dir, max_bytes, period) result(removed)
         !! Bound a flat cache directory to max_bytes (least recently used
-        !! files go first, down to 80 %), at most once per period seconds.
-        !! Returns the number of removed files or a negative errno.
+        !! files go first, down to 80 %), at most once per period seconds, which
+        !! the time of <dir>/.trim-stamp tells. Temporaries ("*.tmp-*",
+        !! "*.tmp.*") go after an hour. No lock: concurrent trimmers and writers
+        !! only lose cache entries, and every reader treats a removed file as a
+        !! miss. Returns the number of removed files or a negative error number.
         character(len=*), intent(in) :: dir
         integer(c_long_long), intent(in) :: max_bytes
         integer, intent(in) :: period
+        type(string_list_t) :: names
+        type(file_t) :: file
+        type(file_info_t) :: info
+        type(status_t) :: status
+        integer, allocatable :: kinds(:), kept(:), order(:)
+        integer(c_long_long), allocatable :: used(:), bytes(:)
+        integer(c_long_long) :: now, total
+        character(len=:), allocatable :: stamp
+        integer :: i, k, n
 
-        removed = int(fo_c_dir_trim_lru(trim(dir)//c_null_char, max_bytes, &
-            int(period, c_int)))
+        removed = 0
+        if (len_trim(dir) == 0 .or. max_bytes <= 0) return
+        stamp = trim(dir)//'/.trim-stamp'
+        now = time_now()
+        call file_info(stamp, info, status)
+        if (status%ok() .and. info%modified <= now .and. &
+            now - info%modified < period*SECOND) return
+        call file_open(file, stamp, OPEN_WRITE, status, CREATE_IF_MISSING)
+        if (status%ok()) then
+            call file_close(file, status)
+            call file_set_modified(stamp, now, status)
+            call folder_list(trim(dir), names, kinds, status)
+        end if
+        if (.not. status%ok()) then
+            removed = -max(1, status%system_error)
+            return
+        end if
+        allocate (kept(names%n), used(names%n), bytes(names%n))
+        n = 0
+        total = 0
+        do i = 1, names%n
+            if (kinds(i) /= KIND_FILE .or. names%items(i)%s(1:1) == '.') cycle
+            call file_info(trim(dir)//'/'//names%items(i)%s, info, status)
+            if (.not. status%ok()) cycle
+            if (index(names%items(i)%s, '.tmp-') > 0 .or. &
+                index(names%items(i)%s, '.tmp.') > 0) then
+                if (info%modified > now - 3600*SECOND) cycle
+                call file_remove(trim(dir)//'/'//names%items(i)%s, status)
+                if (status%ok()) removed = removed + 1
+                cycle
+            end if
+            n = n + 1
+            kept(n) = i
+            used(i) = info%modified
+            bytes(i) = info%size
+            total = total + info%size
+        end do
+        if (total <= max_bytes) return
+        call sort_index(used(kept(:n)), order)
+        do k = 1, n
+            if (total <= max_bytes/5*4) exit
+            i = kept(order(k))
+            call file_remove(trim(dir)//'/'//names%items(i)%s, status)
+            if (status%ok()) removed = removed + 1
+            if (.not. status%ok() .and. status%code /= STD_ERR_NOT_FOUND) then
+                removed = -max(1, status%system_error)
+                return
+            end if
+            total = total - bytes(i)
+        end do
     end function fs_dir_trim_lru
 
     subroutine fs_identity(path, device, inode, ok)
@@ -555,49 +660,110 @@ contains
         character(len=*), intent(in) :: path
         integer(c_long_long), intent(out) :: device, inode
         logical, intent(out) :: ok
+        type(file_info_t) :: info
+        type(status_t) :: status
 
-        integer(c_int) :: rc
-
-        device = 0_c_long_long
-        inode = 0_c_long_long
-        rc = fo_c_stat_identity(trim(path)//c_null_char, device, inode)
-        ok = (rc == 0)
+        call file_info(trim(path), info, status)
+        ok = status%ok()
+        device = info%device
+        inode = info%id
     end subroutine fs_identity
 
     subroutine fs_tree_fingerprint(path, input_mode, sum, mixed, count, ok)
+        !! Order-independent fingerprint of every regular file below path. Input
+        !! mode ignores generated trees too, hidden ones such as build/fo/.lock
+        !! never count.
         character(len=*), intent(in) :: path
         logical, intent(in) :: input_mode
         integer(c_long_long), intent(out) :: sum, mixed, count
         logical, intent(out) :: ok
+        type(file_info_t) :: info
+        type(status_t) :: status
 
-        integer(c_int) :: mode, rc
-
-        mode = 0
-        if (input_mode) mode = 1
         sum = 0_c_long_long
         mixed = 0_c_long_long
         count = 0_c_long_long
-        rc = fo_c_tree_fingerprint(trim(path)//c_null_char, mode, sum, mixed, count)
-        ok = (rc == 0)
+        call file_info(trim(path), info, status)
+        ok = status%ok()
+        if (.not. ok) return
+        if (info%kind == KIND_FILE) then
+            call add_file(trim(path), info, sum, mixed, count)
+        else
+            call add_tree(trim(path), input_mode, .true., sum, mixed, count, ok)
+        end if
     end subroutine fs_tree_fingerprint
+
+    recursive subroutine add_tree(root, input_mode, top, sum, mixed, count, ok)
+        character(len=*), intent(in) :: root
+        logical, intent(in) :: input_mode, top
+        integer(c_long_long), intent(inout) :: sum, mixed, count
+        logical, intent(inout) :: ok
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(file_info_t) :: info
+        type(status_t) :: status
+        integer :: i
+
+        call folder_list(root, names, kinds, status)
+        ok = status%ok()
+        do i = 1, names%n
+            if (.not. ok) return
+            if (names%items(i)%s(1:1) == '.') cycle
+            if (input_mode) then
+                select case (names%items(i)%s)
+                case ('node_modules', 'venv', '__pycache__', 'site-packages')
+                    cycle
+                case ('build')
+                    if (top .and. kinds(i) == KIND_FOLDER) cycle
+                end select
+            end if
+            if (kinds(i) == KIND_FOLDER) then
+                call add_tree(root//'/'//names%items(i)%s, input_mode, .false., &
+                    sum, mixed, count, ok)
+            else if (kinds(i) == KIND_FILE) then
+                call file_info(root//'/'//names%items(i)%s, info, status)
+                if (status%ok()) call add_file(root//'/'//names%items(i)%s, info, &
+                    sum, mixed, count)
+            end if
+        end do
+    end subroutine add_tree
+
+    subroutine add_file(path, info, sum, mixed, count)
+        character(len=*), intent(in) :: path
+        type(file_info_t), intent(in) :: info
+        integer(c_long_long), intent(inout) :: sum, mixed, count
+        integer(c_long_long) :: item
+        character(len=24) :: state
+
+        state = transfer([info%modified, info%changed, info%size], state)
+        item = fnv1a_string(path//state)
+        sum = sum + item
+        mixed = ieor(mixed, ishftc(item, int(iand(item, 31_c_long_long))))
+        count = count + 1
+    end subroutine add_file
 
     subroutine fs_realpath(path, resolved, ok)
         character(len=*), intent(in) :: path
         character(len=*), intent(out) :: resolved
         logical, intent(out) :: ok
-        integer(c_int) :: rc
-        integer :: nul
+        character(len=:), allocatable :: whole
+        type(status_t) :: status
 
+        call name_resolve(trim(path), whole, status)
+        ok = status%ok() .and. len(whole) < len(resolved)
         resolved = ''
-        rc = fo_c_realpath(trim(path)//c_null_char, resolved, int(len(resolved), c_int))
-        ok = rc == 0
-        if (.not. ok) then
-            resolved = ''
-            return
-        end if
-        nul = index(resolved, achar(0))
-        if (nul > 0) resolved(nul:) = ' '
+        if (ok) resolved(:len(whole)) = fs_native_path(whole)
     end subroutine fs_realpath
+
+    subroutine fs_temporary_directory(path)
+        !! /var/tmp instead of /tmp, which is often in main memory.
+        character(len=:), allocatable, intent(out) :: path
+        if (fs_is_windows()) then
+            call folder_temporary(path)
+        else
+            path = '/var/tmp'
+        end if
+    end subroutine fs_temporary_directory
 
     function fs_canonical_path(path) result(canonical)
         !! The physical spelling of path (symlinks such as /var -> /private/var
@@ -620,24 +786,13 @@ contains
         character(len=*), intent(in) :: command
         character(len=*), intent(out) :: path
         logical, intent(out) :: ok
-
-        character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc
-        integer :: i
+        character(len=:), allocatable :: found
+        type(status_t) :: status
 
         path = ''
-        allocate (buf(len(path) + 1))
-        rc = fo_c_find_executable(trim(command)//c_null_char, buf, &
-            int(size(buf), c_int))
-        ok = rc == 0
-        if (.not. ok) return
-        do i = 1, size(buf)
-            if (buf(i) == c_null_char) then
-                call chars_to_str(buf, 1, i - 1, path)
-                return
-            end if
-        end do
-        ok = .false.
+        call program_find(trim(command), found, status)
+        ok = status%ok()
+        if (ok) call fs_realpath(found, path, ok)
     end subroutine fs_find_executable
 
     subroutine fs_collect_mod_dirs(root, items, n_items)
@@ -646,21 +801,47 @@ contains
         character(len=*), intent(in) :: root
         character(len=*), allocatable, intent(inout) :: items(:)
         integer, intent(out) :: n_items
-        character(kind=c_char), allocatable :: buf(:)
-        integer(c_int) :: rc, capacity
+        type(string_list_t) :: found
 
-        capacity = FS_COLLECT_CAP
-        do
-            allocate (buf(capacity))
-            rc = fo_c_collect_mod_dirs(trim(root)//c_null_char, buf, capacity)
-            if (rc /= -3 .or. capacity > huge(capacity) - capacity) exit
-            deallocate (buf)
-            capacity = 2*capacity
-        end do
-        call unpack_buffer(buf, int(rc), items, n_items)
-        call sort_items(items, n_items)
-        deallocate (buf)
+        if (len_trim(root) > 0) call collect_mod_dirs(trim(root), found)
+        call sorted_items(found, items, n_items)
     end subroutine fs_collect_mod_dirs
+
+    recursive subroutine collect_mod_dirs(root, found)
+        character(len=*), intent(in) :: root
+        type(string_list_t), intent(inout) :: found
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(status_t) :: status
+        logical :: here
+        integer :: i
+
+        call folder_list(root, names, kinds, status)
+        here = .false.
+        do i = 1, names%n
+            if (kinds(i) == KIND_FOLDER) then
+                call collect_mod_dirs(root//'/'//names%items(i)%s, found)
+            else
+                here = here .or. has_suffix(names%items(i)%s, '.mod')
+            end if
+        end do
+        if (here) call found%push(root)
+    end subroutine collect_mod_dirs
+
+    subroutine sorted_items(found, items, n_items)
+        type(string_list_t), intent(in) :: found
+        character(len=*), allocatable, intent(inout) :: items(:)
+        integer, intent(out) :: n_items
+        integer :: i
+
+        n_items = found%n
+        if (allocated(items)) deallocate (items)
+        allocate (items(n_items))
+        do i = 1, n_items
+            items(i) = found%items(i)%s
+        end do
+        call sort_items(items, n_items)
+    end subroutine sorted_items
 
     subroutine sort_items(items, n)
         !! Stable lexical sort so collected file lists are deterministic, the
@@ -685,48 +866,51 @@ contains
         end do
     end subroutine sort_items
 
-    subroutine unpack_buffer(buf, rc, items, n_items)
-        !! Split a NUL-separated C buffer of rc entries into items(:), which
-        !! is allocated to hold them all.
-        character(kind=c_char), intent(in) :: buf(:)
-        integer, intent(in) :: rc
-        character(len=*), allocatable, intent(inout) :: items(:)
-        integer, intent(out) :: n_items
-        integer :: i, start, k
+    ! For the C sources of fo. They return 0 or the number of the system error.
 
-        n_items = 0
-        if (allocated(items)) deallocate (items)
-        allocate (items(max(rc, 0)))
-        if (rc <= 0) return
-        start = 1
-        k = 0
-        do i = 1, size(buf)
-            if (k >= rc) exit
-            if (buf(i) == c_null_char) then
-                if (i > start) then
-                    n_items = n_items + 1
-                    call chars_to_str(buf, start, i - 1, items(n_items))
-                else
-                    n_items = n_items + 1
-                    items(n_items) = ''
-                end if
-                k = k + 1
-                start = i + 1
-            end if
+    integer(c_int) function fo_f_remove_tree(path) bind(C, name='fo_f_remove_tree') &
+            result(number)
+        character(kind=c_char), intent(in) :: path(*)
+        type(status_t) :: status
+        call folder_remove_tree(text_of(path), status)
+        number = number_of(status)
+    end function fo_f_remove_tree
+
+    integer(c_int) function fo_f_make_dir(path) bind(C, name='fo_f_make_dir') &
+            result(number)
+        character(kind=c_char), intent(in) :: path(*)
+        type(status_t) :: status
+        call folder_create(text_of(path), status, parents=.true.)
+        number = number_of(status)
+    end function fo_f_make_dir
+
+    subroutine fo_c_touch_if_older(path, min_age) bind(C, name='fo_c_touch_if_older')
+        character(kind=c_char), intent(in) :: path(*)
+        integer(c_int), value :: min_age
+        call fs_touch_if_older(text_of(path), int(min_age))
+    end subroutine fo_c_touch_if_older
+
+    pure integer(c_int) function number_of(status) result(number)
+        type(status_t), intent(in) :: status
+        number = 0
+        if (.not. status%ok()) number = int(max(1, status%system_error), c_int)
+    end function number_of
+
+    pure integer function length_of(path) result(n)
+        character(kind=c_char), intent(in) :: path(*)
+        n = 0
+        do while (path(n + 1) /= c_null_char)
+            n = n + 1
         end do
-    end subroutine unpack_buffer
+    end function length_of
 
-    subroutine chars_to_str(buf, lo, hi, str)
-        character(kind=c_char), intent(in) :: buf(:)
-        integer, intent(in) :: lo, hi
-        character(len=*), intent(out) :: str
-        integer :: i, n
-
-        str = ''
-        n = min(hi - lo + 1, len(str))
-        do i = 1, n
-            str(i:i) = char(ichar(buf(lo + i - 1)))
+    pure function text_of(path) result(text)
+        character(kind=c_char), intent(in) :: path(*)
+        character(len=length_of(path)) :: text
+        integer :: i
+        do i = 1, len(text)
+            text(i:i) = path(i)
         end do
-    end subroutine chars_to_str
+    end function text_of
 
 end module fo_fs
