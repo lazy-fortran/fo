@@ -74,8 +74,8 @@ A local compile-cache miss can ask an HTTP store (`FO_REMOTE_CACHE`, see
 what it compiles. `test_remote_cache_cli` covers the store as a directory and,
 with a stand-in for curl, token scope, checksum refusal, a rejecting store and,
 a copy of an fpm project at another path that compiles nothing. Limits:
-checkouts at different paths do not share test programs and the other
-path-bound actions of the section below; results with a path-bound key are
+checkouts at different paths do not share the path-bound actions of the section
+below; results with a path-bound key are
 uploaded although no other checkout can use them; one sh and curl per lookup;
 serial uploads; only the `shared` namespace is read.
 
@@ -85,8 +85,8 @@ serial uploads; only the `shared` namespace is read.
   sources of an fpm project with arguments relative to the project root, and
   their key covers these arguments instead of the project directory
   ([doc/user/cache.md](doc/user/cache.md#relocatable-results)). A copy of a project at
-  another path then takes its library and program objects from the cache, as
-  CMake projects already did; test programs are compiled in each checkout.
+  another path then takes all its objects from the cache, as CMake projects
+  already did.
 - `test_relocatable_fpm_cache_cli` fails with the unchanged driver and passes
   with candidate SHA256
   `83c5e702cda648a5ed1d5719f2e565a0c89c8decd1eedf11a13daa2fef5ebdf6`. It

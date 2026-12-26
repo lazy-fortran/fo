@@ -138,8 +138,11 @@ An action keeps absolute paths and so stays tied to its checkout, when its resul
   since no two compiles of it agree;
 - a flag or path that contains the project root;
 - compilers other than gfortran (flang writes the absolute source path into
-  the object whatever it is passed);
-- test programs, whose key also covers what they are linked with.
+  the object whatever it is passed).
+
+Test programs and their helpers have the same keys. An edited procedure body in
+the library links the affected tests again, and only a changed interface
+compiles them again.
 
 Switching the variable in a built tree compiles the tree again, and so does a
 change of `CPATH`, `C_INCLUDE_PATH` or the compiler variables above. A test

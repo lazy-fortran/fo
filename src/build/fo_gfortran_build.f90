@@ -180,6 +180,20 @@ module fo_gfortran_build
         type(node_dirs_t) :: chains(8)
     end type key_inputs_memo_t
 
+    type :: compile_includes_t
+        !! The module and include options of a project's compiles, and what
+        !! decides whether their results are shared by other checkouts.
+        character(len=:), allocatable :: absolute, relative, baseline
+        logical :: shared = .false.
+    end type compile_includes_t
+
+    type :: compile_call_t
+        !! How the compiler gets one source, and the key of what it reads.
+        character(len=:), allocatable :: source, tokens, key_text
+        logical :: relocatable = .false.
+        logical :: cacheable = .true.
+    end type compile_call_t
+
     !! Memory admission of the running test team (#364): budget and the sum
     !! of the reservations of the cases that run, in kB.
     integer(8), save :: memory_budget_kb = 0, memory_in_use_kb = 0
@@ -864,6 +878,92 @@ contains
         end if
         module_files = memo%module_files
     end subroutine source_key_inputs
+
+    subroutine compile_includes(project_dir, mod_dir, dep_includes, may_share, &
+            includes)
+        !! Module and include options below project_dir, also relative to it
+        !! when the results of gfortran compiles may be shared. Serial code only.
+        character(len=*), intent(in) :: project_dir, mod_dir
+        character(len=512), intent(in) :: dep_includes(:)
+        logical, intent(in) :: may_share
+        type(compile_includes_t), intent(out) :: includes
+        type(compiler_dialect_t) :: dialect
+        character(len=512) :: relative(size(dep_includes))
+        integer :: i
+
+        call make_includes_flag(mod_dir, dep_includes, size(dep_includes), &
+            includes%absolute)
+        call fc_base_flags_into(includes%baseline)
+        includes%relative = ''
+        dialect = compiler_dialect(fc_command())
+        includes%shared = may_share .and. cache_relocatable(.true.) .and. &
+            dialect%kind == COMPILER_GFORTRAN
+        if (.not. includes%shared) return
+        do i = 1, size(relative)
+            relative(i) = project_relative(dep_includes(i), project_dir)
+        end do
+        call make_includes_flag(project_relative(mod_dir, project_dir), relative, &
+            size(relative), includes%relative)
+    end subroutine compile_includes
+
+    subroutine plan_compile(project_dir, source, project_flags, flags_key, includes, &
+            dirs, memo, plan)
+        !! Arguments and key text of one compile of an fpm source, relative to
+        !! the project root where every checkout then gets the same object.
+        !! flags_key names the compiler policy and project_flags. The caller
+        !! adds the interfaces the source uses. Serial code only.
+        character(len=*), intent(in) :: project_dir, source, project_flags, flags_key
+        type(compile_includes_t), intent(in) :: includes
+        character(len=512), intent(in) :: dirs(:)
+        type(key_inputs_memo_t), intent(inout) :: memo
+        type(compile_call_t), intent(out) :: plan
+        integer, parameter :: MAX_KEY_TEXT = 3072
+        type(include_closure_t) :: closure
+        character(len=HASH_LEN) :: module_files
+        character(len=:), allocatable :: key_tokens, debug_options, context, relative
+        logical :: debug_info
+
+        plan%source = source
+        plan%tokens = with_user_flags(includes%absolute, project_flags)
+        call source_key_inputs(project_dir, source, dirs, plan%tokens, memo, closure, &
+            module_files)
+        plan%cacheable = .not. closure%unresolved
+        ! A date or time macro gives every compile another object.
+        if (includes%shared .and. .not. closure%time_macros) then
+            relative = project_relative(source, project_dir)
+            plan%relocatable = location_free_compile( &
+                includes%baseline//' '//project_flags, includes%relative, relative, &
+                project_dir)
+        end if
+        if (plan%relocatable) then
+            plan%source = relative
+            plan%tokens = with_user_flags(includes%relative, project_flags)
+            ! Debug information records the compile directory, the one
+            ! absolute path left. Mapped whatever the flags say, so no
+            ! overlooked debug option can leave it in a shared object.
+            debug_options = ''
+            if (is_macos()) then
+                ! Darwin's assembler writes its own line table.
+                call location_free_tokens(plan%tokens, key_tokens, debug_info)
+                if (debug_info) debug_options = new_line('a')// &
+                    '-Wa,-fdebug-compilation-dir=.'
+            end if
+            key_tokens = plan%tokens//new_line('a')// &
+                '-fdebug-prefix-map=<root>=.'//debug_options
+            plan%tokens = plan%tokens//new_line('a')//'-fdebug-prefix-map='// &
+                trim(project_dir)//'=.'//debug_options
+            context = relocatable_compile_context(plan%source, key_tokens)
+        else
+            context = source_compile_context(source, project_dir, plan%tokens)
+        end if
+        plan%key_text = flags_key//new_line('a')//'source-context:'//context// &
+            key_inputs_text(closure, module_files, plan%relocatable)
+        if (len(plan%key_text) > MAX_KEY_TEXT) then
+            ! Never cut the inputs off a long key text.
+            call text_digest(plan%key_text, module_files)
+            plan%key_text = 'long-key-text:'//module_files
+        end if
+    end subroutine plan_compile
 
     function key_inputs_text(closure, module_files, relocatable) result(text)
         !! Key text of source_key_inputs. The includes count when the action
@@ -2458,14 +2558,9 @@ contains
         integer, allocatable :: node_decl(:)
         !! Sources compiled with project-relative arguments (FO_CACHE_RELOCATABLE).
         logical, allocatable :: node_relocatable(:)
-        character(len=512), allocatable :: relative_includes(:)
-        character(len=:), allocatable :: relative_includes_flag, baseline_flags
-        character(len=:), allocatable :: source_argument, key_tokens, debug_options
-        logical :: relocatable_mode, debug_info
-        type(compiler_dialect_t) :: dialect
-        type(include_closure_t) :: closure
+        type(compile_includes_t) :: includes
+        type(compile_call_t) :: call_of
         type(key_inputs_memo_t) :: key_memo
-        character(len=HASH_LEN) :: module_files
         integer :: action_index
         logical :: with_actions
         type(scan_unit_t), allocatable :: units_a(:), units_b(:), units_c(:)
@@ -2479,7 +2574,6 @@ contains
         logical :: has_cycle
         logical :: allow_cache
         character(len=512) :: obj_path
-        character(len=:), allocatable :: includes_flag
         character(len=512) :: c_line
         character(len=512), allocatable :: cfiles(:)
         character(len=MAX_PATH), allocatable :: compdb_sources(:)
@@ -2571,7 +2665,6 @@ contains
         end if
         call dag_levels(dag, topo_order, n_order, node_levels, n_levels)
         call remove_shadow_mods(project_dir, dag)
-        call make_includes_flag(mod_dir, dep_includes, n_dep_includes, includes_flag)
         call package_source_flags(filenames, flags, config, deps, n_deps_resolved, &
             source_flags, exitcode)
         if (exitcode /= 0) return
@@ -2584,18 +2677,8 @@ contains
         node_decl = 0
         allocate (node_relocatable(n_max))
         node_relocatable = .false.
-        dialect = compiler_dialect(fc_command())
-        relocatable_mode = .not. with_actions .and. .not. present(declared_flags) &
-            .and. cache_relocatable(.true.) .and. dialect%kind == COMPILER_GFORTRAN
-        if (relocatable_mode) then
-            allocate (relative_includes(n_dep_includes))
-            do i = 1, n_dep_includes
-                relative_includes(i) = project_relative(dep_includes(i), project_dir)
-            end do
-            call make_includes_flag(project_relative(mod_dir, project_dir), &
-                relative_includes, n_dep_includes, relative_includes_flag)
-            call fc_base_flags_into(baseline_flags)
-        end if
+        call compile_includes(project_dir, mod_dir, dep_includes(:n_dep_includes), &
+            .not. with_actions .and. .not. present(declared_flags), includes)
         if (present(declared_flags)) then
             do i = 1, n_order
                 node_id = topo_order(i)
@@ -2639,8 +2722,7 @@ contains
             if (is_prog(node_id) .and. .not. app_program_selected( &
                 filenames(node_id), project_dir, app_dir, config)) cycle
             call make_obj_path(filenames(node_id), project_dir, obj_dir, obj_path)
-            node_tokens(node_id)%s = with_user_flags(includes_flag, &
-                source_flags(node_id))
+            node_tokens(node_id)%s = ''
             node_compiler(node_id)%s = ''
             node_mod_dir(node_id)%s = mod_dir
             node_depfile(node_id)%s = ''
@@ -2684,58 +2766,16 @@ contains
             else
                 source_key_flags(node_id) = compile_key_flags(source_flags(node_id))
             end if
-            closure = include_closure_t()
-            module_files = ''
-            if (node_fortran(node_id) .and. .not. allocated(node_dirs(node_id)%d)) then
-                call source_key_inputs(project_dir, trim(filenames(node_id)), &
-                    dep_includes(:n_dep_includes), node_tokens(node_id)%s, &
-                    key_memo, closure, module_files)
-                if (closure%unresolved) smod_cacheable(node_id) = .false.
+            if (.not. allocated(node_dirs(node_id)%d)) then
+                call plan_compile(project_dir, trim(filenames(node_id)), &
+                    trim(source_flags(node_id)), trim(source_key_flags(node_id)), &
+                    includes, dep_includes(:n_dep_includes), key_memo, call_of)
+                if (.not. call_of%cacheable) smod_cacheable(node_id) = .false.
+                node_relocatable(node_id) = call_of%relocatable
+                node_location(node_id)%s = call_of%source
+                node_tokens(node_id)%s = call_of%tokens
+                source_key_flags(node_id) = call_of%key_text
             end if
-            if (relocatable_mode) then
-                source_argument = project_relative(filenames(node_id), project_dir)
-                ! A date or time macro gives every compile another object.
-                node_relocatable(node_id) = .not. closure%time_macros .and. &
-                    location_free_compile( &
-                    baseline_flags//' '//trim(source_flags(node_id)), &
-                    relative_includes_flag, source_argument, project_dir)
-            end if
-            if (node_relocatable(node_id)) then
-                node_location(node_id)%s = source_argument
-                node_tokens(node_id)%s = with_user_flags(relative_includes_flag, &
-                    source_flags(node_id))
-                ! Debug information records the compile directory, the one
-                ! absolute path left. Mapped whatever the flags say, so no
-                ! overlooked debug option can leave it in a shared object.
-                debug_options = ''
-                if (is_macos()) then
-                    ! Darwin's assembler writes its own line table.
-                    call location_free_tokens(node_tokens(node_id)%s, key_tokens, &
-                        debug_info)
-                    if (debug_info) debug_options = new_line('a')// &
-                        '-Wa,-fdebug-compilation-dir=.'
-                end if
-                key_tokens = node_tokens(node_id)%s//new_line('a')// &
-                    '-fdebug-prefix-map=<root>=.'//debug_options
-                node_tokens(node_id)%s = node_tokens(node_id)%s//new_line('a')// &
-                    '-fdebug-prefix-map='//trim(project_dir)//'=.'//debug_options
-                source_key_flags(node_id) = trim(source_key_flags(node_id))// &
-                    new_line('a')//'source-context:'//relocatable_compile_context( &
-                    source_argument, key_tokens)
-            else if (.not. with_actions) then
-                source_key_flags(node_id) = &
-                    trim(source_key_flags(node_id))//new_line('a')// &
-                    'source-context:'//source_compile_context( &
-                    filenames(node_id), project_dir, node_tokens(node_id)%s)
-            end if
-            key_tokens = trim(source_key_flags(node_id))// &
-                key_inputs_text(closure, module_files, node_relocatable(node_id))
-            if (len(key_tokens) > len(source_key_flags)) then
-                ! Never cut the inputs off a long key text.
-                call text_digest(key_tokens, module_files)
-                key_tokens = 'long-key-text:'//module_files
-            end if
-            source_key_flags(node_id) = key_tokens
             if (size(interfaces(node_id)%modules) > 1) &
                 source_key_flags(node_id) = trim(source_key_flags(node_id))// &
                 '|fo-interface-vector-v1'
@@ -2796,7 +2836,7 @@ contains
                 call save_mod_keys(mod_dir, dag, n_order, topo_order, new_mod_keys)
             end if
         else
-            if (relocatable_mode) call append_compile_directory('', project_dir, log_file)
+            if (includes%shared) call append_compile_directory('', project_dir, log_file)
             do i = 1, n_order
                 node_id = topo_order(i)
                 if (len_trim(filenames(node_id)) == 0) cycle
@@ -2829,13 +2869,13 @@ contains
         if (present(declared_flags)) then
             if (present(compile_database)) then
                 call compdb_write(compile_database, project_dir, compdb_sources, &
-                    compdb_objects, n_compdb, fc_command(), '', includes_flag, &
+                    compdb_objects, n_compdb, fc_command(), '', includes%absolute, &
                     flags, compdb_flags)
             end if
         else
             call compdb_write(trim(project_dir)//'/build/compile_commands.json', &
                 project_dir, compdb_sources, compdb_objects, n_compdb, &
-                fc_command(), fc_base_flags(), includes_flag, flags, compdb_flags)
+                fc_command(), fc_base_flags(), includes%absolute, flags, compdb_flags)
         end if
 
         do i = 1, n_order
@@ -4508,7 +4548,8 @@ contains
         integer :: run_store_ierr
         logical :: allow_cache
         character(len=512) :: obj_path, bin_path
-        character(len=:), allocatable :: incl_flag, helper_includes
+        type(compile_includes_t) :: includes
+        type(compile_call_t), allocatable :: compiles(:)
         character(len=MAX_PATH) :: tname
         character(len=MAX_PATH) :: fname_local
         character(len=512) :: log_local
@@ -4516,16 +4557,13 @@ contains
         integer :: cache_ierr, compile_cache_ierr
         character(len=256) :: compiler
         character(len=HASH_LEN), allocatable :: dep_keys(:)
-        character(len=HASH_LEN) :: output_key, lib_hash
+        character(len=HASH_LEN) :: output_key
         character(len=HASH_LEN) :: link_base
         integer :: n_dep, n_test_includes
         character(len=512), allocatable :: test_includes(:)
-        character(len=1024) :: test_flags
+        character(len=1024) :: test_flags, compile_flags
         integer :: dnode
-        character(len=:), allocatable :: test_key_flags
-        type(include_closure_t) :: closure
         type(key_inputs_memo_t) :: key_memo
-        character(len=HASH_LEN) :: module_files
         character(len=512), allocatable :: helper_objs(:)
         character(len=512), allocatable :: all_lib_objs(:), link_inputs(:)
         integer :: n_helper_objs, n_all_lib, n_link_inputs, n_link_dep_objs
@@ -4535,7 +4573,6 @@ contains
         logical :: in_lib
         type(resolved_src_t), allocatable :: devsrcs(:)
         character(len=4096), allocatable :: helper_flags(:)
-        character(len=:), allocatable :: merged_flags
         integer :: n_dev, d, nud, n_max
         type(scan_unit_t), allocatable :: udev(:)
         type(fpm_config_t), allocatable :: manifest_config
@@ -4543,6 +4580,7 @@ contains
         test_flags = ''
         if (present(flags)) test_flags = flags
         call append_array_temporary_warning_flag(fc_command(), test_flags)
+        compile_flags = test_flags
         exitcode = 0
         if (present(n_compiled)) n_compiled = 0
         call fpm_config_allocate(manifest_config)
@@ -4588,11 +4626,8 @@ contains
             exitcode = 1
             return
         end if
-        call make_includes_flag(mod_dir, dep_includes, n_dep_includes, incl_flag)
-        helper_includes = incl_flag
-        if (len_trim(test_flags) > 0) then
-            incl_flag = with_user_flags(incl_flag, test_flags)
-        end if
+        call compile_includes(project_dir, mod_dir, dep_includes(:n_dep_includes), &
+            .true., includes)
         call cache_init(c, cache_ierr)
         call cache_init(compile_cache, compile_cache_ierr, compile=.true.)
         allow_cache = .true.
@@ -4660,21 +4695,13 @@ contains
         call package_source_flags(filenames, test_flags, manifest_config, &
             devsrcs, n_dev, helper_flags, exitcode)
         if (exitcode /= 0) return
-        do i = 1, size(helper_flags)
-            merged_flags = with_user_flags(helper_includes, helper_flags(i))
-            if (len(merged_flags) > len(helper_flags(i))) then
-                call flags_too_long(filenames(i), len(helper_flags(i)), exitcode)
-                return
-            end if
-            helper_flags(i) = merged_flags
-        end do
         n_test_includes = n_dep_includes + 1
         allocate (test_includes(n_test_includes))
         test_includes(1) = trim(mod_dir)
         test_includes(2:) = dep_includes(:n_dep_includes)
         call compile_test_helpers(project_dir, obj_dir, tunits(:n_tests), &
             dag, filenames, is_prog, &
-            topo_order, n_order, run_nodes, n_run, incl_flag, log_file, &
+            topo_order, n_order, run_nodes, n_run, includes, log_file, &
             helper_objs, n_helper_objs, exitcode, helper_flags, &
             compile_cache, compile_cache_ierr, compiler, mod_dir, &
             dep_includes(:n_dep_includes), test_includes, n_test_includes)
@@ -4703,13 +4730,6 @@ contains
             n_all_lib = n_all_lib + 1
             all_lib_objs(n_all_lib) = helper_objs(i)
         end do
-        ! A test's pass/fail depends on the IMPLEMENTATION of the whole library
-        ! it links, not just the interfaces it uses. The .mod (interface) hashes
-        ! from add_external_dep_keys miss private-body changes, so a cached pass
-        ! could survive a behaviour change in a dependency. Fold a hash of the
-        ! linked library objects into every test key so any implementation
-        ! change invalidates the cached result.
-        call hash_lib_objs(all_lib_objs, n_all_lib, lib_hash)
         link_base = ''
         if (cache_ierr == 0) call link_base_digest(project_dir, all_lib_objs, n_all_lib, &
             test_dep_objs, n_test_dep_objs, link_libs, n_link_libs, link_base)
@@ -4748,7 +4768,9 @@ contains
             end if
         end if
 
-        allocate (test_links(n_run))
+        ! A test object depends on the interfaces the test uses. What the library
+        ! does with them belongs to the link and to the verdict.
+        allocate (test_links(n_run), compiles(n_run))
         do i = 1, n_run
             if (run_build_indices(i) /= i) cycle
             node_id = run_nodes(i)
@@ -4771,30 +4793,13 @@ contains
             call add_external_dep_keys(tunits, n_tests, filenames(node_id), &
                 test_includes, n_test_includes, &
                 dep_keys, n_dep)
-            if (len_trim(lib_hash) > 0) then
-                n_dep = n_dep + 1
-                dep_keys(n_dep) = lib_hash
-            end if
-            call source_key_inputs(project_dir, trim(filenames(node_id)), &
-                dep_includes(:n_dep_includes), incl_flag, key_memo, closure, &
-                module_files)
-            test_key_flags = compile_key_flags(test_flags)//new_line('a')// &
-                'source-context:'//source_compile_context( &
-                filenames(node_id), project_dir, incl_flag)// &
-                key_inputs_text(closure, module_files, .false.)
-            if (len_trim(test_links(i)%digest) > 0) test_key_flags = &
-                trim(test_key_flags)//new_line('a')//'test-link:'// &
-                trim(test_links(i)%digest)
-            test_key_flags = trim(test_key_flags)//new_line('a')// &
-                'test-link-flags:'//test_links(i)%flags
-            if (len_trim(run_args(i)) > 0) then
-                test_key_flags = trim(test_key_flags)//new_line('a')// &
-                    'test-args:'//trim(run_args(i))
-            end if
-            run_keys(i) = cache_key_for(filenames(node_id), compiler, &
-                test_key_flags, dep_keys, n_dep, &
+            call plan_compile(project_dir, trim(filenames(node_id)), &
+                trim(compile_flags), compile_key_flags(compile_flags), includes, &
+                dep_includes(:n_dep_includes), key_memo, compiles(i))
+            run_keys(i) = ''
+            if (compiles(i)%cacheable) run_keys(i) = cache_key_for( &
+                filenames(node_id), compiler, compiles(i)%key_text, dep_keys, n_dep, &
                 include_dirs=dep_includes(:n_dep_includes))
-            if (closure%unresolved) run_keys(i) = ''
         end do
 
         run_exits = 0
@@ -4823,8 +4828,9 @@ contains
                 end if
             end if
             if (.not. restored) then
-                call compile_f90(project_dir, fname_local, obj_path, incl_flag, &
-                    log_local, run_exits(i))
+                call compile_f90(project_dir, compiles(i)%source, obj_path, &
+                    compiles(i)%tokens, log_local, run_exits(i), &
+                    relocatable=compiles(i)%relocatable)
                 run_compiled(i) = run_exits(i) == 0
             end if
             if (run_exits(i) == 0) then
@@ -4861,6 +4867,8 @@ contains
         do i = 1, n_run
             tname = run_names(i)
             if (run_exits(i) /= 0) then
+                if (includes%shared) &
+                    call append_compile_directory(run_logs(i), project_dir, log_file)
                 call append_test_stdout_block(run_logs(i), log_file, tname)
                 if (run_exits(i) == 124) then
                     call append_timeout_status(log_file, tname)
@@ -4869,6 +4877,8 @@ contains
                 end if
                 if (exitcode == 0) exitcode = run_exits(i)
             else
+                if (includes%shared) &
+                    call append_compile_directory(run_logs(i), project_dir, log_file)
                 call append_log_file(trim(run_logs(i)), log_file)
                 if (compile_cache_ierr == 0 .and. run_compiled(i) .and. &
                     len_trim(run_keys(i)) > 0) then
@@ -5666,7 +5676,7 @@ contains
 
     subroutine compile_test_helpers(project_dir, obj_dir, units, dag, &
             filenames, is_prog, &
-            topo_order, n_order, run_nodes, n_run, incl_flag, log_file, &
+            topo_order, n_order, run_nodes, n_run, includes, log_file, &
             helper_objs, n_helper_objs, exitcode, source_flags, &
             compile_cache, compile_cache_ierr, compiler, mod_dir, dep_includes, &
             module_dirs, n_module_dirs)
@@ -5683,7 +5693,7 @@ contains
         character(len=MAX_PATH), intent(in) :: filenames(:)
         logical, intent(in) :: is_prog(:)
         integer, intent(in) :: topo_order(:), n_order, run_nodes(:), n_run
-        character(len=*), intent(in) :: incl_flag
+        type(compile_includes_t), intent(in) :: includes
         character(len=*), intent(in) :: source_flags(:)
         character(len=512), allocatable, intent(inout) :: helper_objs(:)
         integer, intent(out) :: n_helper_objs
@@ -5698,16 +5708,15 @@ contains
         integer :: i, j, k, node_id, n_levels, lvl, n_level, n_dep, team_size
         integer :: cache_ierr
         character(len=512) :: obj_path
-        character(len=HASH_LEN) :: module_files, output_key
+        character(len=HASH_LEN) :: output_key
         character(len=HASH_LEN), allocatable :: dep_keys(:)
-        character(len=:), allocatable :: key_text
         logical, allocatable :: needed(:)
         integer, allocatable :: levels(:), level_nodes(:), level_exits(:)
         character(len=HASH_LEN), allocatable :: level_keys(:)
         character(len=512), allocatable :: level_logs(:)
         logical, allocatable :: level_hit(:), smod_ok(:)
         type(source_interfaces_t), allocatable :: interfaces(:)
-        type(include_closure_t) :: closure
+        type(compile_call_t), allocatable :: compiles(:)
         type(key_inputs_memo_t) :: key_memo
 
         n_helper_objs = 0
@@ -5746,7 +5755,7 @@ contains
         call dag_levels(dag, topo_order, n_order, levels, n_levels)
         allocate (level_nodes(n_order), level_exits(n_order), level_keys(n_order))
         allocate (level_logs(n_order), level_hit(n_order), smod_ok(n_order))
-        allocate (interfaces(n_order))
+        allocate (interfaces(n_order), compiles(n_order))
         do lvl = 0, n_levels - 1
             n_level = 0
             ! Keys need the interfaces of the previous levels' helpers, and
@@ -5764,20 +5773,18 @@ contains
                     interfaces(n_level)%modules)
                 call source_smod_names(filenames(node_id), &
                     interfaces(n_level)%submodules, smod_ok(n_level))
+                call plan_compile(project_dir, trim(filenames(node_id)), &
+                    trim(source_flags(node_id)), &
+                    compile_key_flags(trim(source_flags(node_id))), includes, &
+                    dep_includes, key_memo, compiles(n_level))
                 if (compile_cache_ierr /= 0 .or. .not. smod_ok(n_level)) cycle
-                call source_key_inputs(project_dir, trim(filenames(node_id)), &
-                    dep_includes, trim(source_flags(node_id)), key_memo, closure, &
-                    module_files)
-                if (closure%unresolved) cycle
+                if (.not. compiles(n_level)%cacheable) cycle
                 n_dep = 0
                 call add_external_dep_keys(units, size(units), filenames(node_id), &
                     module_dirs, n_module_dirs, dep_keys, n_dep)
-                key_text = compile_key_flags(trim(source_flags(node_id)))// &
-                    new_line('a')//'source-context:'//source_compile_context( &
-                    filenames(node_id), project_dir, trim(source_flags(node_id)))// &
-                    key_inputs_text(closure, module_files, .false.)
                 level_keys(n_level) = cache_key_for(filenames(node_id), compiler, &
-                    key_text, dep_keys, n_dep, include_dirs=dep_includes)
+                    compiles(n_level)%key_text, dep_keys, n_dep, &
+                    include_dirs=dep_includes)
             end do
             if (n_level == 0) cycle
 
@@ -5798,8 +5805,9 @@ contains
                         call fs_remove_file(trim(mod_dir)//'/'// &
                             trim(interfaces(j)%submodules(k))//'.smod')
                     end do
-                    call compile_f90(project_dir, filenames(node_id), obj_path, &
-                        source_flags(node_id), level_logs(j), level_exits(j))
+                    call compile_f90(project_dir, compiles(j)%source, obj_path, &
+                        compiles(j)%tokens, level_logs(j), level_exits(j), &
+                        relocatable=compiles(j)%relocatable)
                 end if
             end do
             !$omp end parallel do
@@ -5811,9 +5819,12 @@ contains
                     ! A launch from a crowded OpenMP region can fail
                     ! transiently; a real diagnostic fails again.
                     call truncate_file(trim(level_logs(j)))
-                    call compile_f90(project_dir, filenames(node_id), obj_path, &
-                        source_flags(node_id), level_logs(j), level_exits(j))
+                    call compile_f90(project_dir, compiles(j)%source, obj_path, &
+                        compiles(j)%tokens, level_logs(j), level_exits(j), &
+                        relocatable=compiles(j)%relocatable)
                 end if
+                if (includes%shared) &
+                    call append_compile_directory(level_logs(j), project_dir, log_file)
                 call append_log_file(trim(level_logs(j)), log_file)
                 call delete_tmpfile(level_logs(j))
                 if (level_exits(j) /= 0) then

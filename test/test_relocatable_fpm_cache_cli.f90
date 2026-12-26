@@ -17,6 +17,8 @@ program test_relocatable_fpm_cache_cli
     !!    diagnostic names its file so that it opens from any directory;
     !!  - a fetched dependency and a path dependency outside the project are
     !!    reused by a moved consumer, a moved dependency is compiled again.
+    !!  - a test program is compiled again when the interface it uses changes,
+    !!    not for an edited procedure body and not in a copy.
     use fo_fs, only: fs_find_executable, fs_canonical_path
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree, set_mode
@@ -52,6 +54,7 @@ program test_relocatable_fpm_cache_cli
     call bound_builds_stay_bound()
     call switching_the_mode_rebuilds()
     call dependencies_follow_their_location()
+    call test_programs_follow_interfaces()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -194,6 +197,59 @@ contains
         call assert_equal_integer(compiles(), 1, 'a renamed source is another action')
         call assert_contains(read_text(log), 'app/start.f90', 'the renamed unit is compiled')
     end subroutine changed_inputs_compile
+
+    subroutine write_tested_project(root, header, answer)
+        !! A library, a test helper and a test that fails unless answer is 42.
+        character(len=*), intent(in) :: root, header, answer
+
+        call write_text(join_path(root, 'fpm.toml'), 'name = "tested"'//nl)
+        call write_text(join_path(root, 'src/tested.f90'), 'module tested'//nl// &
+            '    implicit none'//nl//'contains'//nl//header//nl// &
+            '        answer = '//answer//nl//'    end function'//nl//'end module'//nl)
+        call write_text(join_path(root, 'test/helper.f90'), 'module helper'//nl// &
+            '    use tested, only: answer'//nl//'    implicit none'//nl//'contains'//nl// &
+            '    subroutine check()'//nl// &
+            '        if (answer() /= 42) error stop ''wrong answer'''//nl// &
+            '    end subroutine'//nl//'end module'//nl)
+        call write_text(join_path(root, 'test/test_answer.f90'), &
+            'program test_answer'//nl//'    use helper, only: check'//nl// &
+            '    use tested, only: answer'//nl//'    implicit none'//nl// &
+            '    if (answer() == 0) error stop'//nl// &
+            '    call check()'//nl//'end program'//nl)
+    end subroutine write_tested_project
+
+    subroutine test_programs_follow_interfaces()
+        character(len=*), parameter :: plain_header = '    integer function answer()'
+        character(len=*), parameter :: other_header = &
+            '    integer function answer(step)'//nl// &
+            '        integer, intent(in), optional :: step'
+        character(:), allocatable :: first, second
+        type(process_result_t) :: result
+
+        first = join_path(scratch, 'tested')
+        second = join_path(scratch, 'tested-longer-copy')
+        call write_tested_project(first, plain_header, '42')
+        call write_tested_project(second, plain_header, '42')
+        call fo(first, 'test', relocatable, result)
+        call assert_equal_integer(compiles(), 3, 'library, helper and test are compiled')
+        call fo(second, 'test', relocatable, result)
+        call assert_equal_integer(compiles(), 0, &
+            'a copy compiles neither helper nor test: '//read_text(log))
+        call assert_contains(result%stdout//result%stderr, '1 pass', &
+            'the test linked from restored objects passes')
+
+        call write_tested_project(first, plain_header, '43')
+        call fo(first, 'test', relocatable, result, may_fail=.true.)
+        call assert_equal_string(read_text(log), 'src/tested.f90'//nl, &
+            'a body edit compiles only the edited unit')
+        call assert_contains(result%stdout//result%stderr, 'wrong answer', &
+            'and the test runs against the new body')
+
+        call write_tested_project(first, other_header, '42')
+        call fo(first, 'test', relocatable, result)
+        call assert_equal_integer(compiles(), 3, &
+            'an interface edit compiles helper and test again: '//read_text(log))
+    end subroutine test_programs_follow_interfaces
 
     subroutine write_include_project(root, order, one, two)
         !! app/main.F90 includes probe.inc. two/ always provides it, with the
