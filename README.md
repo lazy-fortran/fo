@@ -38,6 +38,8 @@ fo: [1/1] PASS test_hello 1.51s
 ## Related projects
 
 [dat](https://github.com/lazy-fortran/dat) records the runs of a finished program
-and manages their data. Neither project needs the other.
+and manages their data. Neither project needs the other. Its
+[vision](https://github.com/lazy-fortran/dat/blob/main/VISION.md) shows how fo, dat and
+other projects fit together.
 
 MIT license, see [LICENSE](LICENSE).
