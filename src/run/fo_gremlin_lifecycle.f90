@@ -1,7 +1,11 @@
 module fo_gremlin_lifecycle
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_fs, only: fs_sleep_ms
+    use fo_state_files, only: append_once, LINE_OTHER, LINE_SAME, LINE_INVALID, &
+        APPEND_INVALID
+    use fortstd_status, only: status_t, STD_ERR_FORMAT, STD_ERR_ARGUMENT
+    use fortstd_system, only: file_t, file_info_t, file_open, file_close, file_lock, &
+        file_info, file_read_at, file_write_at, OPEN_READ_WRITE, CREATE_IF_MISSING, KIND_FILE
     use fo_exec_service, only: exec_clock_ms
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_gremlin_request, only: gremlin_json_text_valid
@@ -18,6 +22,10 @@ module fo_gremlin_lifecycle
     integer, parameter, public :: LIFECYCLE_CONFLICT = 3
     integer, parameter, public :: LIFECYCLE_TOO_LARGE = 4
     integer, parameter, public :: LIFECYCLE_MAX_EVENT = 262144
+    ! what `gremlin_freshness_update` does
+    integer, parameter, public :: FRESH_READ = 0, FRESH_REQUEST = 1, FRESH_ANSWER = 2, &
+        FRESH_READ_ANSWER = 3
+    character(len=*), parameter :: EVENT_ID = '"event_id":"'
 
     type, public :: gremlin_lifecycle_event_t
         integer :: version = 1
@@ -58,42 +66,80 @@ module fo_gremlin_lifecycle
     public :: gremlin_lifecycle_make_id
     public :: gremlin_freshness_update, gremlin_freshness_check
 
-    interface
-        function c_freshness_update(path, operation, ticket) &
-                bind(C, name='fo_c_gremlin_freshness_update') result(ierr)
-            import :: c_char, c_int, c_int64_t
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: operation
-            integer(c_int64_t), intent(inout) :: ticket
-            integer(c_int) :: ierr
-        end function c_freshness_update
-        function c_lifecycle_append(path, event_id, record) &
-                bind(C, name='fo_c_gremlin_lifecycle_append') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*), event_id(*), record(*)
-            integer(c_int) :: ierr
-        end function c_lifecycle_append
-    end interface
-
 contains
 
     subroutine gremlin_freshness_update(path, operation, ticket, ierr)
         character(len=*), intent(in) :: path
         integer, intent(in) :: operation
-        integer(c_int64_t), intent(inout) :: ticket
+        integer(int64), intent(inout) :: ticket
         integer, intent(out) :: ierr
-        ierr = c_freshness_update(trim(path)//c_null_char, int(operation, c_int), ticket)
+        type(file_t) :: file
+        type(status_t) :: status, closing
+
+        call file_open(file, trim(path), OPEN_READ_WRITE, status, CREATE_IF_MISSING, &
+            int(o'600'), follow=.false.)
+        if (status%ok()) then
+            call file_lock(file, status, wait=.false.)
+            if (status%ok()) call update_counters(file, operation, ticket, status)
+            call file_close(file, closing)
+        end if
+        ierr = status%code
     end subroutine gremlin_freshness_update
+
+    subroutine update_counters(file, operation, ticket, status)
+        !! The file holds two numbers: requests made and requests answered.
+        type(file_t), intent(in) :: file
+        integer, intent(in) :: operation
+        integer(int64), intent(inout) :: ticket
+        type(status_t), intent(out) :: status
+        integer(int64), parameter :: BYTES = 16
+        integer(int64) :: counters(2), got
+        character(len=BYTES) :: raw
+        type(file_info_t) :: info
+
+        call file_info(file, info, status)
+        if (.not. status%ok()) return
+        counters = 0
+        if (info%size == BYTES) then
+            call file_read_at(file, 0_int64, raw, BYTES, got, status)
+            if (.not. status%ok()) return
+            if (got == BYTES) counters = transfer(raw, counters)
+        end if
+        if (info%kind /= KIND_FILE .or. all(info%size /= [0_int64, BYTES]) .or. &
+            counters(2) < 0 .or. counters(1) < counters(2)) then
+            status%code = STD_ERR_FORMAT
+            return
+        end if
+        select case (operation)
+        case (FRESH_READ)
+            ticket = counters(1)
+            return
+        case (FRESH_REQUEST)
+            if (counters(1) < huge(counters)) counters(1) = counters(1) + 1
+            ticket = counters(1)
+        case (FRESH_ANSWER)
+            if (ticket < 0 .or. ticket > counters(1)) then
+                status%code = STD_ERR_ARGUMENT
+                return
+            end if
+            if (ticket <= counters(2)) return
+            counters(2) = ticket
+        case (FRESH_READ_ANSWER)
+            ticket = counters(2)
+            return
+        end select
+        raw = transfer(counters, raw)
+        call file_write_at(file, 0_int64, raw, BYTES, status)
+    end subroutine update_counters
 
     subroutine gremlin_freshness_check(path, verified)
         character(len=*), intent(in) :: path
         logical, intent(out) :: verified
-        integer(c_int64_t) :: requested, acknowledged
-        integer(int64) :: deadline_ms
+        integer(int64) :: requested, acknowledged, deadline_ms
         integer :: ierr, attempt
         verified = .false.
-        requested = 0_c_int64_t
-        call gremlin_freshness_update(path, 1, requested, ierr)
+        requested = 0
+        call gremlin_freshness_update(path, FRESH_REQUEST, requested, ierr)
         if (ierr /= 0) return
         deadline_ms = exec_clock_ms() + 2000_int64
         ! The owner answers from its poll loop; on a loaded host that can take
@@ -101,8 +147,8 @@ contains
         ! Sleep scheduling can overrun its requested interval. Bound elapsed
         ! time too, especially when a stopping owner can no longer answer.
         do attempt = 1, 400
-            acknowledged = 0_c_int64_t
-            call gremlin_freshness_update(path, 3, acknowledged, ierr)
+            acknowledged = 0
+            call gremlin_freshness_update(path, FRESH_READ_ANSWER, acknowledged, ierr)
             if (ierr == 0 .and. acknowledged >= requested) then
                 verified = .true.
                 return
@@ -215,13 +261,17 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         character(len=:), allocatable :: json
-        integer(c_int) :: c_error
 
         call gremlin_lifecycle_encode(event, json, ierr, message)
         if (ierr /= LIFECYCLE_OK) return
-        c_error = c_lifecycle_append(trim(path)//c_null_char, &
-            trim(event%event_id)//c_null_char, trim(json)//c_null_char)
-        ierr = int(c_error)
+        json = trim(json)
+        ierr = APPEND_INVALID
+        ! the id must be written exactly once and unescaped to be found again
+        if (len(json) <= LIFECYCLE_MAX_EVENT .and. &
+            event_line_class(json, trim(event%event_id)) == LINE_SAME .and. &
+            index(json, EVENT_ID) == index(json, EVENT_ID, back=.true.)) &
+            ierr = append_once(trim(path), trim(event%event_id), json, &
+            LIFECYCLE_MAX_EVENT, APPEND_INVALID, event_line_class)
         select case (ierr)
         case (LIFECYCLE_OK)
             message = ''
@@ -234,6 +284,22 @@ contains
             message = 'cannot durably append lifecycle event'
         end select
     end subroutine gremlin_lifecycle_append
+
+    integer function event_line_class(line, id) result(class)
+        character(len=*), intent(in) :: line, id
+        integer :: first, last
+
+        class = LINE_INVALID
+        if (len(line) < 2) return
+        if (line(1:1) /= '{' .or. line(len(line):) /= '}') return
+        first = index(line, EVENT_ID)
+        if (first == 0) return
+        first = first + len(EVENT_ID)
+        last = index(line(first:), '"')
+        if (last == 0) return
+        class = LINE_OTHER
+        if (last - 1 == len(id) .and. line(first:first + last - 2) == id) class = LINE_SAME
+    end function event_line_class
 
     subroutine gremlin_lifecycle_read_page(path, cursor, max_records, max_bytes, &
             events, n_events, next_cursor, has_more, ierr, message)

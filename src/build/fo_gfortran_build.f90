@@ -35,6 +35,8 @@ module fo_gfortran_build
     use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels
     use fo_remote_cache, only: remote_cache_enabled, remote_cache_fetch, remote_cache_put
     use fortstd_hash, only: sha256_string
+    use fortstd_status, only: status_t
+    use fortstd_system, only: system_processor, system_set_variable
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
         cache_restore_action, cache_store_action, hash_mod_file, &
         HASH_LEN, cache_digest, cache_file_digest, &
@@ -142,19 +144,6 @@ module fo_gfortran_build
     public :: native_compile_actions, native_link_exact
     public :: native_run_test, write_test_result_line
     public :: make_obj_path
-
-    interface
-        integer(c_int) function c_darwin_cpu_identity(text, capacity) &
-                bind(C, name='fo_c_darwin_cpu_identity')
-            import :: c_char, c_int, c_size_t
-            character(kind=c_char), intent(out) :: text(*)
-            integer(c_size_t), value :: capacity
-        end function c_darwin_cpu_identity
-        integer(c_int) function c_unsetenv(name) bind(C, name='fo_c_unsetenv')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: name(*)
-        end function c_unsetenv
-    end interface
 
     character(len=1), parameter :: NO_MODULE_OUTPUTS(0) = [character(len=1) ::]
 
@@ -628,48 +617,22 @@ contains
     end function cache_relocatable
 
     function host_cpu_identity() result(identity)
-        !! What `-march=native`/`-mtune=native` resolve from: the CPU vendor,
-        !! family, model and feature flags of the first CPU in /proc/cpuinfo.
-        !! Without them the identity is unique to this process, so such an
+        !! What `-march=native`/`-mtune=native` resolve from. Where the system
+        !! does not tell, the identity is unique to this process, so such an
         !! action is never shared. Called only from serial code; memoized.
         character(len=:), allocatable :: identity
         character(len=:), allocatable, save :: known
-        character(len=8192) :: line
-        character(kind=c_char) :: darwin_cpu(1024)
-        integer(c_int) :: cpu_status
-        integer :: unit, ios, stamp(8)
+        character(len=100) :: line
+        type(status_t) :: status
+        integer :: stamp(8)
         integer(int64) :: clock
 
         if (allocated(known)) then
             identity = known
             return
         end if
-        identity = ''
-        if (is_macos()) then
-            darwin_cpu = c_null_char
-            cpu_status = c_darwin_cpu_identity(darwin_cpu, size(darwin_cpu, kind=c_size_t))
-            if (cpu_status == 0) then
-                do unit = 1, size(darwin_cpu)
-                    if (darwin_cpu(unit) == c_null_char) exit
-                    identity = identity//darwin_cpu(unit)
-                end do
-            end if
-        end if
-        open (newunit=unit, file='/proc/cpuinfo', status='old', action='read', &
-            iostat=ios)
-        if (ios == 0) then
-            do
-                read (unit, '(a)', iostat=ios) line
-                if (ios /= 0) exit
-                if (len_trim(line) == 0 .and. len(identity) > 0) exit
-                if (index(line, 'vendor_id') == 1 .or. index(line, 'cpu family') == 1 &
-                    .or. index(line, 'model') == 1 .or. index(line, 'flags') == 1 &
-                    .or. index(line, 'Features') == 1 .or. &
-                    index(line, 'CPU part') == 1) identity = identity//trim(line)//';'
-            end do
-            close (unit)
-        end if
-        if (len(identity) == 0) then
+        call system_processor(identity, status)
+        if (.not. status%ok()) then
             call date_and_time(values=stamp)
             call system_clock(clock)
             write (line, '(8i0,a,i0)') stamp, ':', clock
@@ -1738,7 +1701,7 @@ contains
     function test_execution_cwd(project_dir) result(execution_cwd)
         character(len=*), intent(in) :: project_dir
         character(len=MAX_PATH) :: execution_cwd, requested_execution_cwd
-        integer(c_int) :: unset_status
+        type(status_t) :: unset
         integer :: cwd_status
 
         execution_cwd = project_dir
@@ -1748,8 +1711,8 @@ contains
         if (cwd_status == 0 .and. len_trim(requested_execution_cwd) > 0) then
             ! Consume this CLI payload's private routing hint after selecting
             ! its cwd; nested Fo commands then use their own project cwd.
-            unset_status = c_unsetenv('FO_GREMLIN_EXECUTION_CWD'//c_null_char)
-            if (unset_status /= 0_c_int) then
+            call system_set_variable('FO_GREMLIN_EXECUTION_CWD', status=unset)
+            if (.not. unset%ok()) then
                 write (error_unit, '(a)') &
                     'fo: cannot clear internal Gremlin execution cwd from test environment'
                 execution_cwd = ''

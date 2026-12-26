@@ -1,5 +1,4 @@
 module fo_hook
-    use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, dp => real64
     use fo_build_backend, only: backend_t, detect_backend, BACKEND_NONE, BACKEND_CMAKE, &
         cmake_configured_build_dir, cmake_configure
@@ -27,7 +26,11 @@ module fo_hook
     use fo_fs, only: fs_mkdir_excl, fs_remove_tree, fs_canonical_path, fs_sleep_ms, &
         fs_make_dir, fs_remove_file
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc, &
-        wall_time_seconds, int_text
+        wall_time_seconds, int_text, environment_text
+    use fo_state_files, only: open_locked
+    use fortstd_status, only: status_t, STD_ERR_EXISTS
+    use fortstd_system, only: file_t, file_info_t, file_info, file_close, folder_create, &
+        folder_exists, link_create, system_set_variable
     use fortstd_hash, only: sha256_file, sha256_string
     use fortstd_string, only: string_t
     use fx_path, only: path_dirname, path_basename
@@ -45,39 +48,14 @@ module fo_hook
         'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX', &
         'GIT_ALLOW_PROTOCOL', 'FO_CMAKE_ARGS']
 
+    character(len=*), parameter :: CALLER_RELOCATABLE = 'FO_HOOK_CALLER_RELOCATABLE'
+
     type :: hook_saved_env_t
         logical :: kept(size(hook_context)) = .false.
         type(string_t) :: text(size(hook_context))
     end type hook_saved_env_t
     public :: hook_cli
     real(dp), save :: commit_deadline = 0.0_dp
-    interface
-        integer(c_int) function c_prepare(root, view, cap, reuse, offline) &
-                bind(C, name='fo_c_hook_prepare')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), view(*), reuse(*)
-            integer(c_int), value :: cap, offline
-        end function c_prepare
-        integer(c_int) function c_identity_env(caller) &
-                bind(C, name='fo_c_hook_identity_env')
-            import :: c_int
-            integer(c_int), value :: caller
-        end function c_identity_env
-        ! A blocking close-on-exec flock: it ends with the process, so a
-        ! killed commit never blocks the next one.
-        integer(c_int) function c_hook_lock(path) bind(C, name='fo_sys_lock_fixture')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function c_hook_lock
-        subroutine c_hook_unlock(fd) bind(C, name='fo_sys_unlock')
-            import :: c_int
-            integer(c_int), value :: fd
-        end subroutine c_hook_unlock
-        integer(c_int) function c_unsetenv(name) bind(C, name='fo_c_unsetenv')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: name(*)
-        end function c_unsetenv
-    end interface
 contains
     subroutine hook_cli()
         character(len=4096) :: argument, owned_view
@@ -235,7 +213,8 @@ contains
         logical :: found, snapshot_owned, hit, built, identity_ok, populated_found, has_base
         logical :: fortran, refreshed, has_fpm, shared
         logical, allocatable :: added(:)
-        integer(c_int) :: lock_fd
+        type(file_t) :: lock
+        type(status_t) :: locked
         character(len=:), allocatable :: state, previous, head
 
         code = 1
@@ -247,7 +226,6 @@ contains
         built = .false.
         snapshot_owned = .false.
         shared = .false.
-        lock_fd = -1
         fast = 0
         passed = 0
         allocate(deferred(0), warnings(0), changed(0))
@@ -326,8 +304,8 @@ contains
                 ! Preparation keeps the offline view whose receipts the bounded
                 ! hook reuses.
                 call fs_make_dir(state, status)
-                if (status == 0) lock_fd = c_hook_lock(state//'/lock'//c_null_char)
-                if (lock_fd < 0) then
+                if (status == 0) call open_locked(lock, state//'/lock', locked)
+                if (status /= 0 .or. .not. locked%ok()) then
                     message = 'cannot lock the shared staged build in '//state
                     exit validation
                 end if
@@ -422,8 +400,8 @@ contains
                     exit validation
                 end if
             end if
-            status = c_prepare(root//c_null_char, snapshot//c_null_char, int(cap, c_int), &
-                reuse//c_null_char, merge(0_c_int, 1_c_int, shared))
+            call prepare_environment(cap, reuse, .not. shared, status)
+            if (status == 0) call link_dependencies(root, snapshot, status)
             if (status /= 0) then
                 message = 'cannot prepare private build/dependency view'
                 exit validation
@@ -516,8 +494,8 @@ contains
                 end if
                 ! The shared build reconfigures onto the new roots in place.
                 if (.not. shared) call fs_remove_tree(snapshot//'/build', status)
-                status = c_prepare(root//c_null_char, snapshot//c_null_char, &
-                    int(cap, c_int), reuse//c_null_char, 1_c_int)
+                call prepare_environment(cap, reuse, .true., status)
+                if (status == 0) call link_dependencies(root, snapshot, status)
                 if (status /= 0) then
                     message = 'cannot prepare private build/dependency view'
                     exit
@@ -562,10 +540,10 @@ contains
             call sha256_file(trim(driver), driver_digest, status)
             identity_ok = .false.
             ! Key the evidence as a resident lane of this checkout would.
-            if (status == 0) status = c_identity_env(1_c_int)
+            if (status == 0) call set_relocatable(caller=.true., failure=status)
             if (status == 0) call case_identity_capture(backend, driver_digest, '', &
                 generation, identity_ok, configured=.true.)
-            if (status == 0) status = c_identity_env(0_c_int)
+            if (status == 0) call set_relocatable(caller=.false., failure=status)
             if (identity_ok) key = hook_input_key(generation)
             prepared_key = hook_prepared_key(trim(key), model, request)
             if (identity_ok .and. model%complete) then
@@ -698,7 +676,7 @@ contains
                 message = 'cannot remove owned staged view: '//snapshot
             end if
         end if
-        if (lock_fd >= 0) call c_hook_unlock(lock_fd)
+        call file_close(lock, locked)
         ! Git commits onto the HEAD it read before the hook; a HEAD moved by
         ! another process meanwhile makes that commit fail or land elsewhere.
         if (allocated(head)) then
@@ -989,6 +967,7 @@ contains
         type(backend_t) :: backend
         character(len=1024) :: log_file
         character(len=:), allocatable :: text, names
+        type(status_t) :: cleared
         integer :: exitcode, status, length, i
         type(hook_saved_env_t) :: saved
 
@@ -1001,7 +980,7 @@ contains
                 cmake_cache_compiler_args(compilers_from))
         end if
         call populate()
-        status = c_unsetenv('FO_CMAKE_ARGS'//c_null_char)
+        call system_set_variable('FO_CMAKE_ARGS', status=cleared)
         call restore_hook_environment(saved)
     contains
         subroutine populate()
@@ -1038,8 +1017,92 @@ contains
         end subroutine populate
     end subroutine populate_cmake_dependencies
 
+    subroutine prepare_environment(build_cap, reuse, offline, failure)
+        !! For the rest of this process: a build of the staged view, which reuses
+        !! the dependencies of the checkout and, if offline, fetches nothing.
+        integer, intent(in) :: build_cap
+        character(len=*), intent(in) :: reuse
+        logical, intent(in) :: offline
+        integer, intent(out) :: failure
+        character(len=*), parameter :: DISCONNECTED = &
+            ' -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DFETCHCONTENT_UPDATES_DISCONNECTED=ON'
+        ! Git on the staged tree must not use the caller's repository, objects
+        ! or commit index. Its settings and credentials stay.
+        character(len=*), parameter :: REPOSITORY(*) = [character(len=32) :: 'GIT_DIR', &
+            'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', &
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE']
+        character(len=:), allocatable :: arguments, value
+        type(status_t) :: status
+        integer :: i, unset
+
+        failure = 1
+        ! A bounded hook runs this again in its child.
+        call environment_text('FO_CMAKE_ARGS', arguments)
+        if (offline .and. index(arguments, DISCONNECTED) == 0) &
+            arguments = arguments//DISCONNECTED
+        if (index(arguments, reuse) == 0) arguments = arguments//reuse
+        call system_set_variable('FO_CMAKE_ARGS', arguments, status)
+        do i = 1, size(REPOSITORY)
+            if (status%ok()) call system_set_variable(trim(REPOSITORY(i)), status=status)
+        end do
+        if (status%ok()) call system_set_variable('FO_BUILD_TIMEOUT', int_text(build_cap), &
+            status)
+        if (status%ok() .and. offline) &
+            call system_set_variable('GIT_ALLOW_PROTOCOL', 'file', status)
+        call get_environment_variable(CALLER_RELOCATABLE, status=unset)
+        if (status%ok() .and. unset == 1) then
+            call get_environment_variable('FO_CACHE_RELOCATABLE', status=unset)
+            call environment_text('FO_CACHE_RELOCATABLE', value)
+            value = '+'//value
+            if (unset == 1) value = '-'
+            call system_set_variable(CALLER_RELOCATABLE, value, status)
+        end if
+        if (status%ok()) call set_relocatable(caller=.false., failure=failure)
+    end subroutine prepare_environment
+
+    subroutine set_relocatable(caller, failure)
+        !! The hook builds relocatably to share the cache of the checkout, but the
+        !! key of its evidence needs the caller's own setting, as a resident lane
+        !! of the checkout has it. CALLER_RELOCATABLE keeps that: "-" for unset,
+        !! otherwise "+" and the value.
+        logical, intent(in) :: caller
+        integer, intent(out) :: failure
+        character(len=:), allocatable :: value
+        type(status_t) :: status
+
+        value = '+1'
+        if (caller) call environment_text(CALLER_RELOCATABLE, value)
+        if (index(value, '+') == 1) then
+            call system_set_variable('FO_CACHE_RELOCATABLE', value(2:), status)
+        else if (value == '-') then
+            call system_set_variable('FO_CACHE_RELOCATABLE', status=status)
+        end if
+        failure = merge(0, 1, status%ok())
+    end subroutine set_relocatable
+
+    subroutine link_dependencies(root, view, failure)
+        !! The view uses the fpm dependencies of the checkout, unless the commit
+        !! contains its own.
+        character(len=*), intent(in) :: root, view
+        integer, intent(out) :: failure
+        character(len=*), parameter :: PLACE = '/build/dependencies'
+        type(file_info_t) :: info
+        type(status_t) :: status
+
+        failure = 0
+        if (.not. folder_exists(root//PLACE)) return
+        call folder_create(view//'/build', status, permissions=int(o'700'))
+        if (status%ok() .or. status%code == STD_ERR_EXISTS) then
+            call file_info(view//PLACE, info, status, follow=.false.)
+            if (status%ok()) return
+            call link_create(root//PLACE, view//PLACE, status)
+        end if
+        if (.not. status%ok()) failure = 1
+    end subroutine link_dependencies
+
     subroutine hide_hook_environment(saved)
         type(hook_saved_env_t), intent(out) :: saved
+        type(status_t) :: cleared
         integer :: i, length, status
 
         do i = 1, size(hook_context)
@@ -1050,7 +1113,7 @@ contains
             allocate(character(len=length) :: saved%text(i)%s)
             if (length > 0) call get_environment_variable(trim(hook_context(i)), &
                 saved%text(i)%s)
-            status = c_unsetenv(trim(hook_context(i))//c_null_char)
+            call system_set_variable(trim(hook_context(i)), status=cleared)
         end do
     end subroutine hide_hook_environment
 

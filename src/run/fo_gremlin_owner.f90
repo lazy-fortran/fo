@@ -29,7 +29,7 @@ module fo_gremlin_owner
     use fo_gremlin_generation, only: generation_t, generation_model_key
     use fo_input_inventory, only: input_inventory_t
     use fo_gremlin_journal, only: JOURNAL_OK
-    use fo_gremlin_lifecycle, only: gremlin_freshness_update, &
+    use fo_gremlin_lifecycle, only: gremlin_freshness_update, FRESH_READ, FRESH_ANSWER, &
         gremlin_lifecycle_event_t, gremlin_lifecycle_append, &
         gremlin_lifecycle_read_page, gremlin_lifecycle_make_id, LIFECYCLE_OK, &
         LIFECYCLE_INVALID, LIFECYCLE_MAX_EVENT
@@ -596,7 +596,7 @@ contains
         ! after this point must wait for the next poll, never an older one.
         freshness_path = o%session%state_dir//'/freshness-'//o%session%session_id
         ticket = 0_int64
-        call gremlin_freshness_update(trim(freshness_path), 0, ticket, status)
+        call gremlin_freshness_update(trim(freshness_path), FRESH_READ, ticket, status)
         if (status /= 0) ticket = 0_int64
         call capture_latest(o, capture_failed, quiet, ierr)
         if (ierr /= 0) then
@@ -620,7 +620,7 @@ contains
             end if
         end if
         if (ticket > 0_int64 .and. (o%request%input_changed .or. quiet)) &
-            call gremlin_freshness_update(trim(freshness_path), 2, ticket, status)
+            call gremlin_freshness_update(trim(freshness_path), FRESH_ANSWER, ticket, status)
     end subroutine poll_inputs
 
     subroutine capture_latest(o, capture_failed, provider_quiet, ierr)

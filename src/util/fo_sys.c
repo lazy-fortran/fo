@@ -26,7 +26,6 @@
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/proc.h>
-#include <sys/sysctl.h>
 #endif
 #include "fo_sys.h"
 #ifdef __GLIBC__
@@ -153,10 +152,6 @@ int fo_sys_lock_file(const char *path, int extra_flags, int mode, int operation)
         return -result;
     }
     return fd;
-}
-
-int fo_sys_lock_fixture(const char *path) {
-    return fo_sys_lock_file(path, O_CLOEXEC, 0600, LOCK_EX);
 }
 
 void fo_sys_unlock(int fd) {
@@ -340,27 +335,6 @@ int fo_sys_process_start_text(pid_t pid, char *out, size_t cap) {
 #endif
 }
 
-/* Return 1 if a process with this pid exists, 0 otherwise (kill -0). */
-int fo_c_pid_alive(int pid) {
-    if (pid <= 0) return 0;
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
-    DWORD status = WaitForSingleObject(process, 0);
-    CloseHandle(process);
-    return status == WAIT_TIMEOUT;
-#else
-    if (kill((pid_t)pid, 0) == 0) {
-        /* A zombie held by an unreaping parent has exited. */
-        int alive = 1;
-        if (fo_sys_process_info((pid_t)pid, NULL, NULL, NULL, NULL, &alive) == 0)
-            return alive;
-        return 1;
-    }
-    return (errno == EPERM) ? 1 : 0;
-#endif
-}
-
 /* The Fortran versions return the number of the system error, callers here read
    errno. */
 static int with_errno(int number) {
@@ -380,47 +354,4 @@ int fo_c_mkdir_p(const char *path) {
     extern int fo_f_make_dir(const char *);
     if (path == NULL || path[0] == '\0') { errno = EINVAL; return -1; }
     return with_errno(fo_f_make_dir(path));
-}
-
-/* GCC's Darwin native CPU selection uses the CPU family. Keep the type,
-   subtype and brand as well; Intel feature masks distinguish enabled ISAs. */
-int fo_c_darwin_cpu_identity(char *text, size_t capacity) {
-#ifdef __APPLE__
-    const char *numbers[] = {"hw.cputype", "hw.cpusubtype", "hw.cpufamily"};
-    const char *features[] = {"machdep.cpu.features", "machdep.cpu.extfeatures",
-                              "machdep.cpu.leaf7_features"};
-    char brand[256];
-    uint32_t values[3];
-    size_t size = sizeof(brand), used;
-    int n;
-    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, NULL, 0) != 0)
-        return errno;
-    brand[sizeof(brand) - 1] = '\0';
-    for (size_t i = 0; i < 3; i++) {
-        size = sizeof(values[i]);
-        if (sysctlbyname(numbers[i], &values[i], &size, NULL, 0) != 0) return errno;
-    }
-    n = snprintf(text, capacity, "darwin:%u:%u:%u:%s", values[0], values[1],
-                 values[2], brand);
-    if (n < 0 || (size_t)n >= capacity) return EOVERFLOW;
-    used = (size_t)n;
-    /* ARM's family identifies GCC's native target. Intel additionally probes
-       the OS-enabled features; fail conservatively if a mask is unavailable. */
-    if (values[0] == 7 || values[0] == (7U | 0x01000000U)) {
-        for (size_t i = 0; i < 3; i++) {
-            char mask[1024];
-            size = sizeof(mask);
-            if (sysctlbyname(features[i], mask, &size, NULL, 0) != 0) return errno;
-            mask[sizeof(mask) - 1] = '\0';
-            n = snprintf(text + used, capacity - used, ":%s", mask);
-            if (n < 0 || (size_t)n >= capacity - used) return EOVERFLOW;
-            used += (size_t)n;
-        }
-    }
-    return 0;
-#else
-    (void)text;
-    (void)capacity;
-    return ENOTSUP;
-#endif
 }

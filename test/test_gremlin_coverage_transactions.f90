@@ -3,18 +3,12 @@ program test_gremlin_coverage_transactions
     use fo_gremlin_coverage, only: coverage_epoch_t, coverage_open, &
         coverage_record_path, COVERAGE_OK
     use fo_fs, only: fs_remove_file
+    use fo_state_files, only: open_locked
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_t, file_close
     implicit none
 
     interface
-        integer(c_int) function lock_coverage(path) &
-                bind(C, name='fo_c_gremlin_coverage_lock')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function lock_coverage
-        subroutine unlock_coverage(fd) bind(C, name='fo_c_gremlin_coverage_unlock')
-            import :: c_int
-            integer(c_int), value :: fd
-        end subroutine unlock_coverage
         integer(c_int) function fork_process() bind(C, name='fork')
             import :: c_int
         end function fork_process
@@ -41,7 +35,9 @@ program test_gremlin_coverage_transactions
     character(len=16) :: names(3), outcomes(3)
     character(len=256) :: message
     character(len=64) :: state_path
-    integer(c_int) :: lock_fd, children(3), pid, child_status, result
+    type(file_t) :: lock
+    type(status_t) :: locked
+    integer(c_int) :: children(3), pid, child_status, result
     integer :: i, status, clock_start, clock_now, clock_rate
     logical :: exists, blocked(3)
 
@@ -57,14 +53,14 @@ program test_gremlin_coverage_transactions
     call coverage_open(trim(state_path), repeat('e', 64), names, 3, 123, &
         state, status, message)
     call check(status == COVERAGE_OK, 'initialize concurrent fixture')
-    lock_fd = lock_coverage(trim(state_path)//c_null_char)
-    call check(lock_fd >= 0, 'hold transaction lock before starting writers')
+    call open_locked(lock, trim(state_path)//'.lock', locked)
+    call check(locked%ok(), 'hold transaction lock before starting writers')
     do i = 1, 3
         pid = fork_process()
         call check(pid >= 0, 'fork independent coverage writer')
         if (pid == 0) then
             ! Drop the inherited descriptor without unlocking the parent's lock.
-            result = close_fd(lock_fd)
+            result = close_fd(int(lock%handle, c_int))
             call coverage_record_path(trim(state_path), repeat('e', 64), &
                 names(i), outcomes(i), status, message)
             if (status /= COVERAGE_OK) call exit_child(1_c_int)
@@ -85,7 +81,7 @@ program test_gremlin_coverage_transactions
         if (real(clock_now - clock_start)/real(clock_rate) > 10.0) exit
         result = delay(1000_c_int)
     end do
-    call unlock_coverage(lock_fd)
+    call file_close(lock, locked)
     do i = 1, 3
         result = wait_child(children(i), child_status, 0_c_int)
         call check(result == children(i), 'reap exact owned writer')

@@ -1,9 +1,11 @@
 module fo_gremlin_coverage
     use, intrinsic :: iso_fortran_env, only: int64, iostat_end
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_size_t
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_scan, only: is_slow_test
     use fo_gremlin_coverage_view, only: gremlin_coverage_view_t
+    use fo_state_files, only: open_locked, publish_text
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_t, file_close
     implicit none
     private
 
@@ -34,24 +36,6 @@ module fo_gremlin_coverage
     !! generation|case keys whose infrastructure error this process retried.
     character(len=:), allocatable, save :: infra_retried
 
-    interface
-        integer(c_int) function coverage_lock(path) &
-                bind(C, name='fo_c_gremlin_coverage_lock')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function coverage_lock
-        subroutine coverage_unlock(fd) bind(C, name='fo_c_gremlin_coverage_unlock')
-            import :: c_int
-            integer(c_int), value :: fd
-        end subroutine coverage_unlock
-        integer(c_int) function coverage_publish(path, data, data_len) &
-                bind(C, name='fo_c_gremlin_coverage_publish')
-            import :: c_char, c_int, c_size_t
-            character(kind=c_char), intent(in) :: path(*), data(*)
-            integer(c_size_t), value :: data_len
-        end function coverage_publish
-    end interface
-
 contains
 
     ! All mutations reload the latest state under the same lock as publication.
@@ -65,13 +49,13 @@ contains
         character(len=*), intent(out) :: message
         logical, intent(in), optional :: advance_completed, persist
         integer, intent(in), optional :: timeout_seconds
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(path, fd, status, message)
+        call lock_state(path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call coverage_open_locked(path, generation, names, n_names, seed, state, &
             status, message, advance_completed, persist, timeout_seconds)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_open
 
     subroutine refresh_state(state, status, message)
@@ -91,34 +75,41 @@ contains
         state = latest
     end subroutine refresh_state
 
-    subroutine lock_state(path, fd, status, message)
+    subroutine lock_state(path, lock, status, message)
         character(len=*), intent(in) :: path
-        integer(c_int), intent(out) :: fd
+        type(file_t), intent(out) :: lock
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
+        type(status_t) :: locked
 
-        fd = coverage_lock(trim(path)//c_null_char)
+        call open_locked(lock, trim(path)//'.lock', locked)
         status = COVERAGE_OK
         message = ''
-        if (fd < 0) then
+        if (.not. locked%ok()) then
             status = COVERAGE_IO_ERROR
-            message = 'cannot lock coverage state ('//int_text(-int(fd))//')'
+            message = 'cannot lock coverage state ('//int_text(locked%system_error)//')'
         end if
     end subroutine lock_state
+
+    subroutine unlock_state(lock)
+        type(file_t), intent(inout) :: lock
+        type(status_t) :: closed
+        call file_close(lock, closed)
+    end subroutine unlock_state
 
     subroutine coverage_record(state, case_name, outcome, status, message)
         type(coverage_epoch_t), intent(inout) :: state
         character(len=*), intent(in) :: case_name, outcome
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(state%path, fd, status, message)
+        call lock_state(state%path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call refresh_state(state, status, message)
         if (status == COVERAGE_OK) call coverage_record_locked(state, case_name, &
             outcome, status, message)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_record
 
     ! The lane owner calls this only when no test child for this generation exists.
@@ -127,9 +118,9 @@ contains
         type(coverage_epoch_t), intent(inout) :: state
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(state%path, fd, status, message)
+        call lock_state(state%path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call refresh_state(state, status, message)
         if (status == COVERAGE_OK) then
@@ -138,7 +129,7 @@ contains
                 call coverage_save(state, status, message)
             end if
         end if
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_recover_running
 
     ! An infrastructure error says nothing about the code, and the generation
@@ -152,12 +143,12 @@ contains
         integer, intent(out) :: n_retried, status
         character(len=*), intent(out) :: message
         character(len=:), allocatable :: key
-        integer(c_int) :: fd
+        type(file_t) :: lock
         integer :: i
 
         n_retried = 0
         if (.not. allocated(infra_retried)) infra_retried = achar(10)
-        call lock_state(state%path, fd, status, message)
+        call lock_state(state%path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call refresh_state(state, status, message)
         if (status == COVERAGE_OK) then
@@ -182,7 +173,7 @@ contains
                 call coverage_save(state, status, message)
             end if
         end if
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_retry_infra
 
     subroutine coverage_begin_epoch(state, seed, status, message)
@@ -190,14 +181,14 @@ contains
         integer, intent(in) :: seed
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(state%path, fd, status, message)
+        call lock_state(state%path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call refresh_state(state, status, message)
         if (status == COVERAGE_OK) call coverage_begin_epoch_locked(state, seed, &
             status, message)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_begin_epoch
 
     subroutine coverage_next_chunk(state, priorities, n_priorities, limit, selected, &
@@ -209,18 +200,18 @@ contains
         integer, intent(out) :: n_selected, status
         integer, intent(out), optional :: n_priorities_selected
         character(len=256) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
         selected = ''
         n_selected = 0
         if (present(n_priorities_selected)) n_priorities_selected = 0
-        call lock_state(state%path, fd, status, message)
+        call lock_state(state%path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call refresh_state(state, status, message)
         if (status == COVERAGE_OK) call coverage_next_chunk_locked(state, priorities, &
             n_priorities, limit, &
             selected, n_selected, status, n_priorities_selected)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_next_chunk
 
     subroutine coverage_record_path(path, generation, case_name, outcome, &
@@ -228,13 +219,13 @@ contains
         character(len=*), intent(in) :: path, generation, case_name, outcome
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(path, fd, status, message)
+        call lock_state(path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call coverage_record_path_locked(path, generation, case_name, outcome, &
             status, message)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_record_path
 
     subroutine coverage_read_view_path(path, generation, view, status, message)
@@ -242,12 +233,12 @@ contains
         type(gremlin_coverage_view_t), intent(out) :: view
         integer, intent(out) :: status
         character(len=*), intent(out) :: message
-        integer(c_int) :: fd
+        type(file_t) :: lock
 
-        call lock_state(path, fd, status, message)
+        call lock_state(path, lock, status, message)
         if (status /= COVERAGE_OK) return
         call coverage_read_view_path_locked(path, generation, view, status, message)
-        call coverage_unlock(fd)
+        call unlock_state(lock)
     end subroutine coverage_read_view_path
 
     subroutine coverage_open_locked(path, generation, names, n_names, seed, state, &
@@ -720,8 +711,9 @@ contains
         character(len=*), intent(out) :: message
         character(len=256), allocatable :: lines(:)
         character(len=64) :: metadata
-        character(kind=c_char), allocatable :: bytes(:)
-        integer :: i, j, rc, offset, total, line_length
+        character(len=:), allocatable :: text
+        type(status_t) :: written
+        integer :: i, offset, total
 
         allocate(lines(size(state%inventory) + 2))
         lines(1) = trim(state%generation)//'|'//trim(state%inventory_digest)
@@ -735,25 +727,21 @@ contains
         do i = 1, size(lines)
             total = total + len_trim(lines(i)) + 1
         end do
-        allocate(bytes(total))
+        allocate(character(len=total) :: text)
         offset = 0
         do i = 1, size(lines)
-            line_length = len_trim(lines(i))
-            do j = 1, line_length
-                bytes(offset + j) = lines(i)(j:j)
-            end do
-            offset = offset + line_length + 1
-            bytes(offset) = achar(10)
+            total = len_trim(lines(i)) + 1
+            text(offset + 1:offset + total) = lines(i)(:total - 1)//achar(10)
+            offset = offset + total
         end do
-        offset = int(coverage_publish(trim(state%path)//c_null_char, bytes, &
-            int(size(bytes), c_size_t)))
-        if (offset == 0) then
+        call publish_text(trim(state%path), text, written)
+        if (written%ok()) then
             status = COVERAGE_OK
             message = ''
         else
             status = COVERAGE_IO_ERROR
             message = 'cannot atomically publish coverage state update ('// &
-                int_text(offset)//')'
+                int_text(written%system_error)//')'
         end if
     end subroutine coverage_save
 

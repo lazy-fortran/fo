@@ -1,10 +1,12 @@
 module fo_cmake_diagnostics
     !! Bounded configure evidence, copied before disposable build views vanish.
     use, intrinsic :: iso_fortran_env, only: int64
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_cache, only: cache_file_digest, HASH_LEN
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_realpath
     use fortstd_json_build, only: json_escape_string
+    use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
+    use fortstd_string, only: string_list_t
+    use fortstd_system, only: folder_list, KIND_FILE
     use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
     implicit none
     private
@@ -19,16 +21,6 @@ module fo_cmake_diagnostics
     end type cmake_diagnostic_t
     public :: cmake_diagnostic_begin, cmake_diagnostic_finish
     public :: cmake_diagnostic_retain
-    interface
-        integer(c_int) function diagnostic_files(root, output, capacity, limit, &
-                json_only, count) bind(C, name='fo_cmake_diagnostic_files')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value :: capacity, limit, json_only
-            integer(c_int), intent(out) :: count
-        end function diagnostic_files
-    end interface
 contains
     subroutine cmake_diagnostic_begin(d, cwd, build, packed, n_args, log_file, preload)
         type(cmake_diagnostic_t), intent(out) :: d
@@ -273,34 +265,45 @@ contains
     end subroutine cmake_diagnostic_retain
 
     subroutine bounded_files(root, paths, limit, json_only, count, status)
+        !! The files directly in root, without symbolic links. With json_only the
+        !! ones that end in .json, the index files first. status is 1 if not all
+        !! are given, 2 if root does not exist and -1 if it cannot be read.
         character(len=*), intent(in) :: root
         character(len=*), intent(out) :: paths(:)
         integer, intent(in) :: limit
         logical, intent(in) :: json_only
         integer, intent(out) :: count, status
-        character(kind=c_char) :: buffer((MAX_MEMBERS + 1)*4097)
-        integer(c_int) :: found
-        integer :: i, first, row, json_flag
-        buffer = c_null_char
-        json_flag = 0
-        if (json_only) json_flag = 1
-        status = diagnostic_files(root//c_null_char, buffer, int(size(buffer), c_int), &
-            int(min(limit, size(paths)), c_int), int(json_flag, c_int), found)
-        count = int(found)
+        integer, parameter :: MAX_ENTRIES = 4096
+        type(string_list_t) :: names
+        integer, allocatable :: kinds(:)
+        type(status_t) :: listed
+        character(:), allocatable :: name
+        integer :: i, pass, passes
+
+        count = 0
         paths = ''
-        row = 1
-        first = 1
-        do i = 1, size(buffer)
-            if (row > count) exit
-            if (buffer(i) /= c_null_char) cycle
-            block
-                integer :: j
-                do j = first, i - 1
-                    paths(row)(j - first + 1:j - first + 1) = buffer(j)
-                end do
-            end block
-            row = row + 1
-            first = i + 1
+        call folder_list(root, names, kinds, listed)
+        status = 0
+        if (.not. listed%ok()) status = merge(2, -1, listed%code == STD_ERR_NOT_FOUND)
+        if (names%n > MAX_ENTRIES) status = 1
+        passes = 1
+        if (json_only) passes = 2
+        do pass = 1, passes
+            do i = 1, min(names%n, MAX_ENTRIES)
+                if (kinds(i) /= KIND_FILE) cycle
+                name = names%items(i)%s
+                if (json_only) then
+                    if (index(name, '.json', back=.true.) /= max(1, len(name) - 4)) cycle
+                    if ((index(name, 'index-') == 1) .neqv. pass == 1) cycle
+                end if
+                if (count >= min(limit, size(paths)) .or. &
+                    len(root) + 1 + len(name) > len(paths)) then
+                    status = 1
+                    cycle
+                end if
+                count = count + 1
+                paths(count) = root//'/'//name
+            end do
         end do
     end subroutine bounded_files
 
