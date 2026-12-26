@@ -6,10 +6,11 @@ module fo_stat_memo
     !! The memo lives under the shared cache root so it survives a project-scoped
     !! `fo clean` and is reused across builds. Access is guarded by a named
     !! critical so the parallel link loop can hash program objects safely.
-    use fo_fs, only: fs_stat_key
+    use fo_fs, only: fs_stat_key, fs_make_dir
     use fortstd_hash, only: sha256_file, fnv1a_string
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
-        c_size_t, c_intptr_t
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_write_all
+    use, intrinsic :: iso_c_binding, only: c_int, c_long_long
     implicit none
     private
     public :: memo_hash_file, memo_save, memo_reset
@@ -26,26 +27,6 @@ module fo_stat_memo
             character(len=64), intent(out) :: hash
             integer, intent(out) :: ierr
         end subroutine sha256_provider
-    end interface
-
-    interface
-        integer(c_int) function fo_c_mkstemp(path) bind(C, name='mkstemp')
-            import :: c_char, c_int
-            character(kind=c_char), intent(inout) :: path(*)
-        end function fo_c_mkstemp
-
-        integer(c_int) function fo_c_close(fd) bind(C, name='close')
-            import :: c_int
-            integer(c_int), value :: fd
-        end function fo_c_close
-
-        integer(c_intptr_t) function fo_c_write(fd, bytes, count) &
-                bind(C, name='write')
-            import :: c_int, c_char, c_size_t, c_intptr_t
-            integer(c_int), value :: fd
-            character(kind=c_char), intent(in) :: bytes(*)
-            integer(c_size_t), value :: count
-        end function fo_c_write
     end interface
 
     type :: memo_entry_t
@@ -269,69 +250,42 @@ contains
     end subroutine grow_table
 
     subroutine memo_save()
-        !! Persist through a unique, exclusively-created sibling and publish it
-        !! only after every write and close succeeded. Concurrent processes may
-        !! replace one another's snapshots, but readers always see a whole file.
+        !! Concurrent processes may replace one another's snapshots, but readers
+        !! always see a whole file. After a failure the next call tries again.
         character(len=PATH_LEN) :: file
-        character(len=PATH_LEN + 32) :: tmp
-        character(len=PATH_LEN * 2 + 2) :: quoted_path
         character(len=PATH_LEN * 2 + 256) :: line
-        character(kind=c_char) :: ctmp(PATH_LEN + 32)
-        character(len=:), allocatable :: block
-        integer :: ios, i
-        integer(c_int) :: fd, close_rc, stat_rc
+        character(len=:), allocatable :: text
+        type(status_t) :: status
+        integer :: i, n, ios
         integer(c_long_long) :: mt, ct, sz, dev, ino
-        logical :: ok
 
         !$omp critical (fo_stat_memo)
         if (dirty) then
             call memo_file(file)
             if (len_trim(file) > 0) then
-                call ensure_parent(file)
-                call make_temp_template(file, tmp, ctmp, ok)
-                if (ok) then
-                    fd = fo_c_mkstemp(ctmp)
-                else
-                    fd = -1_c_int
-                end if
-                if (fd >= 0_c_int) then
-                    call temp_path_string(ctmp, tmp)
-                    ios = 0
-                    block = ''
-                    do i = 1, merge(size(table), 0, allocated(table))
-                        if (.not. allocated(table(i)%path)) cycle
-                        ! An entry whose file is gone or changed can never hit
-                        ! again; dropping it keeps the memo from growing.
-                        stat_rc = fs_stat_key( &
-                            table(i)%path, mt, ct, sz, dev, ino)
-                        if (stat_rc /= 0) cycle
-                        if (mt /= table(i)%mtime .or. ct /= table(i)%ctime .or. &
-                            sz /= table(i)%size .or. dev /= table(i)%device .or. &
-                            ino /= table(i)%inode) cycle
-                        quoted_path = quote_path(table(i)%path)
-                        write (line, '(i0,1x,i0,1x,i0,1x,i0,1x,i0,1x,a,1x,a)', &
-                            iostat=ios) table(i)%mtime, table(i)%ctime, &
-                            table(i)%size, table(i)%device, table(i)%inode, &
-                            trim(table(i)%hash), trim(quoted_path)
-                        if (ios /= 0) exit
-                        block = block//trim(line)//achar(10)
-                        if (len(block) >= 65536) then
-                            call write_record(fd, block, ios)
-                            if (ios /= 0) exit
-                            block = ''
-                        end if
-                    end do
-                    if (ios == 0 .and. len(block) > 0) call write_record(fd, block, ios)
-                    close_rc = fo_c_close(fd)
-                    if (ios == 0 .and. close_rc == 0_c_int) then
-                        if (rename_file(tmp, file)) then
-                            dirty = .false.
-                            call sweep_dead_temps(file)
-                        else
-                            call remove_temp(tmp)
-                        end if
-                    else
-                        call remove_temp(tmp)
+                n = 0
+                ios = 0
+                allocate (character(len=65536) :: text)
+                do i = 1, merge(size(table), 0, allocated(table))
+                    if (.not. allocated(table(i)%path)) cycle
+                    ! An entry whose file is gone or changed can never hit
+                    ! again; dropping it keeps the memo from growing.
+                    if (fs_stat_key(table(i)%path, mt, ct, sz, dev, ino) /= 0) cycle
+                    if (mt /= table(i)%mtime .or. ct /= table(i)%ctime .or. &
+                        sz /= table(i)%size .or. dev /= table(i)%device .or. &
+                        ino /= table(i)%inode) cycle
+                    write (line, '(5(i0,1x),a,1x,a)', iostat=ios) mt, ct, sz, dev, ino, &
+                        trim(table(i)%hash), trim(quote_path(table(i)%path))
+                    if (ios /= 0) exit
+                    call append_line(text, n, trim(line))
+                end do
+                if (ios == 0) then
+                    call fs_make_dir(file(1:index(file, '/', back=.true.) - 1))
+                    call file_write_all(trim(file), text(:n), status, &
+                        permissions=int(o'600'))
+                    if (status%ok()) then
+                        dirty = .false.
+                        call sweep_dead_temps(file)
                     end if
                 end if
             end if
@@ -339,27 +293,21 @@ contains
         !$omp end critical (fo_stat_memo)
     end subroutine memo_save
 
-    subroutine write_record(fd, line, ios)
-        !! Keep the exclusively created descriptor open through all writes;
-        !! short writes resume at the first unwritten byte.
-        integer(c_int), intent(in) :: fd
+    subroutine append_line(text, n, line)
+        !! `text(:n)` is in use and grows by doubling.
+        character(len=:), allocatable, intent(inout) :: text
+        integer, intent(inout) :: n
         character(len=*), intent(in) :: line
-        integer, intent(out) :: ios
-        integer :: offset
-        integer(c_intptr_t) :: written
+        character(len=:), allocatable :: grown
 
-        ios = 0
-        offset = 1
-        do while (offset <= len(line))
-            written = fo_c_write(fd, line(offset:), &
-                int(len(line) - offset + 1, c_size_t))
-            if (written <= 0_c_intptr_t) then
-                ios = 1
-                return
-            end if
-            offset = offset + int(written)
-        end do
-    end subroutine write_record
+        if (n + len(line) + 1 > len(text)) then
+            allocate (character(len=2*len(text)) :: grown)
+            grown(:n) = text(:n)
+            call move_alloc(grown, text)
+        end if
+        text(n + 1:n + len(line) + 1) = line//achar(10)
+        n = n + len(line) + 1
+    end subroutine append_line
 
     subroutine memo_reset()
         !! Drop in-memory state (tests use this to force a reload).
@@ -420,7 +368,7 @@ contains
     end subroutine memo_file
 
     subroutine sweep_dead_temps(file)
-        !! A writer killed before its rename leaves a full-size memo.tmp.*;
+        !! A writer killed before its rename leaves a full-size memo.tmp-*;
         !! drop those older than an hour. The cap only bounds the directory
         !! far above the largest memo, so the live memo is never trimmed.
         use fo_fs, only: fs_dir_trim_lru
@@ -431,33 +379,6 @@ contains
         s = index(file, '/', back=.true.)
         if (s > 1) removed = fs_dir_trim_lru(file(1:s - 1), STAT_DIR_CAP, 3600)
     end subroutine sweep_dead_temps
-
-    subroutine ensure_parent(file)
-        !! mkdir -p of the memo's parent dir via shell-free C primitive.
-        use fo_fs, only: fs_make_dir
-        character(len=*), intent(in) :: file
-        integer :: s
-
-        s = index(file, '/', back=.true.)
-        if (s > 1) call fs_make_dir(file(1:s - 1))
-    end subroutine ensure_parent
-
-    subroutine make_temp_template(file, tmp, ctmp, ok)
-        character(len=*), intent(in) :: file
-        character(len=*), intent(out) :: tmp
-        character(kind=c_char), intent(out) :: ctmp(:)
-        logical, intent(out) :: ok
-        integer :: i, n
-
-        tmp = trim(file)//'.tmp.XXXXXX'
-        n = len_trim(tmp)
-        ok = n < size(ctmp)
-        ctmp = c_null_char
-        if (.not. ok) return
-        do i = 1, n
-            ctmp(i) = tmp(i:i)
-        end do
-    end subroutine make_temp_template
 
     function quote_path(path) result(quoted)
         character(len=*), intent(in) :: path
@@ -479,44 +400,5 @@ contains
         end do
         quoted(j:j) = quote
     end function quote_path
-
-    subroutine temp_path_string(ctmp, tmp)
-        character(kind=c_char), intent(in) :: ctmp(:)
-        character(len=*), intent(out) :: tmp
-        integer :: i
-
-        tmp = ''
-        do i = 1, min(size(ctmp), len(tmp))
-            if (ctmp(i) == c_null_char) exit
-            tmp(i:i) = ctmp(i)
-        end do
-    end subroutine temp_path_string
-
-    subroutine remove_temp(tmp)
-        use fo_fs, only: fs_remove_file
-        character(len=*), intent(in) :: tmp
-        if (len_trim(tmp) > 0) call fs_remove_file(trim(tmp))
-    end subroutine remove_temp
-
-    logical function rename_file(src, dst)
-        use fo_fs, only: fs_rename
-        character(len=*), intent(in) :: src, dst
-        character(len=8) :: fail_publish
-        integer :: rc, env_status
-
-        !! Narrow fault-injection seam used by test_stat_memo to verify that a
-        !! fully written temporary is discarded while dirty state is retained.
-        fail_publish = ''
-        call get_environment_variable('FO_STAT_MEMO_TEST_FAIL_RENAME', &
-            fail_publish, status=env_status)
-        if (env_status == 0) then
-            if (trim(fail_publish) == '1') then
-                rename_file = .false.
-                return
-            end if
-        end if
-        rc = fs_rename(src, dst)
-        rename_file = rc == 0
-    end function rename_file
 
 end module fo_stat_memo

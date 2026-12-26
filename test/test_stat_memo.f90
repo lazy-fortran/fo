@@ -682,7 +682,7 @@ contains
         character(len=512) :: directory, stored_path
         character(len=512), allocatable :: paths(:)
         character(len=64) :: memo_h, direct, stored_hash
-        integer :: ierr, direct_ierr, env_status, u, ios, count, n_paths
+        integer :: ierr, direct_ierr, u, ios, count, n_paths
         integer(c_long_long) :: mt, ct, sz, dev, ino
         logical :: exists, found_prior
 
@@ -706,12 +706,10 @@ contains
 
         call memo_hash_file(trim(source), memo_h, ierr)
         call assert(ierr == 0, 'hash entry before failed publication')
-        env_status = c_setenv('FO_STAT_MEMO_TEST_FAIL_RENAME'//c_null_char, &
-            '1'//c_null_char, 1_c_int)
-        call assert(env_status == 0, 'enable post-write rename failure')
+        call arm_io_oracle(5)
         call memo_save()
-        env_status = c_unsetenv('FO_STAT_MEMO_TEST_FAIL_RENAME'//c_null_char)
-        call assert(env_status == 0, 'disable post-write rename failure')
+        call arm_io_oracle(0)
+        call assert(oracle_state(4_c_int) == 1, 'the rename after writing fails')
 
         inquire (file=trim(memo_path), exist=exists)
         call assert(exists, 'failed rename leaves prior memo file present')
@@ -737,7 +735,7 @@ contains
         end if
         call assert(ios < 0 .and. count == 1 .and. found_prior, &
             'post-write rename failure preserves complete old snapshot')
-        call fs_collect_files(trim(directory), 'memo.tmp.', '', '', paths, &
+        call fs_collect_files(trim(directory), 'memo.tmp-', '', '', paths, &
             n_paths, recursive=.false.)
         call assert(n_paths == 0, 'failed rename removes its completed temporary')
 
@@ -819,7 +817,7 @@ contains
             call sha256_file(trim(memo_path), after, ierr)
             call assert(ierr == 0 .and. before == after, &
                 'write/close failure preserves every byte of old snapshot')
-            call fs_collect_files(trim(directory), 'memo.tmp.', '', '', paths, &
+            call fs_collect_files(trim(directory), 'memo.tmp-', '', '', paths, &
                 n_paths, recursive=.false.)
             call assert(n_paths == 0, 'write/close failure removes owned temporary')
 
@@ -1005,7 +1003,7 @@ contains
         integer :: n_paths, n_bytes, ios
 
         size_bytes = -1_c_long_long
-        call fs_collect_files(trim(directory), 'memo.tmp.', '', '', paths, &
+        call fs_collect_files(trim(directory), 'memo.tmp-', '', '', paths, &
             n_paths, recursive=.false.)
         if (n_paths < 1) return
         inquire (file=trim(paths(1)), size=n_bytes, iostat=ios)
@@ -1068,22 +1066,23 @@ end program test_stat_memo
 module stat_memo_io_oracle
     use fo_fs, only: fs_sleep_ms
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_size_t, c_intptr_t, &
-        c_ptr, c_funptr, c_null_char, c_associated, c_f_procpointer, c_f_pointer
+        c_int64_t, c_ptr, c_funptr, c_null_char, c_associated, c_f_procpointer, c_f_pointer
     implicit none
     private
     public :: oracle_initialize, arm_io_oracle
-    public :: oracle_write, oracle_close, oracle_mkstemp
+    public :: oracle_pwrite, oracle_close, oracle_renameat
     public :: hash_calls, hash_mutations, hash_errors
     integer :: hash_calls = 0, hash_mutations = 0, hash_errors = 0
     integer :: io_faults = 0
     integer :: fault_mode = 0
     integer(c_int) :: owned_fd = -1_c_int
     abstract interface
-        function byte_io(fd, bytes, count) bind(C) result(n)
-            import :: c_int, c_ptr, c_size_t, c_intptr_t
+        function byte_io(fd, bytes, count, offset) bind(C) result(n)
+            import :: c_int, c_ptr, c_size_t, c_intptr_t, c_int64_t
             integer(c_int), value :: fd
             type(c_ptr), value :: bytes
             integer(c_size_t), value :: count
+            integer(c_int64_t), value :: offset
             integer(c_intptr_t) :: n
         end function byte_io
         function fd_close(fd) bind(C) result(rc)
@@ -1091,11 +1090,12 @@ module stat_memo_io_oracle
             integer(c_int), value :: fd
             integer(c_int) :: rc
         end function fd_close
-        function create_temp(path) bind(C) result(fd)
-            import :: c_int, c_char
-            character(kind=c_char), intent(inout) :: path(*)
-            integer(c_int) :: fd
-        end function create_temp
+        function rename_at(at, from, to_at, to) bind(C) result(rc)
+            import :: c_int, c_ptr
+            integer(c_int), value :: at, to_at
+            type(c_ptr), value :: from, to
+            integer(c_int) :: rc
+        end function rename_at
         function errno_address() bind(C) result(address)
             import :: c_ptr
             type(c_ptr) :: address
@@ -1103,7 +1103,7 @@ module stat_memo_io_oracle
     end interface
     procedure(byte_io), pointer :: real_write => null()
     procedure(fd_close), pointer :: real_close => null()
-    procedure(create_temp), pointer :: real_mkstemp => null()
+    procedure(rename_at), pointer :: real_renameat => null()
     procedure(errno_address), pointer :: real_errno => null()
     interface
         function c_dlsym(handle, name) bind(C, name='dlsym') result(address)
@@ -1127,9 +1127,9 @@ contains
     subroutine oracle_initialize() bind(C, name='stat_memo_oracle_initialize')
         type(c_funptr) :: address
         if (associated(real_write)) return
-        call c_f_procpointer(resolve('write'), real_write)
+        call c_f_procpointer(resolve('pwrite'), real_write)
         call c_f_procpointer(resolve('close'), real_close)
-        call c_f_procpointer(resolve('mkstemp'), real_mkstemp)
+        call c_f_procpointer(resolve('renameat'), real_renameat)
         ! errno has different names on Linux and macOS.
         block
             type(c_ptr) :: next, raw
@@ -1177,22 +1177,31 @@ contains
         value = 5_c_int ! POSIX EIO on the supported Linux/macOS platforms.
     end subroutine set_io_error
 
-    function oracle_mkstemp(path) bind(C, name='mkstemp') result(fd)
-        character(kind=c_char), intent(inout) :: path(*)
-        integer(c_int) :: fd
+    function oracle_renameat(at, from, to_at, to) bind(C, name='renameat') result(rc)
+        integer(c_int), value :: at, to_at
+        type(c_ptr), value :: from, to
+        integer(c_int) :: rc
         call oracle_initialize()
-        fd = real_mkstemp(path)
-        if (fault_mode /= 0) owned_fd = fd
-    end function oracle_mkstemp
+        if (fault_mode == 5) then
+            io_faults = io_faults + 1
+            call set_io_error()
+            rc = -1_c_int
+            return
+        end if
+        rc = real_renameat(at, from, to_at, to)
+    end function oracle_renameat
 
-    function oracle_write(fd, buffer, count) bind(C, name='write') result(n)
+    function oracle_pwrite(fd, buffer, count, offset) bind(C, name='pwrite') result(n)
         integer(c_int), value :: fd
         type(c_ptr), value :: buffer
         integer(c_size_t), value :: count
+        integer(c_int64_t), value :: offset
         integer(c_intptr_t) :: n
         call oracle_initialize()
+        ! The memo is the only file written while a fault is set.
+        if (fault_mode /= 0 .and. owned_fd < 0) owned_fd = fd
         if (fault_mode == 4 .and. fd == owned_fd) then
-            n = real_write(fd, buffer, min(count, 1_c_size_t))
+            n = real_write(fd, buffer, min(count, 1_c_size_t), offset)
             if (n > 0_c_intptr_t) then
                 do
                     call fs_sleep_ms(10)
@@ -1206,8 +1215,8 @@ contains
             n = -1_c_intptr_t
             return
         end if
-        n = real_write(fd, buffer, count)
-    end function oracle_write
+        n = real_write(fd, buffer, count, offset)
+    end function oracle_pwrite
 
     function oracle_close(fd) bind(C, name='close') result(rc)
         integer(c_int), value :: fd
