@@ -9,16 +9,17 @@
 #       branches: [main]
 #     schedule:
 #       - cron: '17 1 * * *'
+#     workflow_dispatch:
 #   permissions:
 #     contents: read
 #   jobs:
 #     check:
 #       uses: lazy-fortran/fo/.github/workflows/check.yml@main
 #
-# A push runs the cases the change affects, the nightly run all of them unless
-# main is unchanged. .github/ci/check replaces both where a repository has one,
-# and .github/ci/apt-packages lists Debian packages, one per line. A pull
-# request from a branch of the repository itself is not run, because it lands at
+# A push runs the cases the change affects. The nightly run, unless main is
+# unchanged, and a run started by hand run all of them. .github/ci/check
+# replaces them where a repository has one, and .github/ci/apt-packages lists
+# Debian packages, one per line. A pull request from a branch of the repository itself is not run, because it lands at
 # once and the push to main runs the same check.
 name: check
 on:
@@ -33,7 +34,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     container: gcc:16
-    timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 20 }}
+    timeout-minutes: ${{ contains('schedule workflow_dispatch', github.event_name) && 120 || 20 }}
     env:
       GIT_TERMINAL_PROMPT: 0
       MPLBACKEND: Agg
@@ -113,7 +114,7 @@ jobs:
       - name: Check
         if: steps.stale.outputs.skip != 'true'
         env:
-          SELECTION: ${{ github.event_name == 'schedule' && '--all' || '--since HEAD^' }}
+          SELECTION: ${{ contains('schedule workflow_dispatch', github.event_name) && '--all' || '--since HEAD^' }}
         run: |
           # Tests of permission errors need a user that file modes bind, so
           # they do not run as the container's root.
