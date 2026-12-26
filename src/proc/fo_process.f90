@@ -1,7 +1,12 @@
 module fo_process
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
+    use, intrinsic :: iso_fortran_env, only: int64
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
         c_ptr, c_null_ptr
+    use fo_command, only: command_heartbeats, command_run, command_t, outcome_t, &
+        TIMEOUT_NONE => LIMIT_NONE, TIMEOUT_CPU => LIMIT_CPU, TIMEOUT_WALL => LIMIT_WALL, &
+        TIMEOUT_UNMEASURED => LIMIT_UNMEASURED, TIMEOUT_MEMORY => LIMIT_MEMORY
     use fortstd_status, only: status_t
+    use fortstd_string, only: string_list_t
     use fortstd_system, only: file_is_program, folder_exists, link_read, name_resolve, program_own, &
         system_cores, system_is_terminal, system_memory_free, system_name, system_process_id, &
         system_set_variable
@@ -26,11 +31,6 @@ module fo_process
     public :: TIMEOUT_MEMORY, process_set_memory_limit, process_memory_available_kb
     integer, parameter :: C_PATH_LEN = 4096
     integer, parameter :: C_ARG_LEN = 4096
-    !! Which limit killed a budgeted child (process_run_argv_logged).
-    integer, parameter :: TIMEOUT_NONE = 0, TIMEOUT_CPU = 1, TIMEOUT_WALL = 2
-    integer, parameter :: TIMEOUT_UNMEASURED = 3
-    !! The test's process tree exceeded its memory limit (#364).
-    integer, parameter :: TIMEOUT_MEMORY = 4
 
     type :: process_scope_t
         private
@@ -38,6 +38,10 @@ module fo_process
     end type process_scope_t
 
     character(len=:), allocatable :: callers_compiler_path
+
+    !! Tests run on several threads, and each reads back its own run.
+    integer(int64), save :: next_memory_limit = 0, last_peak_kb = -1, last_written = -1
+    !$omp threadprivate(next_memory_limit, last_peak_kb, last_written)
 
     interface
         function fo_c_process_push_async_scope(state_dir, previous) &
@@ -78,12 +82,6 @@ module fo_process
             import :: c_int
         end function fo_c_self_reexec
 
-        subroutine fo_c_suppress_heartbeats(suppress) &
-                bind(C, name='fo_c_suppress_heartbeats')
-            import :: c_int
-            integer(c_int), value :: suppress
-        end subroutine fo_c_suppress_heartbeats
-
         subroutine fo_c_start_argv_logged(cwd, args, args_len, n_args, &
                 log_file, env_extra, pid, exitcode) &
                 bind(C, name='fo_c_start_argv_logged')
@@ -93,63 +91,6 @@ module fo_process
             integer(c_int), value :: args_len, n_args
             integer(c_int), intent(out) :: pid, exitcode
         end subroutine fo_c_start_argv_logged
-
-        subroutine fo_c_run_logged(cwd, exe_path, log_file, append, timeout_s, &
-                env_extra, exitcode) bind(C, name='fo_c_run_logged')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: cwd(*), exe_path(*), log_file(*)
-            character(kind=c_char), intent(in) :: env_extra(*)
-            integer(c_int), value :: append, timeout_s
-            integer(c_int), intent(out) :: exitcode
-        end subroutine fo_c_run_logged
-
-        subroutine fo_c_run_argv_logged(cwd, args, args_len, n_args, log_file, &
-                append, timeout_s, heartbeat_s, env_extra, exitcode) &
-                bind(C, name='fo_c_run_argv_logged')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: cwd(*), args(*), log_file(*)
-            character(kind=c_char), intent(in) :: env_extra(*)
-            integer(c_int), value :: args_len, n_args, append, timeout_s
-            integer(c_int), value :: heartbeat_s
-            integer(c_int), intent(out) :: exitcode
-        end subroutine fo_c_run_argv_logged
-
-        subroutine fo_c_run_argv_budget(cwd, args, args_len, n_args, log_file, &
-                append, cpu_budget_s, timeout_s, heartbeat_s, env_extra, &
-                exitcode, timeout_kind, cpu_ms, wall_ms) &
-                bind(C, name='fo_c_run_argv_budget')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: cwd(*), args(*), log_file(*)
-            character(kind=c_char), intent(in) :: env_extra(*)
-            integer(c_int), value :: args_len, n_args, append, cpu_budget_s
-            integer(c_int), value :: timeout_s, heartbeat_s
-            integer(c_int), intent(out) :: exitcode, timeout_kind
-            integer(c_long_long), intent(out) :: cpu_ms, wall_ms
-        end subroutine fo_c_run_argv_budget
-
-        subroutine fo_c_run_argv_slow(cwd, args, args_len, n_args, log_file, &
-                append, cpu_budget_s, timeout_s, slow_period_s, slow_label, &
-                env_extra, exitcode, timeout_kind, cpu_ms, wall_ms) &
-                bind(C, name='fo_c_run_argv_slow')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: cwd(*), args(*), log_file(*)
-            character(kind=c_char), intent(in) :: slow_label(*), env_extra(*)
-            integer(c_int), value :: args_len, n_args, append, cpu_budget_s
-            integer(c_int), value :: timeout_s, slow_period_s
-            integer(c_int), intent(out) :: exitcode, timeout_kind
-            integer(c_long_long), intent(out) :: cpu_ms, wall_ms
-        end subroutine fo_c_run_argv_slow
-
-        subroutine fo_c_last_run_meter(peak_rss_kb, write_bytes) &
-                bind(C, name='fo_c_last_run_meter')
-            import :: c_long_long
-            integer(c_long_long), intent(out) :: peak_rss_kb, write_bytes
-        end subroutine fo_c_last_run_meter
-
-        subroutine fo_c_set_memory_limit(limit_kb) bind(C, name='fo_c_set_memory_limit')
-            import :: c_long_long
-            integer(c_long_long), value :: limit_kb
-        end subroutine fo_c_set_memory_limit
 
         subroutine fo_c_poll_pid(pid, done, exitcode) &
                 bind(C, name='fo_c_poll_pid')
@@ -352,7 +293,7 @@ contains
     subroutine process_suppress_heartbeats(suppress)
         logical, intent(in) :: suppress
 
-        call fo_c_suppress_heartbeats(merge(1_c_int, 0_c_int, suppress))
+        call command_heartbeats(.not. suppress)
     end subroutine process_suppress_heartbeats
 
     integer function process_getpid()
@@ -411,8 +352,7 @@ contains
             timeout_kind, cpu_seconds, wall_seconds, slow_period_s, slow_label)
         !! Run a command given as an argv vector with no shell. packed holds
         !! n_args NUL-terminated tokens back-to-back (built by argv_begin/
-        !! argv_push). This is the quote-proof, async-signal-safe path for
-        !! compile/link inside the OpenMP build loop: fork+execve, no /bin/sh.
+        !! argv_push).
         !! With cpu_budget_s, timeout_s is a wall-clock safety cap and the child
         !! is killed early only once it has used cpu_budget_s of CPU time and
         !! been running that long; timeout_kind then reports which limit fired
@@ -431,53 +371,52 @@ contains
         !! slow_period_s seconds (instead of the heartbeat).
         integer, intent(in), optional :: slow_period_s
         character(len=*), intent(in), optional :: slow_label
-        integer(c_int) :: ec, ap, heartbeat, kind
-        integer(c_long_long) :: cpu_ms, wall_ms
-        character(kind=c_char) :: c_env(C_PATH_LEN)
-        logical :: has_env
-        integer :: args_len
+        type(command_t) :: command
+        type(outcome_t) :: outcome
 
-        ap = 0
-        if (append) ap = 1
-        heartbeat = -1_c_int
-        if (present(heartbeat_s)) heartbeat = int(heartbeat_s, c_int)
-        args_len = len_trim(packed)
-        has_env = present(env_extra)
-        if (has_env) has_env = len_trim(env_extra) > 0
-        if (has_env) then
-            call to_c_string(env_extra, c_env)
-        else
-            c_env(1) = c_null_char
+        call split_words(packed, n_args, command%words)
+        command%folder = trim(cwd)
+        command%log = trim(log_file)
+        command%append = append
+        command%wall_limit = timeout_s
+        if (present(env_extra)) command%environment = trim(env_extra)
+        if (present(heartbeat_s)) command%heartbeat = heartbeat_s
+        if (present(cpu_budget_s)) then
+            command%is_measured = .true.
+            command%cpu_limit = cpu_budget_s
+            command%memory_limit = next_memory_limit
+            if (present(slow_period_s) .and. present(slow_label)) then
+                command%heartbeat = slow_period_s
+                command%label = trim(slow_label)
+            end if
         end if
-        if (present(cpu_budget_s) .and. present(slow_period_s) .and. &
-            present(slow_label)) then
-            call fo_c_run_argv_slow(trim(cwd)//c_null_char, packed, &
-                int(args_len, c_int), int(n_args, c_int), &
-                trim(log_file)//c_null_char, ap, int(cpu_budget_s, c_int), &
-                int(timeout_s, c_int), int(slow_period_s, c_int), &
-                trim(slow_label)//c_null_char, c_env, ec, kind, cpu_ms, wall_ms)
-        else if (present(cpu_budget_s)) then
-            call fo_c_run_argv_budget(trim(cwd)//c_null_char, packed, &
-                int(args_len, c_int), int(n_args, c_int), &
-                trim(log_file)//c_null_char, ap, int(cpu_budget_s, c_int), &
-                int(timeout_s, c_int), heartbeat, c_env, ec, kind, cpu_ms, &
-                wall_ms)
-        else
-            call fo_c_run_argv_logged(trim(cwd)//c_null_char, packed, &
-                int(args_len, c_int), int(n_args, c_int), &
-                trim(log_file)//c_null_char, ap, &
-                int(timeout_s, c_int), heartbeat, c_env, ec)
-            kind = TIMEOUT_NONE
-            cpu_ms = -1
-            wall_ms = 0
+        call command_run(command, outcome)
+        exitcode = outcome%exit_code
+        if (present(cpu_budget_s)) then
+            last_peak_kb = outcome%peak_kb
+            last_written = outcome%written
         end if
-        exitcode = int(ec)
-        if (present(timeout_kind)) timeout_kind = int(kind)
-        if (present(cpu_seconds)) cpu_seconds = real(cpu_ms) / 1000.0
-        if (present(wall_seconds)) wall_seconds = real(wall_ms) / 1000.0
+        if (present(timeout_kind)) timeout_kind = outcome%limit
+        if (present(cpu_seconds)) cpu_seconds = real(outcome%cpu_ms)/1000.0
+        if (present(wall_seconds)) wall_seconds = real(outcome%wall_ms)/1000.0
     end subroutine process_run_argv_logged
 
-    integer(c_long_long) function process_memory_available_kb() result(kb)
+    recursive subroutine split_words(packed, n, words)
+        character(len=*), intent(in) :: packed
+        integer, intent(in) :: n
+        type(string_list_t), intent(out) :: words
+        integer :: k, first, length
+
+        first = 1
+        do k = 1, n
+            length = index(packed(first:), c_null_char) - 1
+            if (length < 0) exit
+            call words%push(packed(first:first + length - 1))
+            first = first + length + 1
+        end do
+    end subroutine split_words
+
+    integer(int64) function process_memory_available_kb() result(kb)
         !! Memory the system can give to new work (kB), 0 where unknown.
         kb = system_memory_free()/1024
     end function process_memory_available_kb
@@ -485,17 +424,18 @@ contains
     subroutine process_set_memory_limit(limit_kb)
         !! Memory limit (kB of summed peak resident memory of the process
         !! tree, 0 = none) of the next budgeted run on this thread.
-        integer(c_long_long), intent(in) :: limit_kb
+        integer(int64), intent(in) :: limit_kb
 
-        call fo_c_set_memory_limit(limit_kb)
+        next_memory_limit = max(0_int64, limit_kb)
     end subroutine process_set_memory_limit
 
     subroutine process_last_run_meter(peak_rss_kb, write_bytes)
         !! Peak resident memory (kB) and bytes written to storage of the last
         !! budgeted run on this thread; -1 where unknown (#364).
-        integer(c_long_long), intent(out) :: peak_rss_kb, write_bytes
+        integer(int64), intent(out) :: peak_rss_kb, write_bytes
 
-        call fo_c_last_run_meter(peak_rss_kb, write_bytes)
+        peak_rss_kb = last_peak_kb
+        write_bytes = last_written
     end subroutine process_last_run_meter
 
     recursive subroutine argv_push(packed, n_args, token)
@@ -632,30 +572,22 @@ contains
         integer, intent(out) :: exitcode
         ! Optional: run the child with FO_CACHE_DIR set to this directory, so a
         ! test built in parallel uses its own cache and cannot corrupt a shared
-        ! one. The KEY=VALUE env is applied via execve (async-signal-safe).
+        ! one.
         character(len=*), intent(in), optional :: cache_dir
 
-        character(kind=c_char) :: c_cwd(C_PATH_LEN), c_exe(C_PATH_LEN)
-        character(kind=c_char) :: c_log(C_PATH_LEN)
-        character(kind=c_char) :: c_env(C_PATH_LEN)
-        integer(c_int) :: c_exit, c_append
-        logical :: sc_ok
+        type(command_t) :: command
+        type(outcome_t) :: outcome
 
-        call to_c_string(cwd, c_cwd)
-        call to_c_string(exe_path, c_exe)
-        call to_c_string(log_file, c_log)
-        sc_ok = present(cache_dir)
-        if (sc_ok) sc_ok = (len_trim(cache_dir) > 0)
-        if (sc_ok) then
-            call to_c_string('FO_CACHE_DIR='//trim(cache_dir), c_env)
-        else
-            c_env(1) = c_null_char
+        call command%words%push(trim(exe_path))
+        command%folder = trim(cwd)
+        command%log = trim(log_file)
+        command%append = append
+        command%wall_limit = timeout_s
+        if (present(cache_dir)) then
+            if (cache_dir /= '') command%environment = 'FO_CACHE_DIR='//trim(cache_dir)
         end if
-        c_append = 0
-        if (append) c_append = 1
-        call fo_c_run_logged(c_cwd, c_exe, c_log, c_append, &
-            int(timeout_s, c_int), c_env, c_exit)
-        exitcode = int(c_exit)
+        call command_run(command, outcome)
+        exitcode = outcome%exit_code
     end subroutine process_run_logged
 
     subroutine process_poll_pid(pid, done, exitcode)

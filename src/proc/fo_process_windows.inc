@@ -37,7 +37,6 @@ static CRITICAL_SECTION process_lock;
 static HANDLE scope_job;
 static HANDLE scope_guardian, scope_stop;
 static char *scope_directory;
-static int heartbeats_suppressed;
 
 static BOOL CALLBACK initialize_process_lock(PINIT_ONCE once, PVOID arg, PVOID *context) {
     (void)once; (void)arg; (void)context;
@@ -380,92 +379,6 @@ static void forget_windows_process(struct fo_windows_process *item) {
 static int verify_windows_process(struct fo_windows_process *item) {
     return handle_birth(item->process) == item->birth ? 0 : ESTALE;
 }
-static int heartbeat_seconds(void) {
-    if (heartbeats_suppressed) return 0;
-    const char *value = getenv("FO_HEARTBEAT_SECONDS");
-    if (!value || !*value) return 10;
-    int seconds = atoi(value);
-    return seconds >= 0 ? seconds : 10;
-}
-static void emit_windows_heartbeat(const char *log) {
-    const char *message = "fo: command still running; output is captured\n";
-    fputs(message, stderr); fflush(stderr);
-    if (!log || !*log || !strcmp(log, "/dev/null") || !strcmp(log, "NUL")) return;
-    wchar_t *wide = fx_win32_utf16(log);
-    if (!wide) return;
-    FILE *output = _wfopen(wide, L"ab"); free(wide);
-    if (output) { fputs(message, output); fclose(output); }
-}
-static int run_windows(const char *cwd, const char *packed, int packed_len, int n_args,
-    const char *log, int append, int cpu_budget_s, int wall_budget_s, int heartbeat_s,
-    const char *environment, int *timeout_kind, long long *cpu_ms, long long *wall_ms) {
-    struct fo_windows_process *item;
-    ULONGLONG began = GetTickCount64(), heartbeat = began;
-    int error = spawn_windows(cwd, packed, packed_len, n_args, log, append, environment, NULL, NULL, &item);
-    *timeout_kind = 0; *cpu_ms = -1; *wall_ms = 0;
-    if (error) return error;
-    if (heartbeat_s < 0) heartbeat_s = heartbeat_seconds();
-    DWORD code = 0;
-    for (;;) {
-        error = fx_win32_job_tree_poll(item->job, &item->tracked);
-        if (error) break;
-        DWORD wait = WaitForSingleObject(item->process, 20);
-        *wall_ms = (long long)(GetTickCount64() - began);
-        error = job_accounting(item->job, NULL, cpu_ms);
-        if (error) break;
-        if (wait == WAIT_OBJECT_0) {
-            if (!GetExitCodeProcess(item->process, &code)) error = windows_error(GetLastError());
-            break;
-        }
-        if (wait == WAIT_FAILED) { error = windows_error(GetLastError()); break; }
-        if (cpu_budget_s > 0 && *cpu_ms >= (long long)cpu_budget_s * 1000) {
-            *timeout_kind = 1; code = 124; break;
-        }
-        if (wall_budget_s > 0 && *wall_ms >= (long long)wall_budget_s * 1000) {
-            *timeout_kind = 2; code = 124; break;
-        }
-        if (heartbeat_s > 0 && GetTickCount64() - heartbeat >= (ULONGLONG)heartbeat_s * 1000) {
-            emit_windows_heartbeat(append ? log : NULL); heartbeat = GetTickCount64();
-        }
-    }
-    int drainage = drain_job(item, *timeout_kind == 0);
-    if (!error) error = drainage;
-    int accounting = job_accounting(item->job, NULL, cpu_ms);
-    if (!error) error = accounting;
-    *wall_ms = (long long)(GetTickCount64() - began);
-    forget_windows_process(item);
-    return error ? error : (int)code;
-}
-
-void fo_c_run_argv_budget(const char *cwd, const char *args, int args_len, int n_args,
-    const char *log, int append, int cpu_budget_s, int timeout_s, int heartbeat_s,
-    const char *environment, int *exitcode, int *timeout_kind,
-    long long *cpu_ms, long long *wall_ms) {
-    *exitcode = run_windows(cwd, args, args_len, n_args, log, append, cpu_budget_s,
-        timeout_s, heartbeat_s, environment, timeout_kind, cpu_ms, wall_ms);
-}
-void fo_c_run_argv_slow(const char *cwd, const char *args, int args_len, int n_args,
-    const char *log, int append, int cpu_budget_s, int timeout_s, int slow_period_s,
-    const char *slow_label, const char *environment, int *exitcode, int *timeout_kind,
-    long long *cpu_ms, long long *wall_ms) {
-    (void)slow_label;
-    fo_c_run_argv_budget(cwd, args, args_len, n_args, log, append, cpu_budget_s,
-        timeout_s, slow_period_s, environment, exitcode, timeout_kind, cpu_ms, wall_ms);
-}
-void fo_c_run_argv_logged(const char *cwd, const char *args, int args_len, int n_args,
-    const char *log, int append, int timeout_s, int heartbeat_s, const char *environment,
-    int *exitcode) {
-    int kind;
-    long long cpu, wall;
-    *exitcode = run_windows(cwd, args, args_len, n_args, log, append, 0, timeout_s,
-        heartbeat_s, environment, &kind, &cpu, &wall);
-}
-void fo_c_run_logged(const char *cwd, const char *image, const char *log, int append,
-    int timeout_s, const char *environment, int *exitcode) {
-    if (!image || !*image || strlen(image) >= INT_MAX) { *exitcode = EINVAL; return; }
-    fo_c_run_argv_logged(cwd, image, (int)strlen(image) + 1, 1, log, append,
-        timeout_s, -1, environment, exitcode);
-}
 void fo_c_start_argv_logged(const char *cwd, const char *args, int args_len, int n_args,
     const char *log, const char *environment, int *pid, int *exitcode) {
     struct fo_windows_process *item;
@@ -542,7 +455,6 @@ void fo_c_cancel_pid(int pid, int *exitcode) {
     if (!*exitcode) { *slot = item->next; forget_windows_process(item); }
     unlock_processes();
 }
-void fo_c_suppress_heartbeats(int suppress) { heartbeats_suppressed = suppress != 0; }
 int fo_c_self_executable(char *out, int capacity) {
     wchar_t *image = calloc(32768, sizeof(*image));
     if (!image) return -1;
