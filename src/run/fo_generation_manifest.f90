@@ -1,6 +1,5 @@
 module fo_generation_manifest
     !! Compact, versioned Gremlin generation manifests over the shared Fx blob store.
-    use, intrinsic :: iso_c_binding, only: c_int
     use, intrinsic :: iso_fortran_env, only: int64
     use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &
         immutable_tree_entry_t, IMMUTABLE_BLOB, &
@@ -12,7 +11,7 @@ module fo_generation_manifest
         immutable_store_materialize_blob, &
         IMMUTABLE_MATERIALIZE_COPY, immutable_store_verify_blob, IMMUTABLE_OK
     use fx_immutable_batch, only: immutable_batch_t, immutable_batch_begin, &
-        immutable_batch_put_fd, immutable_batch_put_file, immutable_batch_commit, &
+        immutable_batch_put_open, immutable_batch_put_file, immutable_batch_commit, &
         immutable_batch_end
     use fx_immutable_tree, only: immutable_store_put_tree
     use fx_immutable_manifest, only: immutable_entries_canonical, &
@@ -247,7 +246,7 @@ contains
                 exit
             end if
             ! Leased reuse keeps unchanged blob verification keys stable.
-            call immutable_batch_put_fd(store, batch, int(input%handle, c_int), ids(j), &
+            call immutable_batch_put_open(store, batch, input, ids(j), &
                 status, publication)
             call file_close(input, closing)
             if (.not. closing%ok()) status = 1
