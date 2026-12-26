@@ -1,5 +1,5 @@
 program test_relocatable_fpm_cache_cli
-    !! FO_CACHE_RELOCATABLE=1 for fpm projects, against one local cache shared
+    !! The default compile cache of fpm projects, against one local cache shared
     !! by several directories and a compiler wrapper that records every
     !! compilation:
     !!  - a copy of a project at another path compiles nothing, its restored
@@ -43,7 +43,7 @@ program test_relocatable_fpm_cache_cli
     call list_add(plain, 'FO_JOBS=2')
     call list_add(plain, 'FO_FC='//join_path(scratch, 'bin/gfortran'))
     relocatable = plain
-    call list_add(relocatable, 'FO_CACHE_RELOCATABLE=1')
+    call list_add(plain, 'FO_CACHE_RELOCATABLE=0')
 
     call copy_reuses_results()
     call changed_inputs_compile()
@@ -165,7 +165,7 @@ contains
 
         call fo(bound, 'exec reloc', plain, result)
         call assert_equal_integer(compiles(), 2, &
-            'without FO_CACHE_RELOCATABLE a copy compiles at its own location')
+            'with FO_CACHE_RELOCATABLE=0 a copy compiles at its own location')
         call assert_contains(result%stdout, join_path(bound, 'src/m.F90'), &
             'and __FILE__ stays the absolute name')
     end subroutine copy_reuses_results
@@ -334,25 +334,24 @@ contains
 
     subroutine switching_the_mode_rebuilds()
         character(:), allocatable :: root, own_cache
-        type(string_list_t) :: default_mode, reuse_default, reuse_relocatable
+        type(string_list_t) :: bound_mode, reuse_bound, reuse_relocatable
         type(process_result_t) :: result
 
         root = join_path(scratch, 'switch')
         own_cache = join_path(scratch, 'cache-switch')
-        default_mode = plain
-        call list_add(default_mode, 'FO_CACHE_RELOCATABLE=0')
+        bound_mode = plain
         call write_project(root, '42', 'print ''(a)'', __FILE__')
-        call fo(root, 'exec reloc', default_mode, result, own_cache)
+        call fo(root, 'exec reloc', bound_mode, result, own_cache)
         call assert_contains(result%stdout, join_path(root, 'src/m.F90'), &
-            'the default build names the absolute source')
+            'the bound build names the absolute source')
         call fo(root, 'exec reloc', relocatable, result, own_cache)
         call assert_contains(result%stdout, '42'//nl//'src/m.F90'//nl, &
-            'the same tree with the variable set is built relocatable')
-        call fo(root, 'exec reloc', default_mode, result, own_cache)
+            'the same tree without the variable is built relocatable')
+        call fo(root, 'exec reloc', bound_mode, result, own_cache)
         call assert_contains(result%stdout, join_path(root, 'src/m.F90'), &
-            'and without it again with the absolute source')
+            'and with it again with the absolute source')
 
-        ! The test passes only on the absolute name of the default mode.
+        ! The test passes only on the absolute name of the bound mode.
         call write_text(join_path(root, 'src/m.F90'), 'module m'//nl// &
             '    implicit none'//nl//'contains'//nl// &
             '    logical function absolute()'//nl// &
@@ -365,13 +364,13 @@ contains
             '    implicit none'//nl// &
             '    if (.not. absolute()) error stop ''the library is relocatable'''//nl// &
             'end program'//nl)
-        reuse_default = default_mode
-        call list_add(reuse_default, 'FO_TEST_RERUN=0')
+        reuse_bound = bound_mode
+        call list_add(reuse_bound, 'FO_TEST_RERUN=0')
         reuse_relocatable = relocatable
         call list_add(reuse_relocatable, 'FO_TEST_RERUN=0')
-        call fo(root, 'test', reuse_default, result, own_cache)
+        call fo(root, 'test', reuse_bound, result, own_cache)
         call assert_contains(result%stdout//result%stderr, '1 pass', &
-            'the test passes in the default mode')
+            'the test passes in the bound mode')
         call fo(root, 'test', reuse_relocatable, result, own_cache, may_fail=.true.)
         call assert_true(result%exit_code /= 0, &
             'its verdict is not reused for the relocatable library: '// &

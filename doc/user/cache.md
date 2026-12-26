@@ -71,19 +71,25 @@ every fpm build.
 
 ## Relocatable results
 
-Results are tied to the project location by default: the compiler gets absolute
-paths and writes them into the object (`__FILE__`, run-time error messages,
-debug information), so the key covers them. With `FO_CACHE_RELOCATABLE=1`,
-identical trees at different paths (worktrees, CI checkouts, other machines
-with the same compiler at the same path) share results and produce
-byte-identical objects. A renamed file is still a different action.
+Identical trees at different paths (worktrees, CI checkouts, other machines
+with the same compiler at the same path) share results and give byte-identical
+objects. A renamed file is still a different action.
 
-For CMake projects, sources below the project root are then passed relative to
-it and, with `-g`, fo adds `-fdebug-prefix-map=<root>=.` and
+| `FO_CACHE_RELOCATABLE` | fpm projects with gfortran | CMake projects |
+|---|---|---|
+| unset | shared | tied to the project directory |
+| `1` | shared | shared |
+| `0` | tied to the project directory | tied to the project directory |
+
+Tied results come from absolute paths, which the compiler writes into the object
+(`__FILE__`, run-time error messages, debug information).
+
+For CMake projects, shared means that sources below the project root are passed
+relative to it and, with `-g`, fo adds `-fdebug-prefix-map=<root>=.` and
 `-gno-record-gcc-switches`.
 
-For fpm projects compiled with gfortran, fo then runs the compiler in the
-project root with every path below the root relative to it:
+For fpm projects, fo runs the compiler in the project root with every path below
+the root relative to it:
 
 ```
 gfortran -c ... -J build/fo/mod -I build/fo/mod -I include -o build/fo/obj/src_m.f90.o src/m.f90
@@ -91,8 +97,8 @@ gfortran -c ... -J build/fo/mod -I build/fo/mod -I include -o build/fo/obj/src_m
 
 Paths outside the root, such as a path dependency elsewhere or an external
 module directory, stay absolute. The key covers these arguments as passed and
-no longer the project directory. What a build then gives differs from the
-default in these ways:
+not the project directory. What a build gives differs from a tied one in these
+ways:
 
 - `__FILE__`, run-time messages (`At line 4 of file src/m.f90`) and compiler
   diagnostics name files relative to the project root, as fpm does. A fetched
@@ -111,14 +117,13 @@ default in these ways:
   any test that opens a project file by a path relative to the root.
 - The key also covers the path, relative to the root when it lies below it,
   of every file the includes resolve to, because that name is what `__FILE__`
-  in the header and debug information show. With the default key, a header of
+  in the header and debug information show. With a tied key, a header of
   equal content that moves to another include directory is not noticed.
 - In fo's log, the output of these compiles follows a line
   `fo: compile directory: <root>`, and the diagnostics of `fo check --json`,
   the MCP tool and build errors name the files with that directory prepended.
 
-An action keeps absolute paths and the default key, and so stays tied to its
-checkout, when its result is not the same elsewhere or fo cannot tell:
+An action keeps absolute paths and so stays tied to its checkout, when its result is not the same elsewhere or fo cannot tell:
 
 - coverage and profile builds (`--coverage`, `-fprofile-*`, `-ftest-coverage`),
   whose objects write their counters to an absolute path;
@@ -218,11 +223,10 @@ minutes, so a dead store costs one timeout instead of one per unit and never
 fails the build. `curl` and `tar` must be installed.
 
 The keys are those of the local store, so a result is found only where the
-local store would find it. By default they cover the path of the project, and
-builds share results only when their checkouts are at the same path. Set
-`FO_CACHE_RELOCATABLE=1` on every machine that reads or writes the store (see
-[Relocatable results](#relocatable-results)): checkouts at different paths then
-share, except for the actions listed there as tied to their checkout.
+local store would find it. Checkouts at different paths share them, except for
+the actions listed as tied to their checkout in
+[Relocatable results](#relocatable-results). CMake projects need
+`FO_CACHE_RELOCATABLE=1` on every machine that reads or writes the store.
 
 ## Parallelism
 

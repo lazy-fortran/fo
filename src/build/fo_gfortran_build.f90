@@ -369,7 +369,7 @@ contains
         exitcode = 1
         effective_argv = argv
         link_environment = ''
-        if (is_macos() .and. cache_relocatable()) then
+        if (is_macos() .and. cache_relocatable(.false.)) then
             call fs_realpath(cwd, canonical_cwd, resolved)
             if (.not. resolved) return
             ! Mach-O OSO symbols otherwise retain absolute object paths and
@@ -556,7 +556,7 @@ contains
         end if
         call location_free_tokens(act%argv, normalized, debug_info)
         location = source(:n_source)
-        relocatable = cache_relocatable()
+        relocatable = cache_relocatable(.false.)
         if (relocatable) then
             if (n_source > len(cwd) + 1) then
                 if (source(1:len(cwd) + 1) == cwd//'/') &
@@ -608,12 +608,17 @@ contains
         ierr = 0
     end subroutine prepare_action_node
 
-    logical function cache_relocatable() result(enabled)
+    logical function cache_relocatable(by_default) result(enabled)
+        !! Whether results are shared by checkouts at different paths.
+        !! FO_CACHE_RELOCATABLE=1 or 0 decides. Without it fpm projects do,
+        !! and CMake projects keep the paths their own build passes.
+        logical, intent(in) :: by_default
         character(len=8) :: value
         integer :: status
 
         call get_environment_variable('FO_CACHE_RELOCATABLE', value, status=status)
-        enabled = status == 0 .and. trim(value) == '1'
+        enabled = by_default
+        if (status == 0 .and. len_trim(value) > 0) enabled = trim(value) == '1'
     end function cache_relocatable
 
     function host_cpu_identity() result(identity)
@@ -2581,7 +2586,7 @@ contains
         node_relocatable = .false.
         dialect = compiler_dialect(fc_command())
         relocatable_mode = .not. with_actions .and. .not. present(declared_flags) &
-            .and. cache_relocatable() .and. dialect%kind == COMPILER_GFORTRAN
+            .and. cache_relocatable(.true.) .and. dialect%kind == COMPILER_GFORTRAN
         if (relocatable_mode) then
             allocate (relative_includes(n_dep_includes))
             do i = 1, n_dep_includes
@@ -6439,7 +6444,7 @@ contains
         character(len=HASH_LEN) :: cpu
 
         mode = ''
-        if (cache_relocatable()) mode = 'relocatable:'
+        if (cache_relocatable(.true.)) mode = 'relocatable:'
         environment = environment_key([character(len=24) :: 'COMPILER_PATH', &
             'GCC_EXEC_PREFIX', 'MACOSX_DEPLOYMENT_TARGET', 'CPATH', 'C_INCLUDE_PATH'])
         if (len(environment) > 0) mode = mode//'environment-'//environment(:16)//':'

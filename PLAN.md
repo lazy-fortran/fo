@@ -73,16 +73,15 @@ A local compile-cache miss can ask an HTTP store (`FO_REMOTE_CACHE`, see
 [doc/user/cache.md](doc/user/cache.md#remote-store)) and a writing build uploads
 what it compiles. `test_remote_cache_cli` covers the store as a directory and,
 with a stand-in for curl, token scope, checksum refusal, a rejecting store and,
-with `FO_CACHE_RELOCATABLE=1`, a copy of an fpm project at another path that
-compiles nothing. Limits: checkouts at different paths share only with that
-variable set on reader and writer, and then not test programs and the other
+a copy of an fpm project at another path that compiles nothing. Limits:
+checkouts at different paths do not share test programs and the other
 path-bound actions of the section below; results with a path-bound key are
 uploaded although no other checkout can use them; one sh and curl per lookup;
 serial uploads; only the `shared` namespace is read.
 
 ## Relocatable fpm compile keys (2026-11-11)
 
-- With `FO_CACHE_RELOCATABLE=1`, gfortran compiles the library and program
+- Unless `FO_CACHE_RELOCATABLE=0`, gfortran compiles the library and program
   sources of an fpm project with arguments relative to the project root, and
   their key covers these arguments instead of the project directory
   ([doc/user/cache.md](doc/user/cache.md#relocatable-results)). A copy of a project at
@@ -99,10 +98,8 @@ serial uploads; only the `shared` namespace is read.
   tests pass with it; the complete suite was not run.
   On macOS 26 (arm64, gfortran 16.2) the test passes with candidate SHA256
   `2804c8aff6878c63973e80c643a95548a1ffc7672efe143f847c7cd8a746b3c1`.
-- Off by default: `test_compile_cache_paths` fixes the absolute `__FILE__` as
-  behaviour, and GCC 12 is not verified. The pre-commit hook sets the
-  variable, so its fpm builds are relocatable; there `__FILE__` and compiler
-  messages of library and program sources are relative to the project root.
+- Default for fpm projects. All 2,574 objects and module files of fortgen, fx,
+  fortnum and fortplot are equal in two folders with gfortran 12 and 16.
 - The fpm key, in both modes, also covers what gfortran reads beyond fx's
   include resolution (a Fortran `include` inside an include, headers from the
   compiler's search list and `CPATH`), module files next to the source,
