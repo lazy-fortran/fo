@@ -49,10 +49,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
-          key: build-gcc16-${{ hashFiles('fpm.toml') }}-${{ hashFiles('src/**', 'app/**', 'test/**', 'test-support/**') }}
+          key: build2-gcc16-${{ hashFiles('fpm.toml') }}-${{ hashFiles('src/**', 'app/**', 'test/**', 'test-support/**') }}
+          # No tree of other pins: fpm then compiles against old module files.
           restore-keys: |
-            build-gcc16-${{ hashFiles('fpm.toml') }}-
-            build-gcc16-
+            build2-gcc16-${{ hashFiles('fpm.toml') }}-
       - name: Build and smoke tests
         run: |
           # Tests of file permissions need a user that file modes bind, so
