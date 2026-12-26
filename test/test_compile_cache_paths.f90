@@ -1,4 +1,5 @@
 program test_compile_cache_paths
+    !! FO_CACHE_RELOCATABLE=0 keeps the absolute names the compiler sees.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree
     use fo_test_harness, only: assert_equal_integer, assert_contains, finish_assertions
@@ -17,6 +18,7 @@ program test_compile_cache_paths
     call list_add(args, 'exec')
     call list_add(args, 'pathprobe')
     call list_add(env, 'FO_JOBS=2')
+    call list_add(env, 'FO_CACHE_RELOCATABLE=0')
     do i = 1, 2
         if (i == 1) then
             project = join_path(scratch, 'first')

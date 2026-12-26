@@ -48,8 +48,6 @@ module fo_hook
         'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX', &
         'GIT_ALLOW_PROTOCOL', 'FO_CMAKE_ARGS']
 
-    character(len=*), parameter :: CALLER_RELOCATABLE = 'FO_HOOK_CALLER_RELOCATABLE'
-
     type :: hook_saved_env_t
         logical :: kept(size(hook_context)) = .false.
         type(string_t) :: text(size(hook_context))
@@ -539,11 +537,8 @@ contains
             end if
             call sha256_file(trim(driver), driver_digest, status)
             identity_ok = .false.
-            ! Key the evidence as a resident lane of this checkout would.
-            if (status == 0) call set_relocatable(caller=.true., failure=status)
             if (status == 0) call case_identity_capture(backend, driver_digest, '', &
                 generation, identity_ok, configured=.true.)
-            if (status == 0) call set_relocatable(caller=.false., failure=status)
             if (identity_ok) key = hook_input_key(generation)
             prepared_key = hook_prepared_key(trim(key), model, request)
             if (identity_ok .and. model%complete) then
@@ -1031,9 +1026,9 @@ contains
         character(len=*), parameter :: REPOSITORY(*) = [character(len=32) :: 'GIT_DIR', &
             'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', &
             'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE']
-        character(len=:), allocatable :: arguments, value
+        character(len=:), allocatable :: arguments
         type(status_t) :: status
-        integer :: i, unset
+        integer :: i
 
         failure = 1
         ! A bounded hook runs this again in its child.
@@ -1049,36 +1044,8 @@ contains
             status)
         if (status%ok() .and. offline) &
             call system_set_variable('GIT_ALLOW_PROTOCOL', 'file', status)
-        call get_environment_variable(CALLER_RELOCATABLE, status=unset)
-        if (status%ok() .and. unset == 1) then
-            call get_environment_variable('FO_CACHE_RELOCATABLE', status=unset)
-            call environment_text('FO_CACHE_RELOCATABLE', value)
-            value = '+'//value
-            if (unset == 1) value = '-'
-            call system_set_variable(CALLER_RELOCATABLE, value, status)
-        end if
-        if (status%ok()) call set_relocatable(caller=.false., failure=failure)
-    end subroutine prepare_environment
-
-    subroutine set_relocatable(caller, failure)
-        !! The hook builds relocatably to share the cache of the checkout, but the
-        !! key of its evidence needs the caller's own setting, as a resident lane
-        !! of the checkout has it. CALLER_RELOCATABLE keeps that: "-" for unset,
-        !! otherwise "+" and the value.
-        logical, intent(in) :: caller
-        integer, intent(out) :: failure
-        character(len=:), allocatable :: value
-        type(status_t) :: status
-
-        value = '+1'
-        if (caller) call environment_text(CALLER_RELOCATABLE, value)
-        if (index(value, '+') == 1) then
-            call system_set_variable('FO_CACHE_RELOCATABLE', value(2:), status)
-        else if (value == '-') then
-            call system_set_variable('FO_CACHE_RELOCATABLE', status=status)
-        end if
         failure = merge(0, 1, status%ok())
-    end subroutine set_relocatable
+    end subroutine prepare_environment
 
     subroutine link_dependencies(root, view, failure)
         !! The view uses the fpm dependencies of the checkout, unless the commit

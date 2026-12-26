@@ -231,7 +231,7 @@ contains
     subroutine write_compiler_script(path, count_path)
         character(len=*), intent(in) :: path, count_path
 
-        call install_fake_tool(path, 'collect "*/src/*.f90" "'//trim(count_path)//'"'// &
+        call install_fake_tool(path, 'collect "*src/*.f90" "'//trim(count_path)//'"'// &
             new_line('a')//'exec gfortran $@')
     end subroutine write_compiler_script
 
