@@ -141,8 +141,8 @@ An action keeps absolute paths and so stays tied to its checkout, when its resul
   the object whatever it is passed).
 
 Test programs and their helpers have the same keys. An edited procedure body in
-the library links the affected tests again, and only a changed interface
-compiles them again.
+the library links only the programs that contain it, and only a changed
+interface compiles tests again.
 
 Switching the variable in a built tree compiles the tree again, and so does a
 change of `CPATH`, `C_INCLUDE_PATH` or the compiler variables above. A test
@@ -251,3 +251,12 @@ fo links with LLD when `ld.lld` is available and retries with the driver's
 default linker if that fails. `FO_LINKER=default` disables LLD and
 `FO_LINKER=lld` requests it. Linking always goes through the Fortran compiler
 driver, so the compiler runtime and OpenMP libraries are selected correctly.
+
+A program is linked again only when its own object, a library member that it
+contains, a dependency or the link flags changed. The linker's trace names the
+members. They are part of the program's key in the cache, so a new checkout finds
+a program even if other parts of the library differ. `build/fo/link` holds the
+members of the programs in this checkout.
+
+A C or C++ source is compiled again when it, a header it includes, the flags or
+the compiler changed.
