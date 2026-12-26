@@ -608,7 +608,7 @@ contains
         character(len=:), allocatable, intent(inout) :: environment
         character(len=*), intent(in) :: name
         character(len=4096) :: value, self
-        character(len=64) :: digest
+        character(len=64) :: digest, own
         integer :: length, status, ierr
         logical :: found
 
@@ -620,7 +620,14 @@ contains
             digest = 'self'
         else
             call sha256_file(trim(value), digest, ierr)
-            if (ierr /= 0) digest = 'unreadable'
+            if (ierr /= 0) then
+                digest = 'unreadable'
+            else if (found) then
+                ! A lane runs from its own copy, and its keys must be those
+                ! of the fo it was copied from.
+                call sha256_file(trim(self), own, ierr)
+                if (ierr == 0 .and. own == digest) digest = 'self'
+            end if
         end if
         if (len_trim(environment) > 0) environment = trim(environment)//';'
         environment = trim(environment)//trim(name)//'='//trim(value)//'@'//trim(digest)
