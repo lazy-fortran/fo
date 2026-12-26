@@ -6,8 +6,8 @@ program test_gremlin_host_slots
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_test_harness, only: assert_true, finish_assertions
     use fo_test_gremlin_oracle, only: gremlin_setup
-    use fo_gremlin_state, only: gremlin_session_t, gremlin_lease_group_t, &
-        LEASE_GROUP_MAX
+    use fo_gremlin_lease, only: gremlin_lease_group_t, LEASE_GROUP_MAX
+    use fo_gremlin_state, only: gremlin_session_t
     use fo_gremlin_campaign, only: acquire_heavy_work_slot, release_heavy_work_slot, &
         gremlin_host_slots
     use fo_process, only: process_detect_nproc
@@ -28,7 +28,7 @@ program test_gremlin_host_slots
     logical :: have_first, have_second, have_third, have_wide
     logical :: stop_requested, waits
     character(len=512) :: message
-    integer :: ierr
+    integer :: ierr, i, turns
 
     call gremlin_setup(driver, scratch, project, cache, state)
     call set('FO_GREMLIN_HOST_SLOTS', '4')
@@ -61,6 +61,25 @@ program test_gremlin_host_slots
     call assert_true(have_wide .and. wide%count == 4, &
         'a lane wider than the pool is clamped to the pool: '//trim(message))
     call release_heavy_work_slot(wide, have_wide, ierr, message, drain=.true.)
+
+    call take(1, first, have_first)
+    call set('FO_GREMLIN_HOST_SLOTS', '8')
+    call take(1, second, have_second)
+    call assert_true(have_first .and. .not. have_second .and. waits, &
+        'the pool keeps its size while a lane holds a slot')
+    call release_heavy_work_slot(first, have_first, ierr, message, drain=.true.)
+    call set('FO_GREMLIN_HOST_SLOTS', '4')
+
+    ! A released slot is free at once, although a helper process has held its
+    ! lock as well.
+    turns = 0
+    do i = 1, 100
+        call take(4, wide, have_wide)
+        if (.not. have_wide) exit
+        turns = i
+        call release_heavy_work_slot(wide, have_wide, ierr, message, drain=.true.)
+    end do
+    call assert_true(turns == 100, 'the whole pool is taken again right after its release')
 
     call set('FO_GREMLIN_HOST_SLOTS', '')
     call assert_true(gremlin_host_slots() == &

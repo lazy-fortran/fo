@@ -23,9 +23,10 @@ static void barrier(void) {
     (void)read(fd, &byte, 1);
     close(fd);
 }
-int rename(const char *oldpath, const char *newpath) {
-    int (*real_rename)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
-    int result = real_rename(oldpath, newpath);
+int renameat(int olddir, const char *oldpath, int newdir, const char *newpath) {
+    int (*real_renameat)(int, const char *, int, const char *) =
+        dlsym(RTLD_NEXT, "renameat");
+    int result = real_renameat(olddir, oldpath, newdir, newpath);
     const char *owner = getenv("RECOVERY_BARRIER_OWNER");
     if (result == 0 && owner && strcmp(owner, newpath) == 0) {
         FILE *file = fopen(owner, "r");

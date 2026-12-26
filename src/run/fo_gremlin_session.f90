@@ -1,12 +1,13 @@
 module fo_gremlin_session
     use, intrinsic :: iso_fortran_env, only: int64
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_gremlin_journal, only: journal_read_page, journal_append, journal_record_t, &
         JOURNAL_OK, JOURNAL_INVALID, JOURNAL_IO_ERROR, JOURNAL_MAX_RECORD_BYTES
     use fo_gremlin_state, only: gremlin_session_t, gremlin_session_read, &
         gremlin_session_recovery_complete, gremlin_session_release, &
-        gremlin_session_renew_lease, &
+        gremlin_session_renew_lease, gremlin_session_retire_views, &
         GREMLIN_STATE_TEXT_MAX
+    use fo_gremlin_terminal, only: terminal_journal_path, terminal_publish, &
+        terminal_read, terminal_latest
     use fo_gremlin_request, only: gremlin_request_t, gremlin_json_field
     use fo_fs, only: fs_remove_file
     implicit none
@@ -18,51 +19,6 @@ module fo_gremlin_session
     public :: gremlin_get_session_journal_path, gremlin_stage_recovery_journal
     public :: gremlin_recover_owner_journal, gremlin_publish_terminal_snapshot
     public :: gremlin_release_stopped_session
-
-    interface
-        function c_session_retire_views(dir, session, fd) &
-                bind(C, name='fo_gremlin_session_retire_views') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), session(*)
-            integer(c_int), value :: fd
-            integer(c_int) :: ierr
-        end function c_session_retire_views
-
-        function c_terminal_journal_path(project, lane, session, path, cap) &
-                bind(C, name='fo_gremlin_terminal_journal_path') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: cap
-            integer(c_int) :: ierr
-        end function c_terminal_journal_path
-
-        function c_terminal_publish(project, lane, session, status, status_len) &
-                bind(C, name='fo_gremlin_terminal_publish') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(in) :: status(*)
-            integer(c_int), value :: status_len
-            integer(c_int) :: ierr
-        end function c_terminal_publish
-
-        function c_terminal_read(project, lane, session, status, status_cap, &
-                journal, journal_cap) bind(C, name='fo_gremlin_terminal_read') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(out) :: status(*), journal(*)
-            integer(c_int), value :: status_cap, journal_cap
-            integer(c_int) :: ierr
-        end function c_terminal_read
-        function c_terminal_latest(project, lane, session, session_cap) &
-                bind(C, name='fo_gremlin_terminal_latest') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*)
-            character(kind=c_char), intent(out) :: session(*)
-            integer(c_int), value :: session_cap
-            integer(c_int) :: ierr
-        end function c_terminal_latest
-    end interface
 
 contains
     subroutine gremlin_resolve_read_session(project_dir, request, session, status_text, &
@@ -128,16 +84,13 @@ contains
 
         subroutine load_latest_terminal(live_error)
             integer, intent(in) :: live_error
-            character(kind=c_char) :: c_session(129)
+            character(len=:), allocatable :: latest
             integer :: latest_error
 
-            c_session = c_null_char
-            latest_error = int(c_terminal_latest(trim(project_dir)//c_null_char, &
-                trim(request%lane_id)//c_null_char, c_session, &
-                int(size(c_session), c_int)))
+            call terminal_latest(project_dir, request%lane_id, latest, latest_error)
             if (latest_error == 0) then
                 call gremlin_load_terminal_session(project_dir, request%lane_id, &
-                    c_buffer_text(c_session), session, status_text, ierr, message)
+                    latest, session, status_text, ierr, message)
                 if (ierr == 0) return
             end if
             ierr = live_error
@@ -173,38 +126,23 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(kind=c_char) :: c_status(GREMLIN_STATE_TEXT_MAX + 1)
-        character(kind=c_char) :: c_journal(PATH_LEN + 1)
-        integer(c_int) :: c_error
-        character(len=:), allocatable :: path
+        character(len=:), allocatable :: text, path
 
-        c_status = c_null_char
-        c_journal = c_null_char
-        c_error = c_terminal_read(trim(project_dir)//c_null_char, &
-            trim(lane_id)//c_null_char, trim(session_id)//c_null_char, &
-            c_status, int(size(c_status), c_int), c_journal, &
-            int(size(c_journal), c_int))
-        ierr = int(c_error)
+        call terminal_read(project_dir, lane_id, session_id, text, path, ierr)
         if (ierr /= 0) then
             message = 'cannot read exact Gremlin terminal snapshot ('//trim(int_text(ierr))//')'
             return
         end if
-        status_text = c_buffer_text(c_status)
-        path = c_buffer_text(c_journal)
-        if (len(path) <= len('/journal.jsonl')) then
+        if (len(text) > len(status_text)) then
             ierr = 1
-            message = 'terminal snapshot has an invalid journal path'
+            message = 'terminal snapshot is too long'
             return
         end if
-        if (path(len(path) - len('/journal.jsonl') + 1:) /= '/journal.jsonl') then
-            ierr = 1
-            message = 'terminal snapshot has an invalid journal path'
-            return
-        end if
+        status_text = text
         session%session_id = trim(session_id)
         session%lane_id = trim(lane_id)
         session%project_key = trim(project_dir)
-        session%state_dir = path(:len(path) - len('/journal.jsonl'))
+        session%state_dir = journal_parent(path)
         session%owner = .false.
         session%attached = .false.
         message = ''
@@ -217,15 +155,11 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(kind=c_char) :: c_path(PATH_LEN + 1)
-        integer(c_int) :: c_error
+        character(len=:), allocatable :: found
 
-        c_path = c_null_char
-        c_error = c_terminal_journal_path(trim(project_dir)//c_null_char, &
-            trim(lane_id)//c_null_char, trim(session_id)//c_null_char, c_path, &
-            int(size(c_path), c_int))
-        ierr = int(c_error)
-        path = c_buffer_text(c_path)
+        call terminal_journal_path(project_dir, lane_id, session_id, found, ierr)
+        if (ierr == 0 .and. len(found) > len(path)) ierr = 1
+        path = found
         if (ierr == 0) then
             message = ''
         else
@@ -355,7 +289,6 @@ contains
         integer(int64) :: file_size
         integer :: ios, n, unit
         logical :: exists
-        integer(c_int) :: c_error
 
         if (present(status_override)) then
             if (len_trim(status_override) < 2 .or. &
@@ -395,10 +328,8 @@ contains
         call gremlin_get_session_journal_path(project_dir, session%lane_id, &
             session%session_id, journal_path, ierr, message)
         if (ierr /= 0) return
-        c_error = c_terminal_publish(trim(project_dir)//c_null_char, &
-            session%lane_id//c_null_char, session%session_id//c_null_char, &
-            status_text, int(n, c_int))
-        ierr = int(c_error)
+        call terminal_publish(project_dir, session%lane_id, session%session_id, &
+            status_text(:n), ierr)
         if (ierr == 0) then
             message = ''
         else
@@ -414,7 +345,6 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        integer(c_int) :: c_error
         integer :: retire_error
 
         if (.not. session%owner) then
@@ -436,9 +366,7 @@ contains
         call gremlin_publish_terminal_snapshot(project_dir, session, ierr, message, &
             status_override=trim(status_text))
         if (ierr /= 0) return
-        c_error = c_session_retire_views(session%state_dir//c_null_char, &
-            session%session_id//c_null_char, int(session%lock_fd, c_int))
-        retire_error = int(c_error)
+        call gremlin_session_retire_views(session, retire_error)
         call gremlin_session_release(session, ierr, message)
         if (ierr /= 0) then
             message = 'cannot release Gremlin owner after durable terminal snapshot: '// &
@@ -449,22 +377,6 @@ contains
                 trim(int_text(retire_error))
         end if
     end subroutine gremlin_release_stopped_session
-
-    function c_buffer_text(buffer) result(text)
-        character(kind=c_char), intent(in) :: buffer(:)
-        character(len=:), allocatable :: text
-        integer :: n, i
-
-        n = 0
-        do i = 1, size(buffer)
-            if (buffer(i) == c_null_char) exit
-            n = n + 1
-        end do
-        allocate (character(len=n) :: text)
-        do i = 1, n
-            text(i:i) = buffer(i)
-        end do
-    end function c_buffer_text
 
     function journal_parent(path) result(parent)
         character(len=*), intent(in) :: path

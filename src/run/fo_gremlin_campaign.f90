@@ -25,11 +25,11 @@ module fo_gremlin_campaign
         coverage_state_path, campaign_failures, campaign_failure_t
     use fo_gremlin_request, only: gremlin_request_t, gremlin_json_field
     use fo_gremlin_session, only: gremlin_get_session_journal_path
-    use fo_gremlin_state, only: gremlin_session_t, gremlin_lease_t, &
-        gremlin_lease_group_t, gremlin_lease_release, gremlin_session_state_dir, &
-        gremlin_session_stop_requested, gremlin_host_lease_acquire_weighted, &
-        gremlin_host_lease_release, gremlin_session_read, GREMLIN_STATE_TEXT_MAX, &
-        LEASE_GROUP_MAX
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_group_t, &
+        gremlin_lease_release, gremlin_host_lease_acquire_weighted, &
+        gremlin_host_lease_release, LEASE_GROUP_MAX
+    use fo_gremlin_state, only: gremlin_session_t, gremlin_session_state_dir, &
+        gremlin_session_stop_requested, gremlin_session_read, GREMLIN_STATE_TEXT_MAX
     use fo_gremlin_status_json, only: gremlin_simple_response, gremlin_error_response
     use fo_process, only: argv_push, process_detect_nproc
     use fo_project_load, only: project_has_model, project_load_configured, &

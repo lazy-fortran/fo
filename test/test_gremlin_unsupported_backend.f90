@@ -3,7 +3,7 @@ program test_gremlin_unsupported_backend
         finish_assertions, remove_tree
     use fo_gremlin_context, only: capture_candidate
     use fo_gremlin_generation, only: generation_t
-    use fo_gremlin_state, only: gremlin_lease_t
+    use fo_gremlin_lease, only: gremlin_lease_t
     use fo_driver, only: driver_pin_t
     implicit none
 

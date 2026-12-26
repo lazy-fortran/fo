@@ -353,30 +353,6 @@ kind = "directory"
 role = "test-fixture"
 
 [[extra.fo.inputs]]
-path = "src/proc/fo_gremlin_state.c"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
-path = "src/util/fo_private_path.h"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
-path = "src/util/fo_windows_env.h"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
-path = "src/util/fo_path.h"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
-path = "src/util/fo_sys.h"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
-path = "test/fixtures/gremlin_state_feature_macros.c.inc"
-role = "test-fixture"
-
-[[extra.fo.inputs]]
 path = "test-fixtures/gremlin_process_boundary/fpm.toml"
 role = "test-fixture"
 

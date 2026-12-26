@@ -879,12 +879,6 @@ contains
         number = number_of(status)
     end function fo_f_make_dir
 
-    subroutine fo_c_touch_if_older(path, min_age) bind(C, name='fo_c_touch_if_older')
-        character(kind=c_char), intent(in) :: path(*)
-        integer(c_int), value :: min_age
-        call fs_touch_if_older(text_of(path), int(min_age))
-    end subroutine fo_c_touch_if_older
-
     pure integer(c_int) function number_of(status) result(number)
         type(status_t), intent(in) :: status
         number = 0

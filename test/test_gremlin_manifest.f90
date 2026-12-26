@@ -121,9 +121,11 @@ program test_gremlin_manifest
     use fo_generation_manifest, only: generation_manifest_metadata_t, &
         generation_manifest_materialize, generation_manifest_capture, &
         generation_manifest_execution_identity, generation_manifest_release
-    use fo_gremlin_state, only: gremlin_generation_register_lease_at, &
+    use fo_gremlin_generation_lease, only: gremlin_generation_register_lease_at, &
         gremlin_generation_pin_at, gremlin_generation_prune_at, &
-        gremlin_generation_prune_inactive, gremlin_lease_t, gremlin_lease_release
+        generation_mark_release, generation_remove, &
+        gremlin_generation_prune_inactive
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_release
     use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &
         immutable_store_init, immutable_store_graph_read_lease_acquire, &
         immutable_store_lease_release, immutable_store_blob_path, &
@@ -182,17 +184,6 @@ program test_gremlin_manifest
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
         end function c_unlink
-        integer(c_int) function c_mark_release(path, store, owner) &
-                bind(C, name='fo_gremlin_generation_mark_release')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*), store(*), owner(*)
-        end function c_mark_release
-        integer(c_int) function c_raw_prune(path, pin_grace) &
-                bind(C, name='fo_gremlin_generation_prune_at')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: pin_grace
-        end function c_raw_prune
     end interface
 
     character(len=512) :: root, project, dependency, nested_dependency
@@ -780,12 +771,10 @@ contains
         call require(local_status == 0, 'crash recovery generation registers')
         call read_root_owner(crash_worktree, failed_owner, local_status)
         call require(local_status == 0, 'crash fixture reads durable owner')
-        local_status = c_mark_release(trim(crash_worktree%root)//c_null_char, &
-            trim(crash_worktree%store_root)//c_null_char, &
-            trim(failed_owner)//c_null_char)
+        call generation_mark_release(trim(crash_worktree%root), &
+            trim(crash_worktree%store_root), trim(failed_owner), local_status)
         call require(local_status == 0, 'prune records pending Fx release')
-        local_status = c_raw_prune(trim(crash_worktree%root)//c_null_char, &
-            -1_c_int)
+        call generation_remove(trim(crash_worktree%root), -1, local_status)
         call require(local_status == 0, 'simulated crash follows materialization prune')
         call assert_root_owner(store, failed_owner, .true., &
             'crash window retains pending durable root')

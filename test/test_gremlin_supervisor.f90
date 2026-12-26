@@ -13,6 +13,7 @@ program test_gremlin_supervisor
     use fo_gremlin_supervisor, only: gremlin_handle
     use fo_gremlin_session, only: gremlin_release_stopped_session
     use fo_gremlin_request, only: gremlin_request_t, parse_request
+    use fo_gremlin_terminal, only: terminal_journal_path, terminal_publish, terminal_read
     use fo_util, only: make_tmpfile
     use fo_test_json, only: json_value_t, json_parse, json_member, json_number
     implicit none
@@ -43,33 +44,6 @@ program test_gremlin_supervisor
             integer(c_int), value :: overwrite
             integer(c_int) :: rc
         end function c_setenv
-
-        function c_terminal_journal_path(project, lane, session, path, cap) &
-                bind(C, name='fo_gremlin_terminal_journal_path') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: cap
-            integer(c_int) :: ierr
-        end function c_terminal_journal_path
-
-        function c_terminal_publish(project, lane, session, status, status_len) &
-                bind(C, name='fo_gremlin_terminal_publish') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(in) :: status(*)
-            integer(c_int), value :: status_len
-            integer(c_int) :: ierr
-        end function c_terminal_publish
-
-        function c_terminal_read(project, lane, session, status, status_cap, &
-                journal, journal_cap) bind(C, name='fo_gremlin_terminal_read') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            character(kind=c_char), intent(out) :: status(*), journal(*)
-            integer(c_int), value :: status_cap, journal_cap
-            integer(c_int) :: ierr
-        end function c_terminal_read
 
         function c_chmod(path, mode) bind(C, name='chmod') result(ierr)
             import :: c_char, c_int
@@ -251,8 +225,7 @@ contains
         type(gremlin_session_t) :: session
         character(len=512) :: state_root, project_dir, message
         character(len=2048) :: live_status
-        character(kind=c_char) :: status(65536), journal(4097)
-        integer(c_int) :: c_error
+        character(len=:), allocatable :: status, journal
         character(len=:), allocatable :: response_json
         integer :: ierr, exitcode, release_error
         logical :: directory_exists
@@ -275,12 +248,9 @@ contains
         call check(.not. directory_exists, &
             'public unknown-session status leaves the state tree absent')
 
-        status = c_null_char
-        journal = c_null_char
-        c_error = c_terminal_read(trim(project_dir)//c_null_char, 'unknown'//c_null_char, &
-            'unknown-session'//c_null_char, status, int(size(status), c_int), journal, &
-            int(size(journal), c_int))
-        call check(c_error /= 0_c_int, 'unknown terminal session returns not found')
+        call terminal_read(trim(project_dir), 'unknown', 'unknown-session', status, &
+            journal, ierr)
+        call check(ierr /= 0, 'unknown terminal session returns not found')
         inquire (file=trim(state_root)//'/fo/gremlin/.', exist=directory_exists)
         call check(.not. directory_exists, &
             'unknown terminal read leaves the state tree absent')
@@ -739,7 +709,6 @@ contains
         character(len=64) :: cursor_text
         character(len=:), allocatable :: response_json
         integer :: ierr, exitcode, release_error
-        integer(c_int) :: c_error
         character(len=512) :: message
         logical :: stop_requested
         character(len=64), parameter :: generation = &
@@ -785,10 +754,9 @@ contains
             repeat('x', 600)//'"}'
         call gremlin_session_publish(first, trim(final_status), ierr, message)
         call check(ierr == 0, 'publishes final state before owner release')
-        c_error = c_terminal_publish(trim(project_dir)//c_null_char, &
-            'history'//c_null_char, first%session_id//c_null_char, trim(final_status), &
-            int(len_trim(final_status), c_int))
-        call check(c_error == 0_c_int, 'atomically stores immutable terminal session')
+        call terminal_publish(trim(project_dir), 'history', first%session_id, &
+            trim(final_status), ierr)
+        call check(ierr == 0, 'atomically stores immutable terminal session')
         call gremlin_session_release(first, release_error, message)
         call check(release_error == 0, 'releases first session after snapshot')
 
@@ -886,9 +854,7 @@ contains
         character(len=512) :: state_root, project_dir, message
         character(len=2048) :: prior_status, stopped_status, live_status
         character(len=128) :: read_session_id, owner_start
-        character(kind=c_char) :: terminal_status(8192), terminal_journal(4097)
-        character(len=:), allocatable :: terminal_text, response_json
-        integer(c_int) :: c_error
+        character(len=:), allocatable :: terminal_text, terminal_journal, response_json
         integer :: ierr, read_error, release_error, exitcode, owner_pid
 
         call make_tmpfile('fo-gremlin-final-state', state_root)
@@ -927,14 +893,9 @@ contains
             trim(stopped_status), release_error, message)
         call check(release_error /= 0, &
             'does not release ownership while the status directory blocks cleanup')
-        terminal_status = c_null_char
-        terminal_journal = c_null_char
-        c_error = c_terminal_read(trim(project_dir)//c_null_char, &
-            'final-write'//c_null_char, session%session_id//c_null_char, &
-            terminal_status, int(size(terminal_status), c_int), terminal_journal, &
-            int(size(terminal_journal), c_int))
-        terminal_text = c_buffer_text(terminal_status)
-        call check(c_error == 0_c_int .and. index(terminal_text, '"state":"stopped"') > 0 &
+        call terminal_read(trim(project_dir), 'final-write', session%session_id, &
+            terminal_text, terminal_journal, ierr)
+        call check(ierr == 0 .and. index(terminal_text, '"state":"stopped"') > 0 &
             .and. index(terminal_text, '"state":"testing"') == 0, &
             'terminal snapshot contains the constructed stopped status, never stale state')
 
@@ -952,46 +913,15 @@ contains
         call fs_remove_tree(trim(project_dir))
     end subroutine test_failed_final_status_uses_constructed_terminal
 
-    function c_buffer_text(buffer) result(value)
-        character(kind=c_char), intent(in) :: buffer(:)
-        character(len=:), allocatable :: value
-        integer :: i, n
-
-        n = 0
-        do i = 1, size(buffer)
-            if (buffer(i) == c_null_char) exit
-            n = n + 1
-        end do
-        allocate (character(len=n) :: value)
-        do i = 1, n
-            value(i:i) = buffer(i)
-        end do
-    end function c_buffer_text
-
     subroutine session_journal_file(project, lane, session, path, ierr)
         character(len=*), intent(in) :: project, lane, session
         character(len=*), intent(out) :: path
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(4097)
-        integer :: i, n
+        character(len=:), allocatable :: found
 
-        c_path = c_null_char
-        ierr = int(c_terminal_journal_path(trim(project)//c_null_char, &
-            trim(lane)//c_null_char, trim(session)//c_null_char, c_path, &
-            int(size(c_path), c_int)))
-        path = ''
-        n = 0
-        do i = 1, size(c_path)
-            if (c_path(i) == c_null_char) exit
-            n = n + 1
-        end do
-        if (n <= len(path)) then
-            do i = 1, n
-                path(i:i) = c_path(i)
-            end do
-        else
-            ierr = 1
-        end if
+        call terminal_journal_path(project, lane, session, found, ierr)
+        path = found
+        if (len(found) > len(path)) ierr = 1
     end subroutine session_journal_file
 
 end program test_gremlin_supervisor
