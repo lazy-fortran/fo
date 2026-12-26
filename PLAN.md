@@ -294,7 +294,8 @@ for people and AI agents. Gremlin is its centre.
   capacity caps (#215). Every module earns its lines (#205).
 
 The product boundary in `CLAUDE.md` still holds: no hermetic environments,
-Nix/Spack replacement, CI/promotion engine or agent orchestrator.
+Nix/Spack replacement, CI/promotion engine or agent orchestrator. Run records and
+data caches belong to [dat](https://github.com/lazy-fortran/dat).
 
 ## Self-refresh and install CI repair (2026-10-21)
 

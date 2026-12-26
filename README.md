@@ -35,4 +35,9 @@ fo: [1/1] PASS test_hello 1.51s
 - [API reference](https://lazy-fortran.github.io/fo/lists/modules.html):
   modules and procedures
 
+## Related projects
+
+[dat](https://github.com/lazy-fortran/dat) records the runs of a finished program
+and manages their data. Neither project needs the other.
+
 MIT license, see [LICENSE](LICENSE).
