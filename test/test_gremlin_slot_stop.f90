@@ -9,7 +9,7 @@ program test_gremlin_slot_stop
     use fo_test_gremlin_oracle, only: gremlin_start_args, gremlin_write_case
     use fo_test_gremlin_oracle, only: gremlin_process_running
     use fo_test_json, only: json_value_t
-    use fo_gremlin_state, only: gremlin_lease_group_t, &
+    use fo_gremlin_lease, only: gremlin_lease_group_t, &
         gremlin_host_lease_acquire_weighted, gremlin_host_lease_release
     use fo_gremlin_campaign, only: GREMLIN_HOST_WORK_LEASE
     implicit none

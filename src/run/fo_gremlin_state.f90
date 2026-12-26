@@ -1,21 +1,26 @@
 module fo_gremlin_state
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_size_t
+    !! The owner of a lane: one process holds the lock of the lane's folder, tells
+    !! its status there and obeys requests to stop.
     use, intrinsic :: iso_fortran_env, only: int64
-    use fo_generation_manifest, only: generation_manifest_release
-    use fx_immutable_store, only: IMMUTABLE_OK
-    use fo_fs, only: fs_sleep_ms
-    use fo_cache, only: cache_env_size
-    use fortstd_program, only: program_hold, program_let_go
-    use fortstd_status, only: status_t
-    use fortstd_system, only: file_t
+    use fo_execution_scratch, only: scratch_state, scratch_release
+    use fo_gremlin_paths, only: state_code, state_message, gremlin_project_paths, &
+        safe_name, private_folders, read_record, remove_record, next_line, process_is, &
+        own_identity, keep_lock, let_lock_go, STATE_OK, STATE_DENIED, STATE_NONE, &
+        STATE_GONE, STATE_FULL, STATE_BUSY, STATE_INVALID
+    use fo_state_files, only: publish_text
+    use fortstd_status, only: status_t, STD_ERR_BUSY, STD_ERR_UNSUPPORTED
+    use fortstd_string, only: string_list_t
+    use fortstd_system, only: file_t, file_info_t, file_open, file_close, file_lock, &
+        file_info, file_is_own, folder_list, folder_remove_tree, folder_sync, &
+        process_identity, system_process_id, system_parent_id, system_catch_stop, &
+        system_stop_requested, time_now, time_sleep, OPEN_READ_WRITE, &
+        CREATE_IF_MISSING, KIND_FOLDER
     implicit none
     private
 
     integer, parameter, public :: GREMLIN_STATE_TEXT_MAX = 65536
-    integer, parameter :: PATH_LEN = 4096, ID_LEN = 128, START_LEN = 64
-    integer, parameter :: DRIVER_DIGEST_LEN = 64
-    !! Most host work slots one lane can reserve (and the largest host pool).
-    integer, parameter, public :: LEASE_GROUP_MAX = 256
+    integer, parameter :: PATH_LEN = 4096, DRIVER_DIGEST_LEN = 64
+    integer(int64), parameter :: SECOND = 1000000000_int64
 
     type, public :: gremlin_session_t
         character(len=:), allocatable :: state_dir
@@ -28,286 +33,25 @@ module fo_gremlin_state
         character(len=DRIVER_DIGEST_LEN) :: driver_digest = ''
         integer(int64) :: driver_size = 0_int64
         integer :: owner_pid = 0
-        integer :: lock_fd = -1
+        type(file_t) :: lock
         logical :: owner = .false.
         logical :: attached = .false.
     end type gremlin_session_t
 
-    type, public :: gremlin_lease_t
-        character(len=:), allocatable :: resource
-        integer :: slot = -1
-        integer :: lock_fd = -1
-    end type gremlin_lease_t
-
-    type, public :: gremlin_lease_group_t
-        type(gremlin_lease_t) :: members(LEASE_GROUP_MAX) = gremlin_lease_t()
-        integer :: count = 0
-        integer :: scope_fd = -1
-        character(len=PATH_LEN) :: scope = '', previous_scope = ''
-        logical :: closing = .false.
-    end type gremlin_lease_group_t
+    type :: owner_t
+        !! The file "owner" of a lane.
+        character(len=:), allocatable :: id, start
+        integer :: pid = 0
+    end type owner_t
 
     public :: gremlin_session_acquire, gremlin_session_publish
     public :: gremlin_session_read, gremlin_session_release
-    public :: gremlin_session_state_dir
+    public :: gremlin_session_state_dir, gremlin_session_retire_views
     public :: gremlin_session_recovery_complete
     public :: gremlin_session_request_stop, gremlin_session_stop_requested
     public :: gremlin_session_process_matches, gremlin_client_identity
     public :: gremlin_session_bind_task, gremlin_owner_trap_term
     public :: gremlin_session_bind_lease, gremlin_session_renew_lease
-    public :: gremlin_lease_acquire, gremlin_lease_release
-    public :: gremlin_host_lease_acquire_weighted, gremlin_host_lease_release
-    public :: gremlin_generation_register_lease_at
-    public :: gremlin_generation_lease_acquire_at
-    public :: gremlin_generation_pin_at, gremlin_generation_prune_at
-    public :: gremlin_generation_prune_inactive
-
-    interface
-        function c_session_state_dir(project, lane, dir, cap) &
-                bind(C, name='fo_gremlin_session_state_dir') result(ierr)
-            import :: c_char, c_int, c_size_t
-            character(kind=c_char), intent(in) :: project(*), lane(*)
-            character(kind=c_char), intent(out) :: dir(*)
-            integer(c_size_t), value :: cap
-            integer(c_int) :: ierr
-        end function c_session_state_dir
-
-        function c_session_acquire(project, lane, dir, dircap, session, sessioncap, &
-                recovered, recoveredcap, fd, owner, pid, start, startcap) &
-                bind(C, name='fo_gremlin_session_acquire') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*)
-            character(kind=c_char), intent(out) :: dir(*), session(*), recovered(*)
-            character(kind=c_char), intent(out) :: start(*)
-            integer(c_int), value :: dircap, sessioncap, recoveredcap, startcap
-            integer(c_int), intent(out) :: fd, owner, pid
-            integer(c_int) :: ierr
-        end function c_session_acquire
-
-        function c_session_release(dir, session, fd) &
-                bind(C, name='fo_gremlin_session_release') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), session(*)
-            integer(c_int), value :: fd
-            integer(c_int) :: ierr
-        end function c_session_release
-
-        function c_session_recovery_complete(dir, session, recovered, fd) &
-                bind(C, name='fo_gremlin_session_recovery_complete') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), session(*), recovered(*)
-            integer(c_int), value :: fd
-            integer(c_int) :: ierr
-        end function c_session_recovery_complete
-
-        function c_session_read(project, lane, dir, dircap, session, sessioncap, &
-                pid, start, startcap, status, statuscap) &
-                bind(C, name='fo_gremlin_session_read') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*)
-            character(kind=c_char), intent(out) :: dir(*), session(*), start(*), status(*)
-            integer(c_int), value :: dircap, sessioncap, startcap, statuscap
-            integer(c_int), intent(out) :: pid
-            integer(c_int) :: ierr
-        end function c_session_read
-
-        function c_session_publish(dir, session, text, textlen, fd) &
-                bind(C, name='fo_gremlin_session_publish') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), session(*), text(*)
-            integer(c_int), value :: textlen, fd
-            integer(c_int) :: ierr
-        end function c_session_publish
-
-        function c_process_matches(pid, start) &
-                bind(C, name='fo_gremlin_process_matches') result(matches)
-            import :: c_char, c_int
-            integer(c_int), value :: pid
-            character(kind=c_char), intent(in) :: start(*)
-            integer(c_int) :: matches
-        end function c_process_matches
-
-        function c_session_request_stop(project, lane, session) &
-                bind(C, name='fo_gremlin_session_request_stop') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: project(*), lane(*), session(*)
-            integer(c_int) :: ierr
-        end function c_session_request_stop
-
-        function c_session_stop_requested(dir, session, lockfd) &
-                bind(C, name='fo_gremlin_session_stop_requested') result(requested)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), session(*)
-            integer(c_int), value :: lockfd
-            integer(c_int) :: requested
-        end function c_session_stop_requested
-
-        function c_owner_trap_term() bind(C, name='fo_gremlin_owner_trap_term') &
-                result(ierr)
-            import :: c_int
-            integer(c_int) :: ierr
-        end function c_owner_trap_term
-
-        function c_session_bind_task(dir, pid, start) &
-                bind(C, name='fo_gremlin_session_bind_task') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*), start(*)
-            integer(c_int), value :: pid
-            integer(c_int) :: ierr
-        end function c_session_bind_task
-
-        function c_session_bind_lease(dir, seconds) &
-                bind(C, name='fo_gremlin_session_bind_lease') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*)
-            integer(c_int), value :: seconds
-            integer(c_int) :: ierr
-        end function c_session_bind_lease
-
-        function c_session_renew_lease(dir) &
-                bind(C, name='fo_gremlin_session_renew_lease') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: dir(*)
-            integer(c_int) :: ierr
-        end function c_session_renew_lease
-
-        function c_client_identity(parent, pid, start, cap) &
-                bind(C, name='fo_gremlin_client_identity') result(ierr)
-            import :: c_char, c_int
-            integer(c_int), value :: parent, cap
-            integer(c_int), intent(out) :: pid
-            character(kind=c_char), intent(out) :: start(*)
-            integer(c_int) :: ierr
-        end function c_client_identity
-
-
-        function c_lease_acquire(kind, capacity, fd, slot) &
-                bind(C, name='fo_gremlin_lease_acquire') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: kind(*)
-            integer(c_int), value :: capacity
-            integer(c_int), intent(inout) :: fd, slot
-            integer(c_int) :: ierr
-        end function c_lease_acquire
-
-        function c_host_lease_acquire_weighted(kind, capacity, weight, fds, slots, &
-                authority, scope, previous, text_capacity) &
-                bind(C, name='fo_gremlin_host_lease_acquire_weighted') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: kind(*)
-            integer(c_int), value :: capacity, weight
-            integer(c_int), intent(out) :: fds(*), slots(*)
-            integer(c_int), intent(out) :: authority
-            character(kind=c_char), intent(out) :: scope(*), previous(*)
-            integer(c_int), value :: text_capacity
-            integer(c_int) :: ierr
-        end function c_host_lease_acquire_weighted
-
-        function c_host_lease_close(fd) bind(C, name='fo_gremlin_host_lease_close') &
-                result(ierr)
-            import :: c_int
-            integer(c_int), value :: fd
-            integer(c_int) :: ierr
-        end function c_host_lease_close
-
-        function c_host_scope_retire(authority, scope, previous) &
-                bind(C, name='fo_gremlin_host_scope_retire') result(ierr)
-            import :: c_char, c_int
-            integer(c_int), intent(inout) :: authority
-            character(kind=c_char), intent(in) :: scope(*), previous(*)
-            integer(c_int) :: ierr
-        end function c_host_scope_retire
-
-        function c_lease_is_busy(ierr) bind(C, name='fo_gremlin_lease_is_busy') &
-                result(is_busy)
-            import :: c_int
-            integer(c_int), value :: ierr
-            integer(c_int) :: is_busy
-        end function c_lease_is_busy
-
-        function c_lease_release(fd) &
-                bind(C, name='fo_gremlin_lease_release') result(ierr)
-            import :: c_int
-            integer(c_int), value :: fd
-            integer(c_int) :: ierr
-        end function c_lease_release
-
-        function c_generation_register_lease_at(root, fd) &
-                bind(C, name='fo_gremlin_generation_register_lease_at') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), intent(out) :: fd
-            integer(c_int) :: ierr
-        end function c_generation_register_lease_at
-
-        function c_generation_lease_acquire_at(root, fd) &
-                bind(C, name='fo_gremlin_generation_lease_acquire_at') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), intent(out) :: fd
-            integer(c_int) :: ierr
-        end function c_generation_lease_acquire_at
-
-        function c_generation_pin_at(root, pinned) &
-                bind(C, name='fo_gremlin_generation_pin_at') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), value :: pinned
-            integer(c_int) :: ierr
-        end function c_generation_pin_at
-
-        function c_generation_prune_at(root, pin_grace) &
-                bind(C, name='fo_gremlin_generation_prune_at') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), value :: pin_grace
-            integer(c_int) :: ierr
-        end function c_generation_prune_at
-
-        function c_generation_prune_candidates(root, paths, slot_size, limit, &
-                min_age, pin_grace) &
-                bind(C, name='fo_gremlin_generation_prune_candidates') result(count)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: paths(*)
-            integer(c_int), value :: slot_size, limit, min_age, pin_grace
-            integer(c_int) :: count
-        end function c_generation_prune_candidates
-
-        function c_generation_mark_release(root, store, owner) &
-                bind(C, name='fo_gremlin_generation_mark_release') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), store(*), owner(*)
-            integer(c_int) :: ierr
-        end function c_generation_mark_release
-
-        function c_generation_pending_release(root, store, store_cap, owner, owner_cap) &
-                bind(C, name='fo_gremlin_generation_pending_release') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: store(*), owner(*)
-            integer(c_int), value :: store_cap, owner_cap
-            integer(c_int) :: ierr
-        end function c_generation_pending_release
-
-        function c_generation_forget(root) &
-                bind(C, name='fo_gremlin_generation_forget') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int) :: ierr
-        end function c_generation_forget
-
-        integer(c_int) function c_generation_lock(path) &
-                bind(C, name='fo_c_generation_lock')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function c_generation_lock
-
-        subroutine c_generation_unlock(fd) bind(C, name='fo_c_generation_unlock')
-            import :: c_int
-            integer(c_int), value :: fd
-        end subroutine c_generation_unlock
-    end interface
 
 contains
 
@@ -315,100 +59,266 @@ contains
         character(len=*), intent(in) :: project_dir, lane_id
         character(len=*), intent(out) :: state_dir, message
         integer, intent(out) :: ierr
-        character(kind=c_char) :: dir(PATH_LEN)
-        integer(c_int) :: c_error
+        character(len=:), allocatable :: dir, canonical
 
-        dir = c_null_char
-        c_error = c_session_state_dir(trim(project_dir)//c_null_char, &
-            trim(lane_id)//c_null_char, dir, int(size(dir), c_size_t))
-        ierr = int(c_error)
-        state_dir = c_string(dir)
-        message = error_text(ierr)
+        call lane_folder(project_dir, lane_id, .true., dir, canonical, ierr)
+        state_dir = dir
+        message = state_message(ierr)
     end subroutine gremlin_session_state_dir
 
+    subroutine lane_folder(project, lane, vanished, dir, canonical, code)
+        character(len=*), intent(in) :: project, lane
+        logical, intent(in) :: vanished
+        character(len=:), allocatable, intent(out) :: dir, canonical
+        integer, intent(out) :: code
+        character(len=:), allocatable :: root
+        character(len=33) :: key
+
+        dir = ''
+        call gremlin_project_paths(project, lane, vanished, root, canonical, key, code)
+        if (code == STATE_OK) dir = root//'/projects/'//key
+    end subroutine lane_folder
+
     subroutine gremlin_session_acquire(project_dir, lane_id, session, ierr, message)
+        !! Makes this process the owner of the lane, or attaches to the owner
+        !! that is there.
         character(len=*), intent(in) :: project_dir, lane_id
         type(gremlin_session_t), intent(out) :: session
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-
-        character(kind=c_char) :: dir(PATH_LEN), sid(ID_LEN), recovered(ID_LEN)
-        character(kind=c_char) :: start(START_LEN)
-        integer(c_int) :: fd, is_owner, pid, c_error
         integer :: attempt
-        integer(c_int), parameter :: ENOENT_CODE = 2_c_int, EBUSY_CODE = 16_c_int
 
         ! Files of the previous owner can vanish while they are cleaned up
-        ! (ENOENT), and its lock is free a moment before it has ended (EBUSY).
-        ! Both release the lane lock and can be repeated.
+        ! (STATE_NONE), and its lock is free a moment before it has ended
+        ! (STATE_BUSY). Both release the lane lock and can be repeated.
         do attempt = 1, 5
-            dir = c_null_char
-            sid = c_null_char
-            recovered = c_null_char
-            start = c_null_char
-            fd = -1_c_int
-            is_owner = 0_c_int
-            pid = 0_c_int
-            c_error = c_session_acquire(trim(project_dir)//c_null_char, &
-                trim(lane_id)//c_null_char, dir, int(PATH_LEN, c_int), sid, &
-                int(ID_LEN, c_int), recovered, int(ID_LEN, c_int), fd, is_owner, &
-                pid, start, int(START_LEN, c_int))
-            if (c_error /= ENOENT_CODE .and. c_error /= EBUSY_CODE) exit
-            call fs_sleep_ms(50)
+            session = gremlin_session_t()
+            call acquire_once(project_dir, lane_id, session, ierr)
+            if (ierr /= STATE_NONE .and. ierr /= STATE_BUSY) exit
+            call time_sleep(SECOND/20)
         end do
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr /= 0) return
-
-        session%state_dir = c_string(dir)
-        session%session_id = c_string(sid)
+        message = state_message(ierr)
+        if (ierr /= STATE_OK) return
         session%project_key = trim(project_dir)
         session%lane_id = trim(lane_id)
-        session%owner_start = c_string(start)
-        session%recovered_session_id = c_string(recovered)
-        session%owner_pid = int(pid)
-        session%lock_fd = int(fd)
-        session%owner = is_owner /= 0
         session%attached = .not. session%owner
-        if (session%owner) call keep_lock(session%lock_fd)
+        if (session%owner) call keep_lock(session%lock)
     end subroutine gremlin_session_acquire
 
-    subroutine keep_lock(lock)
-        !! If this process crashes, the lock stays until the programs that it
-        !! started have ended. So the next owner finds none of them.
-        integer, intent(in) :: lock
+    subroutine acquire_once(project, lane, session, code)
+        character(len=*), intent(in) :: project, lane
+        type(gremlin_session_t), intent(inout) :: session
+        integer, intent(out) :: code
+        type(owner_t) :: owner
+        type(status_t) :: status
+        character(len=:), allocatable :: canonical
+
+        ! Only an existing project starts a lane.
+        call lane_folder(project, lane, .false., session%state_dir, canonical, code)
+        if (code == STATE_OK) call private_folders(session%state_dir, code)
+        if (code /= STATE_OK) return
+        session%recovered_session_id = ''
+        call file_open(session%lock, session%state_dir//'/owner.lock', OPEN_READ_WRITE, &
+            status, CREATE_IF_MISSING, int(o'600'))
+        code = state_code(status)
+        if (code /= STATE_OK) return
+        call lock_or_attach(session, code)
+        if (code == STATE_OK .and. session%owner) then
+            call read_owner(session%state_dir, owner, code)
+            if (code == STATE_OK) then
+                if (process_is(owner%pid, owner%start)) code = STATE_BUSY
+            else if (code == STATE_NONE) then
+                code = STATE_OK
+            end if
+            if (code == STATE_OK) call release_view_scratch(session%state_dir, code)
+            if (code == STATE_OK) call find_recovery(session%state_dir, owner, &
+                session%recovered_session_id, code)
+            if (code == STATE_OK) call become_owner(session, canonical, lane, code)
+        end if
+        if (code /= STATE_OK) session%owner = .false.
+        if (.not. session%owner) call file_close(session%lock, status)
+    end subroutine acquire_once
+
+    subroutine lock_or_attach(session, code)
+        !! Takes the lock or finds its living holder. Between both, the holder
+        !! may not have written its name yet, or may be ending.
+        type(gremlin_session_t), intent(inout) :: session
+        integer, intent(out) :: code
+        type(owner_t) :: owner
+        type(status_t) :: status
+        integer :: attempt
+
+        do attempt = 1, 100
+            call file_lock(session%lock, status, wait=.false.)
+            code = state_code(status)
+            session%owner = code == STATE_OK
+            if (status%code /= STD_ERR_BUSY) return
+            call read_owner(session%state_dir, owner, code)
+            if (code == STATE_OK) then
+                if (process_is(owner%pid, owner%start)) then
+                    session%session_id = owner%id
+                    session%owner_start = owner%start
+                    session%owner_pid = owner%pid
+                    return
+                end if
+            end if
+            call time_sleep(SECOND/100)
+        end do
+        code = STATE_FULL
+    end subroutine lock_or_attach
+
+    subroutine find_recovery(dir, previous, id, code)
+        !! The ended session whose journal the new owner takes over. Its name
+        !! stays in a file until the journal is taken over, whoever crashes
+        !! meanwhile.
+        character(len=*), intent(in) :: dir
+        type(owner_t), intent(in) :: previous
+        character(len=:), allocatable, intent(out) :: id
+        integer, intent(out) :: code
         type(status_t) :: status
 
-        call program_hold(file_t(handle=int(lock, int64)), status)
-    end subroutine keep_lock
+        call read_recovery_source(dir, id, code)
+        if (code /= STATE_NONE) return
+        code = STATE_OK
+        if (previous%pid <= 0) return
+        id = previous%id
+        call publish_text(dir//'/recovery.source', id//achar(10), status)
+        code = state_code(status)
+    end subroutine find_recovery
 
-    subroutine let_lock_go(lock)
-        integer, intent(in) :: lock
+    subroutine become_owner(session, canonical, lane, code)
+        type(gremlin_session_t), intent(inout) :: session
+        character(len=*), intent(in) :: canonical, lane
+        integer, intent(out) :: code
+        type(status_t) :: status
+        integer(int64) :: now
+        character(len=64) :: id
+        character(len=12) :: pid
+
+        call own_identity(session%owner_pid, session%owner_start, code)
+        if (code == STATE_OK) call remove_record(session%state_dir//'/status', code)
+        if (code == STATE_OK) call clear_requests(session%state_dir, code)
+        if (code /= STATE_OK) return
+        now = time_now()
+        write (id, '(i0,a,i0,a,i9.9)') session%owner_pid, '-', now/SECOND, '-', &
+            modulo(now, SECOND)
+        write (pid, '(i0)') session%owner_pid
+        session%session_id = trim(id)
+        call publish_text(session%state_dir//'/owner', trim(id)//achar(10)//trim(pid)// &
+            achar(10)//session%owner_start//achar(10)//canonical//achar(10)// &
+            trim(lane)//achar(10), status)
+        code = state_code(status)
+    end subroutine become_owner
+
+    subroutine clear_requests(dir, code)
+        !! Drops the request to stop and the bonds of the previous owner.
+        character(len=*), intent(in) :: dir
+        integer, intent(out) :: code
+        call remove_record(dir//'/stop.request', code)
+        if (code == STATE_OK) call remove_record(dir//'/task.owner', code)
+        if (code == STATE_OK) call remove_record(dir//'/lease.owner', code)
+    end subroutine clear_requests
+
+    subroutine read_owner(dir, owner, code)
+        character(len=*), intent(in) :: dir
+        type(owner_t), intent(out) :: owner
+        integer, intent(out) :: code
+        character(len=:), allocatable :: text, pid
+        integer :: ios
+
+        call read_record(dir//'/owner', text, code)
+        if (code /= STATE_OK) return
+        call next_line(text, owner%id)
+        call next_line(text, pid)
+        call next_line(text, owner%start)
+        read (pid, *, iostat=ios) owner%pid
+        if (ios /= 0 .or. len(owner%id) == 0 .or. len(owner%start) == 0) then
+            owner%pid = 0
+            code = STATE_INVALID
+        end if
+    end subroutine read_owner
+
+    subroutine read_recovery_source(dir, id, code)
+        character(len=*), intent(in) :: dir
+        character(len=:), allocatable, intent(out) :: id
+        integer, intent(out) :: code
+        character(len=:), allocatable :: text
+        logical :: complete
+
+        id = ''
+        call read_record(dir//'/recovery.source', text, code)
+        if (code /= STATE_OK) return
+        call next_line(text, id, complete)
+        if (complete .and. len(text) == 0 .and. safe_name(id)) return
+        id = ''
+        code = STATE_INVALID
+    end subroutine read_recovery_source
+
+    subroutine check_ownership(session, code)
+        !! The lock file may have been replaced, and the owner file too.
+        type(gremlin_session_t), intent(in) :: session
+        integer, intent(out) :: code
+        type(owner_t) :: owner
+        logical :: held
+
+        call holds_lock(session, held, code)
+        if (code /= STATE_OK) return
+        call read_owner(session%state_dir, owner, code)
+        if (code /= STATE_OK) return
+        if (.not. held .or. owner%id /= session%session_id .or. &
+            owner%pid /= system_process_id() .or. &
+            .not. process_is(owner%pid, owner%start)) code = STATE_DENIED
+    end subroutine check_ownership
+
+    subroutine holds_lock(session, held, code)
+        !! Whether the lock file at its place is still the one that is locked.
+        type(gremlin_session_t), intent(in) :: session
+        logical, intent(out) :: held
+        integer, intent(out) :: code
+        type(file_info_t) :: mine, there
         type(status_t) :: status
 
-        call program_let_go(file_t(handle=int(lock, int64)), status)
-    end subroutine let_lock_go
+        held = .false.
+        call file_info(session%lock, mine, status)
+        if (status%ok()) call file_info(session%state_dir//'/owner.lock', there, status)
+        code = state_code(status)
+        held = code == STATE_OK .and. mine%device == there%device .and. &
+            mine%id == there%id
+    end subroutine holds_lock
 
     subroutine gremlin_session_recovery_complete(session, ierr, message)
+        !! The journal of the previous session has been taken over.
         type(gremlin_session_t), intent(in) :: session
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        integer(c_int) :: c_error
+        type(status_t) :: status
+        character(len=:), allocatable :: pending
 
-        ierr = 0
+        ierr = STATE_OK
         message = ''
         if (.not. allocated(session%recovered_session_id)) return
         if (len_trim(session%recovered_session_id) == 0) return
         if (.not. session%owner) then
-            ierr = 1
+            ierr = STATE_DENIED
             message = 'only the live owner may complete journal recovery'
             return
         end if
-        c_error = c_session_recovery_complete(session%state_dir//c_null_char, &
-            session%session_id//c_null_char, &
-            session%recovered_session_id//c_null_char, int(session%lock_fd, c_int))
-        ierr = int(c_error)
-        message = error_text(ierr)
+        call check_ownership(session, ierr)
+        if (ierr == STATE_OK) then
+            call read_recovery_source(session%state_dir, pending, ierr)
+            if (ierr == STATE_NONE) then
+                ierr = STATE_OK
+            else if (ierr == STATE_OK) then
+                if (pending /= session%recovered_session_id) ierr = STATE_DENIED
+                if (ierr == STATE_OK) &
+                    call remove_record(session%state_dir//'/recovery.source', ierr)
+                if (ierr == STATE_OK) then
+                    call folder_sync(session%state_dir, status)
+                    ierr = state_code(status)
+                end if
+            end if
+        end if
+        message = state_message(ierr)
     end subroutine gremlin_session_recovery_complete
 
     subroutine gremlin_session_publish(session, status_text, ierr, message)
@@ -416,88 +326,191 @@ contains
         character(len=*), intent(in) :: status_text
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        integer(c_int) :: c_error
+        type(status_t) :: status
 
         if (.not. session%owner .or. .not. allocated(session%state_dir) .or. &
             .not. allocated(session%session_id)) then
-            ierr = 1
+            ierr = STATE_DENIED
             message = 'only the live session owner may publish status'
             return
         end if
         if (len(status_text) > GREMLIN_STATE_TEXT_MAX) then
-            ierr = 7
+            ierr = STATE_INVALID
             message = 'status exceeds the bounded state record size'
             return
         end if
-        c_error = c_session_publish(session%state_dir//c_null_char, &
-            session%session_id//c_null_char, status_text//c_null_char, &
-            int(len(status_text), c_int), int(session%lock_fd, c_int))
-        ierr = int(c_error)
-        message = error_text(ierr)
+        call check_ownership(session, ierr)
+        if (ierr == STATE_OK) then
+            call publish_text(session%state_dir//'/status', status_text, status)
+            ierr = state_code(status)
+        end if
+        message = state_message(ierr)
     end subroutine gremlin_session_publish
 
     subroutine gremlin_session_read(project_dir, lane_id, session_id, owner_pid, &
             owner_start, status_text, ierr, message)
+        !! The living owner of a lane and its status, blank before the first one.
         character(len=*), intent(in) :: project_dir, lane_id
         character(len=*), intent(out) :: session_id, owner_start, status_text
         integer, intent(out) :: owner_pid, ierr
         character(len=*), intent(out) :: message
+        type(owner_t) :: owner
+        character(len=:), allocatable :: dir, text
 
-        character(kind=c_char) :: dir(PATH_LEN), sid(ID_LEN), start(START_LEN)
-        character(kind=c_char) :: status(GREMLIN_STATE_TEXT_MAX + 1)
-        integer(c_int) :: pid, c_error
-
-        dir = c_null_char
-        sid = c_null_char
-        start = c_null_char
-        status = c_null_char
-        pid = 0_c_int
-        c_error = c_session_read(trim(project_dir)//c_null_char, &
-            trim(lane_id)//c_null_char, dir, int(PATH_LEN, c_int), sid, &
-            int(ID_LEN, c_int), pid, start, int(START_LEN, c_int), status, &
-            int(size(status), c_int))
-        ierr = int(c_error)
-        message = error_text(ierr)
-        session_id = c_string(sid)
-        owner_pid = int(pid)
-        owner_start = c_string(start)
-        status_text = c_string(status)
+        session_id = ''
+        owner_start = ''
+        status_text = ''
+        call living_owner(project_dir, lane_id, dir, owner, ierr)
+        owner_pid = owner%pid
+        if (ierr == STATE_OK) then
+            session_id = owner%id
+            owner_start = owner%start
+            call read_record(dir//'/status', text, ierr)
+            if (ierr == STATE_NONE) ierr = STATE_OK
+            status_text = text
+        end if
+        message = state_message(ierr)
     end subroutine gremlin_session_read
+
+    subroutine living_owner(project, lane, dir, owner, code)
+        character(len=*), intent(in) :: project, lane
+        character(len=:), allocatable, intent(out) :: dir
+        type(owner_t), intent(out) :: owner
+        integer, intent(out) :: code
+        character(len=:), allocatable :: canonical
+
+        call lane_folder(project, lane, .true., dir, canonical, code)
+        if (code == STATE_OK) call read_owner(dir, owner, code)
+        if (code /= STATE_OK) return
+        if (.not. process_is(owner%pid, owner%start)) code = STATE_GONE
+    end subroutine living_owner
 
     subroutine gremlin_session_release(session, ierr, message)
         type(gremlin_session_t), intent(inout) :: session
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        integer(c_int) :: c_error
+        type(status_t) :: status
 
-        if (.not. session%owner .or. session%lock_fd < 0) then
-            ierr = 1
+        if (.not. session%owner) then
+            ierr = STATE_DENIED
             message = 'only the live session owner may release ownership'
             return
         end if
-        call let_lock_go(session%lock_fd)
-        c_error = c_session_release(session%state_dir//c_null_char, &
-            session%session_id//c_null_char, int(session%lock_fd, c_int))
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr /= 0) then
-            call keep_lock(session%lock_fd)
-        else
-            session%lock_fd = -1
-            session%owner = .false.
-        end if
+        call check_ownership(session, ierr)
+        if (ierr == STATE_OK) call clear_requests(session%state_dir, ierr)
+        if (ierr == STATE_OK) call remove_record(session%state_dir//'/status', ierr)
+        if (ierr == STATE_OK) call remove_record(session%state_dir//'/owner', ierr)
+        message = state_message(ierr)
+        if (ierr /= STATE_OK) return
+        call folder_sync(session%state_dir, status)
+        call let_lock_go(session%lock)
+        call file_close(session%lock, status)
+        session%owner = .false.
     end subroutine gremlin_session_release
+
+    subroutine gremlin_session_retire_views(session, ierr)
+        !! Removes the execution views that no scratch folder marks as active.
+        type(gremlin_session_t), intent(in) :: session
+        integer, intent(out) :: ierr
+        type(string_list_t) :: views
+        type(status_t) :: status
+        character(len=:), allocatable :: scratch
+        integer :: i
+
+        call check_ownership(session, ierr)
+        if (ierr == STATE_OK .and. .not. file_is_own(session%state_dir)) &
+            ierr = STATE_DENIED
+        if (ierr /= STATE_OK) return
+        call list_views(session%state_dir, .false., views, ierr)
+        do i = 1, views%n
+            if (ierr /= STATE_OK) return
+            associate (view => views%items(i)%s)
+                call check_view(view, ierr)
+                if (ierr == STATE_OK) call scratch_state(view, scratch, ierr)
+                if (ierr /= STATE_OK) return
+                if (len(scratch) > 0) cycle
+                call scratch_release(view, ierr)
+                if (ierr /= STATE_OK) return
+                call folder_remove_tree(view, status)
+                ierr = state_code(status)
+            end associate
+        end do
+        if (ierr /= STATE_OK .or. views%n == 0) return
+        call folder_sync(session%state_dir//'/views', status)
+        ierr = state_code(status)
+    end subroutine gremlin_session_retire_views
+
+    subroutine release_view_scratch(dir, code)
+        !! The programs of the previous owner have ended before its lock was
+        !! free. Its views stay, their scratch folders go.
+        character(len=*), intent(in) :: dir
+        integer, intent(out) :: code
+        type(string_list_t) :: views
+        integer :: i
+
+        call list_views(dir, .true., views, code)
+        do i = 1, views%n
+            if (code /= STATE_OK) return
+            call check_view(views%items(i)%s, code)
+            if (code == STATE_OK) call scratch_release(views%items(i)%s, code)
+            if (code == STATE_NONE) code = STATE_OK     ! swept meanwhile
+        end do
+    end subroutine release_view_scratch
+
+    subroutine list_views(dir, unfinished, views, code)
+        !! The full names of the execution views of a lane, on request also those
+        !! that were being built.
+        character(len=*), intent(in) :: dir
+        logical, intent(in) :: unfinished
+        type(string_list_t), intent(out) :: views
+        integer, intent(out) :: code
+        type(string_list_t) :: names
+        type(status_t) :: status
+        integer, allocatable :: kinds(:)
+        integer :: i
+
+        call check_view(dir//'/views', code)
+        if (code == STATE_NONE) code = STATE_OK
+        if (code /= STATE_OK) return
+        call folder_list(dir//'/views', names, kinds, status)
+        code = state_code(status)
+        if (code == STATE_NONE) code = STATE_OK
+        do i = 1, names%n
+            if (index(names%items(i)%s, 'execution-') == 1 .or. (unfinished .and. &
+                index(names%items(i)%s, '.building-execution-') == 1)) &
+                call views%push(dir//'/views/'//names%items(i)%s)
+        end do
+    end subroutine list_views
+
+    subroutine check_view(path, code)
+        character(len=*), intent(in) :: path
+        integer, intent(out) :: code
+        type(file_info_t) :: info
+        type(status_t) :: status
+
+        call file_info(path, info, status, follow=.false.)
+        code = state_code(status)
+        if (code /= STATE_OK) return
+        if (info%kind /= KIND_FOLDER .or. .not. file_is_own(path)) code = STATE_DENIED
+    end subroutine check_view
 
     subroutine gremlin_session_request_stop(project_dir, lane_id, session_id, ierr, message)
         character(len=*), intent(in) :: project_dir, lane_id, session_id
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        integer(c_int) :: c_error
+        type(owner_t) :: owner
+        type(status_t) :: status
+        character(len=:), allocatable :: dir
 
-        c_error = c_session_request_stop(trim(project_dir)//c_null_char, &
-            trim(lane_id)//c_null_char, trim(session_id)//c_null_char)
-        ierr = int(c_error)
-        message = error_text(ierr)
+        call living_owner(project_dir, lane_id, dir, owner, ierr)
+        if (ierr == STATE_OK) then
+            if (owner%id /= trim(session_id)) ierr = STATE_DENIED
+        end if
+        if (ierr == STATE_OK) then
+            call publish_text(dir//'/stop.request', trim(session_id), status)
+            ierr = state_code(status)
+        end if
+        message = state_message(ierr)
     end subroutine gremlin_session_request_stop
 
     subroutine gremlin_session_stop_requested(session, requested, ierr, message)
@@ -505,40 +518,99 @@ contains
         logical, intent(out) :: requested
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        integer(c_int) :: result
+        character(len=:), allocatable :: text
+        logical :: held
 
+        ierr = STATE_OK
+        message = ''
         requested = .false.
         if (.not. session%owner .or. .not. allocated(session%state_dir)) then
-            ierr = 1
+            ierr = STATE_DENIED
             message = 'only the live session owner may poll stop requests'
             return
         end if
-        result = c_session_stop_requested(session%state_dir//c_null_char, &
-            session%session_id//c_null_char, int(session%lock_fd, c_int))
-        if (result < 0) then
-            ierr = -int(result)
-        else
-            ierr = 0
-            requested = result /= 0
+        requested = system_stop_requested()
+        if (requested) return
+        ! A lane whose folder has vanished or was created again, for example by
+        ! a program that creates its working folder, has nothing left to own.
+        call holds_lock(session, held, ierr)
+        requested = ierr == STATE_NONE .or. (ierr == STATE_OK .and. .not. held)
+        if (ierr == STATE_NONE) ierr = STATE_OK
+        if (.not. requested .and. ierr == STATE_OK) &
+            requested = client_gone(session%state_dir) .or. lease_over(session%state_dir)
+        if (.not. requested .and. ierr == STATE_OK) then
+            call read_record(session%state_dir//'/stop.request', text, ierr)
+            if (ierr == STATE_NONE) ierr = STATE_OK
+            requested = ierr == STATE_OK .and. len(text) > 0 .and. &
+                text == session%session_id
         end if
-        message = error_text(ierr)
+        message = state_message(ierr)
     end subroutine gremlin_session_stop_requested
 
+    logical function client_gone(dir)
+        !! Whether the lane belongs to a client process that has ended.
+        character(len=*), intent(in) :: dir
+        character(len=:), allocatable :: text
+        character(len=64) :: start
+        integer :: code, pid, ios
+
+        client_gone = .false.
+        call read_record(dir//'/task.owner', text, code)
+        if (code /= STATE_OK) return
+        read (text, *, iostat=ios) pid, start
+        if (ios == 0 .and. pid > 0) client_gone = .not. process_is(pid, start)
+    end function client_gone
+
+    logical function lease_over(dir)
+        !! Whether no client has read a leased lane for the time of its lease.
+        character(len=*), intent(in) :: dir
+        integer(int64) :: seconds, renewed
+        call read_lease(dir, seconds, renewed)
+        lease_over = seconds > 0 .and. time_now() - renewed > seconds*SECOND
+    end function lease_over
+
+    subroutine read_lease(dir, seconds, renewed)
+        !! 0 seconds for a lane without a lease.
+        character(len=*), intent(in) :: dir
+        integer(int64), intent(out) :: seconds, renewed
+        character(len=:), allocatable :: text
+        integer :: code, ios
+
+        seconds = 0
+        call read_record(dir//'/lease.owner', text, code, renewed)
+        if (code /= STATE_OK) return
+        read (text, *, iostat=ios) seconds
+        if (ios /= 0) seconds = 0
+    end subroutine read_lease
+
+    subroutine write_lease(dir, seconds, code)
+        character(len=*), intent(in) :: dir
+        integer(int64), intent(in) :: seconds
+        integer, intent(out) :: code
+        type(status_t) :: status
+        character(len=24) :: number
+
+        write (number, '(i0)') seconds
+        call publish_text(dir//'/lease.owner', trim(number)//achar(10), status)
+        code = state_code(status)
+    end subroutine write_lease
+
     subroutine gremlin_client_identity(parent, pid, start, ierr)
-        !! Process identity (pid and start stamp) of this process, or of its
-        !! parent, as a task-owned lane's creating client.
+        !! Number and identity of this process, or of its parent, as the client
+        !! that creates a lane for its own lifetime.
         logical, intent(in) :: parent
         integer, intent(out) :: pid, ierr
         character(len=*), intent(out) :: start
-        character(kind=c_char) :: raw(64)
-        integer(c_int) :: c_pid
+        type(status_t) :: status
+        character(len=:), allocatable :: identity
 
-        c_pid = 0
-        raw = c_null_char
-        ierr = int(c_client_identity(merge(1_c_int, 0_c_int, parent), c_pid, raw, &
-            int(size(raw), c_int)))
-        pid = int(c_pid)
-        start = c_string(raw)
+        start = ''
+        pid = merge(system_parent_id(), system_process_id(), parent)
+        ierr = STATE_GONE
+        if (pid <= 1) return
+        call process_identity(pid, identity, status)
+        ierr = state_code(status)
+        start = identity
     end subroutine gremlin_client_identity
 
     subroutine gremlin_session_bind_task(session, pid, start, ierr, message)
@@ -548,10 +620,17 @@ contains
         character(len=*), intent(in) :: start
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
+        type(status_t) :: status
+        character(len=12) :: number
 
-        ierr = int(c_session_bind_task(session%state_dir//c_null_char, &
-            int(pid, c_int), trim(start)//c_null_char))
-        message = error_text(ierr)
+        ierr = STATE_INVALID
+        if (pid > 0) then
+            write (number, '(i0)') pid
+            call publish_text(session%state_dir//'/task.owner', &
+                trim(number)//' '//trim(start)//achar(10), status)
+            ierr = state_code(status)
+        end if
+        message = state_message(ierr)
     end subroutine gremlin_session_bind_task
 
     subroutine gremlin_session_bind_lease(session, seconds, ierr, message)
@@ -561,418 +640,40 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        ierr = int(c_session_bind_lease(session%state_dir//c_null_char, &
-            int(seconds, c_int)))
-        message = error_text(ierr)
+        ierr = STATE_INVALID
+        if (seconds > 0) call write_lease(session%state_dir, int(seconds, int64), ierr)
+        message = state_message(ierr)
     end subroutine gremlin_session_bind_lease
 
     subroutine gremlin_session_renew_lease(project_dir, lane_id)
         !! A client read renews a leased lane; a failed renewal only shortens it.
         character(len=*), intent(in) :: project_dir, lane_id
-        character(len=4096) :: state_dir, message
+        character(len=:), allocatable :: dir, canonical
+        integer(int64) :: seconds, renewed
         integer :: ierr
-        integer(c_int) :: status
 
-        call gremlin_session_state_dir(project_dir, lane_id, state_dir, ierr, message)
-        if (ierr /= 0) return
-        status = c_session_renew_lease(trim(state_dir)//c_null_char)
+        call lane_folder(project_dir, lane_id, .true., dir, canonical, ierr)
+        if (ierr /= STATE_OK) return
+        call read_lease(dir, seconds, renewed)
+        if (seconds > 0) call write_lease(dir, seconds, ierr)
     end subroutine gremlin_session_renew_lease
 
     subroutine gremlin_owner_trap_term(ierr)
-        !! Turn TERM into a stop request of this lane owner.
+        !! The first polite request to end this process stops its lane as
+        !! `fo gremlin stop` does. Windows has no such request.
         integer, intent(out) :: ierr
+        type(status_t) :: status
 
-        ierr = int(c_owner_trap_term())
+        call system_catch_stop(status)
+        ierr = state_code(status)
+        if (status%code == STD_ERR_UNSUPPORTED) ierr = STATE_OK
     end subroutine gremlin_owner_trap_term
 
     logical function gremlin_session_process_matches(session)
         type(gremlin_session_t), intent(in) :: session
-        integer(c_int) :: result
-
         gremlin_session_process_matches = .false.
-        if (session%owner_pid <= 0 .or. .not. allocated(session%owner_start)) return
-        result = c_process_matches(int(session%owner_pid, c_int), &
-            session%owner_start//c_null_char)
-        gremlin_session_process_matches = result /= 0
+        if (.not. allocated(session%owner_start)) return
+        gremlin_session_process_matches = process_is(session%owner_pid, session%owner_start)
     end function gremlin_session_process_matches
-
-    subroutine gremlin_lease_acquire(resource, capacity, lease, ierr, message)
-        character(len=*), intent(in) :: resource
-        integer, intent(in) :: capacity
-        type(gremlin_lease_t), intent(out) :: lease
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: fd, slot, c_error
-
-        fd = -1_c_int
-        slot = -1_c_int
-        c_error = c_lease_acquire(trim(resource)//c_null_char, &
-            int(capacity, c_int), fd, slot)
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr /= 0) return
-        lease%resource = trim(resource)
-        lease%slot = int(slot)
-        lease%lock_fd = int(fd)
-    end subroutine gremlin_lease_acquire
-
-    subroutine gremlin_host_lease_acquire_weighted(resource, capacity, weight, &
-            group, busy, ierr, message)
-        character(len=*), intent(in) :: resource
-        integer, intent(in) :: capacity, weight
-        type(gremlin_lease_group_t), intent(out) :: group
-        logical, intent(out) :: busy
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: fds(LEASE_GROUP_MAX), slots(LEASE_GROUP_MAX), c_error
-        integer(c_int) :: authority
-        character(kind=c_char) :: scope(PATH_LEN), previous(PATH_LEN)
-        integer :: i
-
-        group = gremlin_lease_group_t()
-        if (weight < 1 .or. weight > LEASE_GROUP_MAX .or. capacity < weight) then
-            busy = .false.
-            ierr = 1
-            message = 'invalid host lease capacity or weight'
-            return
-        end if
-        fds = -1_c_int
-        slots = -1_c_int
-        c_error = c_host_lease_acquire_weighted(trim(resource)//c_null_char, &
-            int(capacity, c_int), int(weight, c_int), fds, slots, authority, &
-            scope, previous, int(PATH_LEN, c_int))
-        ierr = int(c_error)
-        busy = c_lease_is_busy(c_error) /= 0_c_int
-        message = error_text(ierr)
-        if (ierr /= 0) return
-        ! A delegated child reservation is clamped to its parent's weight.
-        group%count = count(fds(1:weight) >= 0_c_int)
-        group%scope_fd = int(authority)
-        group%scope = c_string(scope)
-        group%previous_scope = c_string(previous)
-        do i = 1, group%count
-            group%members(i)%resource = trim(resource)
-            group%members(i)%slot = int(slots(i))
-            group%members(i)%lock_fd = int(fds(i))
-            call keep_lock(group%members(i)%lock_fd)
-        end do
-    end subroutine gremlin_host_lease_acquire_weighted
-
-    subroutine gremlin_host_lease_release(group, ierr, message)
-        type(gremlin_lease_group_t), intent(inout) :: group
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer :: i, release_error
-        integer(c_int) :: c_error, authority
-
-        ierr = 0
-        message = ''
-        authority = int(group%scope_fd, c_int)
-        c_error = c_host_scope_retire(authority, &
-            trim(group%scope)//c_null_char, trim(group%previous_scope)//c_null_char)
-        group%scope_fd = int(authority)
-        ! A closing ancestor retains its reservation until already admitted
-        ! children finish. New descendants must reacquire ordinary capacity.
-        if (c_lease_is_busy(c_error) /= 0_c_int) then
-            group%closing = .true.
-            return
-        end if
-        if (c_error /= 0_c_int) then
-            ierr = int(c_error)
-            message = error_text(ierr)
-            return
-        end if
-        do i = 1, group%count
-            if (group%members(i)%lock_fd < 0) cycle
-            call let_lock_go(group%members(i)%lock_fd)
-            c_error = c_host_lease_close(int(group%members(i)%lock_fd, c_int))
-            release_error = int(c_error)
-            group%members(i)%lock_fd = -1
-            group%members(i)%slot = -1
-            if (ierr == 0 .and. release_error /= 0) ierr = release_error
-        end do
-        group%count = 0
-        group%closing = .false.
-        message = error_text(ierr)
-    end subroutine gremlin_host_lease_release
-
-    subroutine gremlin_lease_release(lease, ierr, message)
-        type(gremlin_lease_t), intent(inout) :: lease
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: c_error
-
-        if (lease%lock_fd < 0) then
-            ierr = 1
-            message = 'resource lease is not held'
-            return
-        end if
-        c_error = c_lease_release(int(lease%lock_fd, c_int))
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr == 0) then
-            lease%lock_fd = -1
-            lease%slot = -1
-        end if
-    end subroutine gremlin_lease_release
-
-
-
-
-
-    subroutine gremlin_generation_register_lease_at(root, lease, ierr, message)
-        character(len=*), intent(in) :: root
-        type(gremlin_lease_t), intent(out) :: lease
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: fd, c_error
-
-        fd = -1_c_int
-        c_error = c_generation_register_lease_at(trim(root)//c_null_char, fd)
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr /= 0) return
-        lease%resource = 'generation:'//trim(root)
-        lease%slot = 0
-        lease%lock_fd = int(fd)
-    end subroutine gremlin_generation_register_lease_at
-
-    subroutine gremlin_generation_lease_acquire_at(root, lease, ierr, message)
-        character(len=*), intent(in) :: root
-        type(gremlin_lease_t), intent(out) :: lease
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: fd, c_error
-
-        fd = -1_c_int
-        c_error = c_generation_lease_acquire_at(trim(root)//c_null_char, fd)
-        ierr = int(c_error)
-        message = error_text(ierr)
-        if (ierr /= 0) return
-        lease%resource = 'generation:'//trim(root)
-        lease%slot = 0
-        lease%lock_fd = int(fd)
-    end subroutine gremlin_generation_lease_acquire_at
-
-    subroutine gremlin_generation_pin_at(root, pinned, ierr, message)
-        character(len=*), intent(in) :: root
-        logical, intent(in) :: pinned
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer(c_int) :: c_error, c_pinned
-
-        c_pinned = 0_c_int
-        if (pinned) c_pinned = 1_c_int
-        c_error = c_generation_pin_at(trim(root)//c_null_char, c_pinned)
-        ierr = int(c_error)
-        message = error_text(ierr)
-    end subroutine gremlin_generation_pin_at
-
-    subroutine gremlin_generation_prune_at(root, ierr, message, pin_grace)
-        !! pin_grace: seconds after which a pin no longer protects an unleased
-        !! generation; absent or negative keeps every pin.
-        character(len=*), intent(in) :: root
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer, intent(in), optional :: pin_grace
-        character(len=PATH_LEN) :: lock_path, store_root
-        character(len=ID_LEN) :: root_owner
-        character(kind=c_char) :: c_store(PATH_LEN), c_owner(ID_LEN)
-        integer(c_int) :: c_error, lock_fd
-        integer :: slash, locator_status, grace
-        logical :: has_manifest, exists, pending
-
-        ierr = 1
-        message = ''
-        slash = index(trim(root), '/', back=.true.)
-        if (slash < 2 .or. slash >= len_trim(root)) then
-            message = 'generation root path is invalid'
-            return
-        end if
-        lock_path = root(:slash - 1)//'/.locks/'//root(slash + 1:len_trim(root))
-        lock_fd = c_generation_lock(trim(lock_path)//c_null_char)
-        if (lock_fd < 0_c_int) then
-            message = 'cannot lock generation publication during prune'
-            return
-        end if
-        inquire (file=trim(root), exist=exists)
-        c_store = c_null_char
-        c_owner = c_null_char
-        c_error = c_generation_pending_release( &
-            trim(root)//c_null_char, c_store, &
-            int(PATH_LEN, c_int), c_owner, int(ID_LEN, c_int))
-        pending = c_error == 0_c_int
-        if (c_error /= 0_c_int .and. c_error /= 2_c_int) then
-            ierr = int(c_error)
-            message = 'cannot read pending generation root release'
-            call c_generation_unlock(lock_fd)
-            return
-        end if
-        if (pending) then
-            store_root = c_string(c_store)
-            root_owner = c_string(c_owner)
-        end if
-        if (.not. exists .and. .not. pending) then
-            c_error = c_generation_forget( &
-                trim(root)//c_null_char)
-            ierr = int(c_error)
-            message = error_text(ierr)
-            call c_generation_unlock(lock_fd)
-            return
-        end if
-        inquire (file=trim(root)//'/manifest.id', exist=has_manifest)
-        if (has_manifest .and. .not. pending) then
-            call read_generation_locator(trim(root)//'/store.root', store_root, &
-                locator_status)
-            if (locator_status == 0) call read_generation_locator( &
-                trim(root)//'/root.owner', root_owner, locator_status)
-            if (locator_status /= 0) then
-                message = 'generation manifest is missing its store locator'
-                call c_generation_unlock(lock_fd)
-                return
-            end if
-            c_error = c_generation_mark_release(trim(root)//c_null_char, &
-                trim(store_root)//c_null_char, trim(root_owner)//c_null_char)
-            if (c_error /= 0_c_int) then
-                ierr = int(c_error)
-                message = 'cannot durably record pending generation root release'
-                call c_generation_unlock(lock_fd)
-                return
-            end if
-            pending = .true.
-        end if
-
-        if (exists) then
-            grace = -1
-            if (present(pin_grace)) grace = pin_grace
-            c_error = c_generation_prune_at(trim(root)//c_null_char, &
-                int(grace, c_int))
-            ierr = int(c_error)
-            message = error_text(ierr)
-        else
-            ierr = 0
-            message = ''
-        end if
-        if (ierr == 0 .and. pending) then
-            call generation_manifest_release(trim(store_root), &
-                root(slash + 1:len_trim(root)), trim(root_owner), ierr)
-            if (ierr /= IMMUTABLE_OK) &
-                message = 'generation pruned; pending Fx root release remains'
-        end if
-        if (ierr == 0) then
-            c_error = c_generation_forget( &
-                trim(root)//c_null_char)
-            ierr = int(c_error)
-            if (ierr /= 0) message = 'generation pruned but locator cleanup failed'
-        end if
-        call c_generation_unlock(lock_fd)
-    end subroutine gremlin_generation_prune_at
-
-    subroutine gremlin_generation_prune_inactive(anchor, ierr, message, min_age, &
-            pin_grace, pruned)
-        !! Pins of stopped or abandoned lanes expire after pin_grace seconds
-        !! (default FO_GREMLIN_PIN_GRACE, 7 days); live lanes hold a lease.
-        character(len=*), intent(in) :: anchor
-        integer, intent(out) :: ierr
-        character(len=*), intent(out) :: message
-        integer, intent(in), optional :: min_age, pin_grace
-        integer, intent(out), optional :: pruned
-        integer, parameter :: LIMIT = 8
-        character(kind=c_char) :: roots(PATH_LEN * LIMIT)
-        integer(c_int) :: count
-        integer :: age, grace, i, status, removed
-        integer(int64) :: env_grace
-        logical :: ok
-        character(len=PATH_LEN) :: root, detail
-
-        age = 60
-        if (present(min_age)) age = min_age
-        env_grace = 7_int64 * 86400_int64
-        call cache_env_size('FO_GREMLIN_PIN_GRACE', env_grace, ok)
-        grace = int(min(env_grace, int(huge(grace), int64)))
-        if (present(pin_grace)) grace = pin_grace
-        removed = 0
-        if (present(pruned)) pruned = 0
-        roots = c_null_char
-        count = c_generation_prune_candidates(trim(anchor)//c_null_char, roots, &
-            int(PATH_LEN, c_int), int(LIMIT, c_int), int(age, c_int), &
-            int(grace, c_int))
-        ierr = 0
-        message = ''
-        if (count < 0_c_int) then
-            ierr = -int(count)
-            message = 'cannot list inactive generations: '//error_text(ierr)
-            return
-        end if
-        do i = 1, int(count)
-            root = c_string(roots((i - 1) * PATH_LEN + 1:i * PATH_LEN))
-            call gremlin_generation_prune_at(trim(root), status, detail, grace)
-            if (status == 0) removed = removed + 1
-            if (present(pruned)) pruned = removed
-            if (status == 0 .or. status == 2 .or. status == 16) cycle
-            if (ierr == 0) then
-                ierr = status
-                message = 'cannot prune inactive generation '//trim(root)//': '// &
-                    trim(detail)
-            end if
-        end do
-    end subroutine gremlin_generation_prune_inactive
-
-    subroutine read_generation_locator(path, value, ierr)
-        character(len=*), intent(in) :: path
-        character(len=*), intent(out) :: value
-        integer, intent(out) :: ierr
-        integer :: unit, ios
-
-        value = ''
-        ierr = 1
-        open (newunit=unit, file=trim(path), status='old', action='read', iostat=ios)
-        if (ios /= 0) return
-        read (unit, '(a)', iostat=ios) value
-        close (unit)
-        if (ios /= 0 .or. len_trim(value) == 0) return
-        if (index(value, achar(0)) /= 0 .or. &
-            index(value, achar(10)) /= 0 .or. index(value, achar(13)) /= 0) return
-        ierr = 0
-    end subroutine read_generation_locator
-
-
-    function c_string(buffer) result(value)
-        character(kind=c_char), intent(in) :: buffer(:)
-        character(len=:), allocatable :: value
-        integer :: i, n
-
-        n = size(buffer)
-        do i = 1, size(buffer)
-            if (buffer(i) == c_null_char) then
-                n = i - 1
-                exit
-            end if
-        end do
-        allocate(character(len=n) :: value)
-        do i = 1, n
-            value(i:i) = buffer(i)
-        end do
-    end function c_string
-
-    function error_text(ierr) result(message)
-        integer, intent(in) :: ierr
-        character(len=128) :: message
-        select case (ierr)
-        case (0)
-            message = ''
-        case (11)
-            message = 'resource capacity is full or configured inconsistently'
-        case (16)
-            message = 'resource is busy because a lease or pin is still active'
-        case (1)
-            message = 'operation requires current session or lease ownership'
-        case (2)
-            message = 'no Gremlin session state exists for this lane (the owner '// &
-                'may have exited before publishing; check the lane logs directory)'
-        case default
-            write (message, '(a,i0)') 'Gremlin state provider error: ', ierr
-        end select
-    end function error_text
 
 end module fo_gremlin_state

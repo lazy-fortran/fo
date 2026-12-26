@@ -10,13 +10,15 @@ module fo_gremlin_context
     use fo_dep_update, only: dep_acquire_sources
     use fo_dep_resolve, only: resolved_src_t, &
         resolve_dep_srcs, resolve_dev_dep_srcs
+    use fo_gremlin_paths, only: gremlin_state_base
     use fo_gremlin_generation, only: generation_context_t, &
         generation_t, generation_capture, generation_load_inventory, &
         generation_toolchain_key, generation_model_key
     use fo_driver, only: driver_pin_t
     use fo_input_inventory, only: input_declaration_t, input_inventory_t, &
         input_inventory_discover, input_inventory_declarations_from_config
-    use fo_gremlin_state, only: gremlin_generation_register_lease_at, gremlin_lease_t
+    use fo_gremlin_generation_lease, only: gremlin_generation_register_lease_at
+    use fo_gremlin_lease, only: gremlin_lease_t
     use fo_change_watch, only: change_watch_t, change_watch_add_context, change_watch_add_root
     use fo_process, only: argv_push, process_cancel_pid, process_poll_pid, &
         process_start_argv_logged, process_self_executable
@@ -387,44 +389,26 @@ contains
     end subroutine observe_test_capture
 
     subroutine common_generation_cas_root(root, ierr, message)
-        !! <Gremlin state base>/fo; the base is fo_gremlin_state_base (C):
-        !! FO_GREMLIN_STATE_DIR, else per-user tmpfs, else the cache home.
-        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_size_t, c_null_char
+        !! The folder fo in the state base (gremlin_state_base).
         character(len=*), intent(out) :: root
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
-        interface
-            integer(c_int) function c_state_base(out, cap) &
-                    bind(C, name='fo_gremlin_state_base')
-                import :: c_char, c_int, c_size_t
-                character(kind=c_char), intent(out) :: out(*)
-                integer(c_size_t), value :: cap
-            end function c_state_base
-        end interface
-        character(kind=c_char) :: buffer(PATH_LEN)
-        integer :: i, length
+        character(len=:), allocatable :: base
 
         root = ''
         message = ''
         ierr = 1
-        if (c_state_base(buffer, int(PATH_LEN, c_size_t)) /= 0_c_int) then
+        call gremlin_state_base(base, ierr)
+        if (ierr /= 0) then
             message = 'no shared Gremlin state base directory is available'
             return
         end if
-        length = 0
-        do i = 1, PATH_LEN
-            if (buffer(i) == c_null_char) exit
-            length = i
-        end do
-        if (length + len('/fo') > len(root)) then
+        if (len(base) + len('/fo') > len(root)) then
+            ierr = 1
             message = 'shared Gremlin generation CAS path exceeds the supported length'
             return
         end if
-        do i = 1, length
-            root(i:i) = buffer(i)
-        end do
-        root = root(1:length)//'/fo'
-        ierr = 0
+        root = base//'/fo'
     end subroutine common_generation_cas_root
 
     subroutine capture_toolchain(project_dir, context, ierr, message, reuse_probe)

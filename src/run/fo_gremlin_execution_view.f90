@@ -1,6 +1,7 @@
 module fo_gremlin_execution_view
     !! Private per-invocation working directories over frozen Gremlin inputs.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use fo_execution_scratch, only: scratch_create, scratch_release
     use fo_fs, only: fs_collect_files, fs_copy_exec, fs_make_dir, &
         fs_mkdir_excl, fs_remove_tree, fs_rename, fs_write_text, fs_remove_file
     use fo_input_inventory, only: input_inventory_t, INPUT_FILE, &
@@ -31,20 +32,6 @@ module fo_gremlin_execution_view
     public :: execution_view_copy_app_outputs, execution_view_update
 
     interface
-        integer(c_int) function scratch_create(view, parent, output, capacity) &
-                bind(C, name='fo_c_execution_scratch_create')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*), parent(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value :: capacity
-        end function scratch_create
-
-        integer(c_int) function scratch_release(view) &
-                bind(C, name='fo_c_execution_scratch_release')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*)
-        end function scratch_release
-
         integer(c_int) function generation_copy_tree_ephemeral( &
                 source, destination, manifest) &
                 bind(C, name='fo_c_generation_copy_tree_ephemeral')
@@ -529,24 +516,19 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(kind=c_char) :: output(PATH_LEN)
-        integer :: i, rc
+        character(len=:), allocatable :: path
+        integer :: rc
 
         ierr = 0
         message = ''
-        output = c_null_char
-        rc = scratch_create(trim(view%root)//c_null_char, &
-            temporary_root()//c_null_char, output, int(PATH_LEN, c_int))
+        call scratch_create(trim(view%root), temporary_root(), path, rc)
+        if (rc == 0 .and. len(path) > PATH_LEN) rc = 1
         if (rc /= 0) then
             call reject_view(view, 'cannot create private execution scratch', &
                 ierr, message)
             return
         end if
-        view%tmpdir = ''
-        do i = 1, PATH_LEN
-            if (output(i) == c_null_char) exit
-            view%tmpdir(i:i) = output(i)
-        end do
+        view%tmpdir = path
     end subroutine create_private_scratch
 
     subroutine reject_view(view, diagnostic, ierr, message)
@@ -574,7 +556,7 @@ contains
         ierr = 0
         message = ''
         if (.not. view%active .or. len_trim(view%root) == 0) return
-        ierr = scratch_release(trim(view%root)//c_null_char)
+        call scratch_release(trim(view%root), ierr)
         if (ierr /= 0) then
             message = 'cannot remove owned execution scratch: '//trim(view%tmpdir)
             return

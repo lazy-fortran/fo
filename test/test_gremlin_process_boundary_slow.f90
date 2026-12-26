@@ -1,6 +1,7 @@
 program test_gremlin_process_boundary_slow
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: real64
+    use fo_gremlin_paths, only: process_is
     use fo_fs, only: fs_make_dir, fs_sleep_ms
     use fo_test_cli, only: resolve_driver
     use fo_util, only: wall_time_seconds
@@ -24,12 +25,6 @@ program test_gremlin_process_boundary_slow
             import :: c_int
             integer(c_int), value :: pid, signal_number
         end function c_kill
-        integer(c_int) function c_process_matches(pid, start) &
-                bind(C, name='fo_gremlin_process_matches')
-            import :: c_char, c_int
-            integer(c_int), value :: pid
-            character(kind=c_char), intent(in) :: start(*)
-        end function c_process_matches
         integer(c_int) function c_remove_frozen_tree(path) &
                 bind(C, name='fo_c_generation_remove_stage')
             import :: c_char, c_int
@@ -46,6 +41,7 @@ program test_gremlin_process_boundary_slow
     character(len=128) :: owner_start, owner_session
     character(len=65536) :: status_text
     integer :: owner_pid, sentinel_pid, ierr, rc, pids(3), attempt
+    logical :: running
     type(process_result_t) :: result
     type(json_value_t) :: document, field
     logical :: markers_ready, driver_ok
@@ -111,7 +107,7 @@ program test_gremlin_process_boundary_slow
         status_text)
     call assert_equal_integer(ierr, 0, 'reads exact owner PID/start identity')
     call assert_true(owner_session == session_stop .and. &
-        c_process_matches(int(owner_pid, c_int), trim(owner_start)//c_null_char) /= 0, &
+        process_is(owner_pid, owner_start), &
         'public owner start identity matches before stop')
     call assert_true(process_alive(sentinel_pid), 'unrelated sentinel runs before stop')
     call stop_and_check(project, lane_stop, session_stop, marker_stop, driver, &
@@ -129,15 +125,14 @@ program test_gremlin_process_boundary_slow
     call read_owner(project, lane_crash, owner_session, owner_pid, owner_start, ierr, &
         status_text)
     call assert_equal_integer(ierr, 0, 'reads crash-owner PID/start identity')
-    rc = c_process_matches(int(owner_pid, c_int), trim(owner_start)//c_null_char)
-    call assert_true(owner_session == session_crash .and. rc /= 0, &
+    running = process_is(owner_pid, owner_start)
+    call assert_true(owner_session == session_crash .and. running, &
         'crash owner identity is exact before SIGKILL')
-    if (rc == 0 .or. owner_pid <= 0) goto 800
+    if (.not. running .or. owner_pid <= 0) goto 800
     rc = c_kill(int(owner_pid, c_int), 9_c_int)
     call assert_equal_integer(rc, 0, 'abruptly kills only the verified owner PID')
     do attempt = 1, 100
-        if (c_process_matches(int(owner_pid, c_int), &
-            trim(owner_start)//c_null_char) == 0) exit
+        if (.not. process_is(owner_pid, owner_start)) exit
         call fs_sleep_ms(20)
     end do
     call assert_true(attempt <= 100, 'abrupt owner no longer matches its start identity')
@@ -389,7 +384,7 @@ contains
         character(len=*), intent(in) :: project_dir, lane, session, marker
         character(len=*), intent(in) :: executable, state_path, cache_path, temp_path
         integer, intent(in) :: unrelated_pid
-        integer :: owner, ierr, attempt, match
+        integer :: owner, ierr, attempt
         real(real64) :: deadline
         character(len=128) :: owner_id, owner_birth
         character(len=65536) :: owner_status
@@ -399,8 +394,7 @@ contains
         call read_owner(project_dir, lane, owner_id, owner, owner_birth, ierr, &
             owner_status)
         call assert_equal_integer(ierr, 0, 'reads owner before public stop')
-        match = c_process_matches(int(owner, c_int), trim(owner_birth)//c_null_char)
-        call assert_true(match /= 0 .and. owner_id == session, &
+        call assert_true(process_is(owner, owner_birth) .and. owner_id == session, &
             'stop targets the exact current owner session')
         call run_cli('stop', project_dir, lane, session, marker, executable, &
             state_path, cache_path, temp_path, child)
@@ -423,12 +417,12 @@ contains
         ! The owner publishes stopped before it returns and exits, so its exit
         ! follows the state; the deadline only guards a hang.
         deadline = wall_time_seconds() + 60.0_real64
-        do while (c_process_matches(int(owner, c_int), trim(owner_birth)//c_null_char) /= 0)
+        do while (process_is(owner, owner_birth))
             if (wall_time_seconds() >= deadline) exit
             call fs_sleep_ms(100)
         end do
-        call assert_true(c_process_matches(int(owner, c_int), &
-            trim(owner_birth)//c_null_char) == 0, 'normal stop releases its owner identity')
+        call assert_true(.not. process_is(owner, owner_birth), &
+            'normal stop releases its owner identity')
         call assert_true(process_alive(unrelated_pid), 'normal stop preserves unrelated sentinel')
     end subroutine stop_and_check
 

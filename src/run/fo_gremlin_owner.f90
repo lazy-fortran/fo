@@ -46,13 +46,14 @@ module fo_gremlin_owner
     use fo_gremlin_retention, only: gremlin_retention_json, gremlin_trim_cache
     use fo_gremlin_session, only: gremlin_recover_owner_journal, &
         gremlin_publish_terminal_snapshot, gremlin_release_stopped_session
-    use fo_gremlin_state, only: gremlin_session_t, gremlin_lease_t, &
-        gremlin_lease_group_t, gremlin_session_acquire, gremlin_session_publish, &
-        gremlin_session_read, gremlin_session_release, gremlin_session_stop_requested, &
-        gremlin_session_bind_task, gremlin_owner_trap_term, gremlin_session_bind_lease, &
-        gremlin_lease_release, gremlin_generation_lease_acquire_at, &
-        gremlin_generation_pin_at, gremlin_generation_prune_inactive, &
-        GREMLIN_STATE_TEXT_MAX
+    use fo_gremlin_generation_lease, only: gremlin_generation_lease_acquire_at, &
+        gremlin_generation_pin_at, gremlin_generation_prune_inactive
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_group_t, &
+        gremlin_lease_release
+    use fo_gremlin_state, only: gremlin_session_t, gremlin_session_acquire, &
+        gremlin_session_publish, gremlin_session_read, gremlin_session_release, &
+        gremlin_session_stop_requested, gremlin_session_bind_task, &
+        gremlin_owner_trap_term, gremlin_session_bind_lease, GREMLIN_STATE_TEXT_MAX
     use fo_gremlin_status_json, only: gremlin_status_json, gremlin_simple_response, &
         gremlin_error_response
     use fo_util, only: int_text

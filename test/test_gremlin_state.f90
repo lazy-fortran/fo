@@ -3,6 +3,9 @@ program test_gremlin_state
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64, output_unit
     use fo_cache, only: HASH_LEN
+    use fo_execution_scratch, only: scratch_create
+    use fo_gremlin_generation_lease
+    use fo_gremlin_lease
     use fo_gremlin_state
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
         generation_capture
@@ -16,19 +19,6 @@ program test_gremlin_state
     implicit none
 
     interface
-        integer(c_int) function c_scratch_create(view, parent, output, capacity) &
-                bind(C, name='fo_c_execution_scratch_create')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*), parent(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value :: capacity
-        end function c_scratch_create
-        integer(c_int) function c_retire_views(state_dir, session, fd) &
-                bind(C, name='fo_gremlin_session_retire_views')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: state_dir(*), session(*)
-            integer(c_int), value :: fd
-        end function c_retire_views
         integer(c_int) function fo_c_generation_list_tree(root, manifest) &
                 bind(C, name='fo_c_generation_list_tree')
             import :: c_char, c_int
@@ -284,8 +274,7 @@ contains
         call assert(exists, 'recovered owner preserves retained fixture evidence')
         call assert(trim(new_id) /= trim(stale_id), &
             'recovery creates a new session instead of attaching stale identity')
-        ierr = c_retire_views(trim(session%state_dir)//c_null_char, &
-            trim(session%session_id)//c_null_char, int(session%lock_fd, c_int))
+        call gremlin_session_retire_views(session, ierr)
         call assert(ierr == 0, 'stopped owner retires recovered evidence through normal cleanup')
         inquire(file=trim(evidence_file), exist=exists)
         call assert(.not. exists, 'terminal retirement removes recovered inactive view')
@@ -866,9 +855,9 @@ contains
         character(len=*), intent(in) :: lane_id, result_file
         type(gremlin_session_t) :: session
         character(len=256) :: message
-        integer :: ierr, u, i, j
-        character(kind=c_char) :: output(4096)
-        character(len=4096) :: view, scratch
+        integer :: ierr, u, j
+        character(len=4096) :: view
+        character(len=:), allocatable :: scratch
 
         call gremlin_session_acquire('.', lane_id, session, ierr, message)
         if (ierr /= 0) stop 2
@@ -881,18 +870,11 @@ contains
                 view = trim(session%state_dir)//'/views/.building-execution-orphan'
             end if
             call fs_make_dir(trim(view))
-            output = c_null_char
-            ierr = c_scratch_create(trim(view)//c_null_char, &
-                temporary_root()//c_null_char, output, 4096_c_int)
+            call scratch_create(trim(view), temporary_root(), scratch, ierr)
             if (ierr /= 0) stop 3
-            scratch = ''
-            do i = 1, size(output)
-                if (output(i) == c_null_char) exit
-                scratch(i:i) = output(i)
-            end do
             call touch(trim(view)//'/fixture.txt')
-            call touch(trim(scratch)//'/owned.tmp')
-            write (u, '(a)') trim(scratch)//'/owned.tmp'
+            call touch(scratch//'/owned.tmp')
+            write (u, '(a)') scratch//'/owned.tmp'
         end do
         close (u)
         ! Deliberately exit without releasing the owner or its view.

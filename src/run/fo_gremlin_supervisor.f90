@@ -37,13 +37,13 @@ module fo_gremlin_supervisor
         gremlin_json_field
     use fo_gremlin_session, only: gremlin_resolve_read_session, &
         gremlin_load_terminal_session, gremlin_stage_recovery_journal
-    use fo_gremlin_state, only: gremlin_session_t, gremlin_lease_t, &
-        gremlin_lease_group_t, gremlin_session_acquire, gremlin_session_read, &
-        gremlin_session_release, gremlin_session_state_dir, &
+    use fo_gremlin_generation_lease, only: gremlin_generation_lease_acquire_at, &
+        gremlin_generation_pin_at
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_group_t
+    use fo_gremlin_state, only: gremlin_session_t, gremlin_session_acquire, &
+        gremlin_session_read, gremlin_session_release, gremlin_session_state_dir, &
         gremlin_session_request_stop, gremlin_session_stop_requested, &
-        gremlin_client_identity, &
-        gremlin_generation_lease_acquire_at, gremlin_generation_pin_at, &
-        GREMLIN_STATE_TEXT_MAX
+        gremlin_client_identity, GREMLIN_STATE_TEXT_MAX
     use fo_gremlin_status_json, only: gremlin_status_enrich, gremlin_wait_decorate, &
         gremlin_summary_json, gremlin_events_json, gremlin_failure_json, &
         json_merge, simple_response => gremlin_simple_response, &

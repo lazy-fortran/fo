@@ -11,8 +11,9 @@ program test_gremlin_state_loss
     use fo_test_gremlin_oracle, only: gremlin_wait_ms
     use fo_test_gremlin_oracle, only: gremlin_start_args, gremlin_write_case
     use fo_test_gremlin_oracle, only: gremlin_owner_pid, gremlin_wait_exit
-    use fo_gremlin_state, only: gremlin_lease_group_t, gremlin_session_state_dir, &
+    use fo_gremlin_lease, only: gremlin_lease_group_t, &
         gremlin_host_lease_acquire_weighted, gremlin_host_lease_release
+    use fo_gremlin_state, only: gremlin_session_state_dir
     use fo_gremlin_campaign, only: GREMLIN_HOST_WORK_LEASE
     implicit none
 

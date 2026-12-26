@@ -2,6 +2,7 @@ program test_async_process_boundary_slow
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char, &
         c_funptr, c_funloc, c_associated
     use, intrinsic :: iso_fortran_env, only: error_unit, output_unit, int64, real64
+    use fo_gremlin_paths, only: process_is
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_sleep_ms
     use fo_process, only: argv_push, process_cancel_pid, process_getcwd, &
         process_getpid, process_poll_pid, process_start_argv_logged, process_exit
@@ -48,13 +49,6 @@ program test_async_process_boundary_slow
             integer(c_int), value :: overwrite
         end function c_setenv
 
-        integer(c_int) function c_process_matches(pid, start) &
-                bind(C, name='fo_gremlin_process_matches')
-            import :: c_char, c_int
-            integer(c_int), value :: pid
-            character(kind=c_char), intent(in) :: start(*)
-        end function c_process_matches
-
         subroutine ignore_term(signal_number) bind(C)
             import :: c_int
             integer(c_int), value :: signal_number
@@ -65,7 +59,8 @@ program test_async_process_boundary_slow
     integer :: owner_pid, sentinel_pid, orphan_pid, quick_pid, ignored
     integer :: scope_owner_pid, scope_child_pid, scope_escaped_pid
     integer :: scope_sentinel_pid, scope_sentinel_lines, scope_escaped_lines
-    integer :: acquire_error, release_error, match_result
+    integer :: acquire_error, release_error
+    logical :: matches
     integer :: setsid_result, io_status
     integer(int64) :: clock_rate
     integer(int64) :: ticks_start, ticks_finish
@@ -272,14 +267,10 @@ program test_async_process_boundary_slow
     end if
     call check(acquire_error == 0 .and. owner_pid == scope_owner_pid, &
         'reads the exact crash-owner identity')
-    match_result = 0
-    if (len_trim(owner_start) > 0) then
-        match_result = c_process_matches(int(scope_owner_pid, c_int), &
-            trim(owner_start)//c_null_char)
-    end if
-    call check(match_result /= 0, 'owner start identity matches before crash signal')
+    matches = process_is(scope_owner_pid, owner_start)
+    call check(matches, 'owner start identity matches before crash signal')
     ignored = -1
-    if (match_result /= 0) ignored = c_kill(int(scope_owner_pid, c_int), 9_c_int)
+    if (matches) ignored = c_kill(int(scope_owner_pid, c_int), 9_c_int)
     call check(ignored == 0, 'abruptly kills only the exact scoped supervisor')
     ! Whoever gets the lane of a crashed owner finds none of its processes.
     do ignored = 1, 100000
@@ -302,9 +293,8 @@ program test_async_process_boundary_slow
     end do
     if (.not. done) call process_cancel_pid(scope_owner_pid, exitcode)
     call check(done, 'reaps the abruptly killed supervisor process')
-    match_result = c_process_matches(int(scope_owner_pid, c_int), &
-        trim(owner_start)//c_null_char)
-    call check(match_result == 0, 'crash owner exact PID/start identity is gone')
+    matches = process_is(scope_owner_pid, owner_start)
+    call check(.not. matches, 'crash owner exact PID/start identity is gone')
     call fs_sleep_ms(100)
     call check(line_count(trim(scratch)//'/recovery-sentinel.sentinel.heartbeat') > &
         scope_sentinel_lines, 'unrelated sentinel survives stale-owner recovery')

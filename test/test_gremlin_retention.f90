@@ -2,6 +2,7 @@ program test_gremlin_retention
     !! Retained generations, bytes, pins, live owners and views are status data.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
+    use fo_execution_scratch, only: scratch_create
     use fo_util, only: temporary_root, int_text
     use fo_cache, only: HASH_LEN, cache_file_digest
     use fo_fs, only: fs_make_dir, fs_write_text
@@ -10,9 +11,10 @@ program test_gremlin_retention
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
         generation_capture
     use fo_gremlin_retention, only: gremlin_retention_json, gremlin_trim_cache
-    use fo_gremlin_state, only: gremlin_generation_pin_at, &
-        gremlin_generation_register_lease_at, gremlin_lease_t, &
-        gremlin_lease_release, gremlin_client_identity
+    use fo_gremlin_generation_lease, only: gremlin_generation_pin_at, &
+        gremlin_generation_register_lease_at
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_release
+    use fo_gremlin_state, only: gremlin_client_identity
     use fo_process, only: process_getpid
     use fo_test_harness, only: tree_remove => remove_tree, set_mode, set_mtime, file_exists
     implicit none
@@ -29,13 +31,6 @@ program test_gremlin_retention
             character(kind=c_char), intent(in) :: name(*), value(*)
             integer(c_int), value :: overwrite
         end function c_setenv
-        integer(c_int) function scratch_create(view, parent, output, capacity) &
-                bind(C, name='fo_c_execution_scratch_create')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*), parent(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value, intent(in) :: capacity
-        end function scratch_create
     end interface
 
     character(len=512) :: root, project, cache, driver, message
@@ -143,20 +138,15 @@ contains
 
     subroutine test_orphan_budget()
         character(:), allocatable :: state, view, scratch_path
-        character(kind=c_char, len=4096) :: scratch_buffer
-        integer :: rc, ending
+        integer :: rc
 
         state = trim(root)//'/orphan/gremlin/projects/project/lane'
         view = state//'/views/execution-old'
         call fs_make_dir(view)
         call set_mode(view, 448)
         call fs_write_text(view//'/data', repeat('x', 999))
-        rc = scratch_create(view//c_null_char, trim(root)//c_null_char, &
-            scratch_buffer, len(scratch_buffer))
+        call scratch_create(view, trim(root), scratch_path, rc)
         call require(rc == 0, 'create a validated orphan scratch reference')
-        ending = index(scratch_buffer, c_null_char)
-        call require(ending > 1, 'scratch has an observable private pathname')
-        scratch_path = scratch_buffer(:ending - 1)
         call fs_make_dir(state//'/async-processes/dead-owner')
         call fs_write_text(state//'/async-processes/dead-owner/pending', '?')
         call set_mtime(view, 1_int64)

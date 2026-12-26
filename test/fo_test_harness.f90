@@ -1,11 +1,12 @@
 module fo_test_harness
+    use fo_execution_scratch, only: scratch_preserve
     use fo_test_os_link, only: test_os_initialize
     use fo_process, only: process_exit, process_getpid
     use fo_util, only: temporary_root
     use fo_fs, only: fs_is_windows, fs_path_is_absolute, fs_realpath, fs_stat
     use, intrinsic :: iso_c_binding, only: c_char, c_short, c_int, c_int64_t, c_size_t, &
         c_ptr, c_loc, c_null_char, c_null_ptr, c_long_long
-    use, intrinsic :: iso_fortran_env, only: error_unit, input_unit, output_unit
+    use, intrinsic :: iso_fortran_env, only: error_unit, input_unit, int64, output_unit
     implicit none
     private
 
@@ -101,15 +102,6 @@ module fo_test_harness
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
         end function c_remove_tree
-
-        integer(c_int) function c_preserve_scratch(path, output, capacity, bytes) &
-                bind(C, name='fo_c_execution_scratch_preserve')
-            import :: c_char, c_int, c_int64_t
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value :: capacity
-            integer(c_int64_t), intent(out) :: bytes
-        end function c_preserve_scratch
 
         integer(c_int) function c_set_mtime(path, mtime_ns) bind(C, name='fo_test_set_mtime')
             import :: c_char, c_int, c_long_long
@@ -1597,11 +1589,11 @@ contains
         procedure(teardown_hook_i), pointer :: pending_teardown
         type(string_t), allocatable :: pending_failures(:)
         character(kind=c_char), allocatable, target :: path_bytes(:)
-        character(kind=c_char) :: retained_path(4096)
+        character(:), allocatable :: retained_path
         character(len=32) :: native_error
         integer(c_int) :: rc
-        integer(c_int64_t) :: retained_bytes
-        integer :: i, j, path_length, failure_count
+        integer(int64) :: retained_bytes
+        integer :: i, code, failure_count
         logical :: retain
 
         if (associated(teardown_hook)) then
@@ -1624,26 +1616,16 @@ contains
             do i = 1, size(scratch_paths)
                 if (.not. allocated(scratch_paths(i)%value)) cycle
                 if (retain) then
-                    call encode_c_string(scratch_paths(i)%value, path_bytes)
-                    retained_path = c_null_char
-                    rc = c_preserve_scratch(path_bytes, retained_path, &
-                        int(size(retained_path), c_int), retained_bytes)
-                    if (rc /= 0) then
-                        write(native_error, '(i0)') rc
+                    call scratch_preserve(scratch_paths(i)%value, retained_path, &
+                        retained_bytes, code)
+                    if (code /= 0) then
+                        write(native_error, '(i0)') code
                         call record_failure('preserve failed fixture scratch: '// &
                             scratch_paths(i)%value//' (native error '// &
                             trim(native_error)//')')
                         cycle
                     end if
-                    path_length = 0
-                    do j = 1, size(retained_path)
-                        if (retained_path(j) == c_null_char) exit
-                        path_length = j
-                    end do
-                    scratch_paths(i)%value = repeat(' ', path_length)
-                    do j = 1, path_length
-                        scratch_paths(i)%value(j:j) = retained_path(j)
-                    end do
+                    scratch_paths(i)%value = retained_path
                     write(error_unit, '(a)') 'Retained failed fixture scratch: '// &
                         scratch_paths(i)%value
                     write(error_unit, '(a,i0)') 'Retained failed fixture bytes: ', &

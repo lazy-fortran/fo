@@ -5,7 +5,7 @@ program test_gremlin_admission_gc
     use fo_test_harness, only: write_text, file_exists, make_directory, join_path
     use fo_test_harness, only: assert_true, finish_assertions
     use fo_test_gremlin_oracle, only: gremlin_setup
-    use fo_gremlin_state, only: gremlin_lease_group_t, &
+    use fo_gremlin_lease, only: gremlin_lease_group_t, &
         gremlin_host_lease_acquire_weighted, gremlin_host_lease_release
     implicit none
 

@@ -2601,7 +2601,7 @@ contains
         subroutine clean_gremlin()
             use fo_gremlin_retention, only: gremlin_trim_cache
             use fo_gremlin_context, only: common_generation_cas_root
-            use fo_gremlin_state, only: gremlin_generation_prune_inactive
+            use fo_gremlin_generation_lease, only: gremlin_generation_prune_inactive
             character(len=4096) :: root, message
             character(len=*), parameter :: ANCHOR = '/gremlin/generations-v2/'// &
                 '0000000000000000000000000000000000000000000000000000000000000000'

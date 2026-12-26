@@ -8,8 +8,8 @@ program test_gremlin_registry
     use fo_test_gremlin_oracle, only: gremlin_wait_ms, gremlin_stop_lane, gremlin_field
     use fo_test_json, only: json_value_t, json_member, json_element, json_size
     use fo_test_json, only: json_boolean_value
-    use fo_gremlin_state, only: gremlin_generation_lease_acquire_at, &
-        gremlin_lease_t, gremlin_lease_release
+    use fo_gremlin_generation_lease, only: gremlin_generation_lease_acquire_at
+    use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_release
     implicit none
 
     interface

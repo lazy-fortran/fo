@@ -8,27 +8,11 @@ program test_harness_failure_evidence
     use fo_test_harness, only: assert_equal_integer
     use fo_test_harness, only: assert_file_equals, assert_contains
     use fo_test_harness, only: move_path, read_text, assert_not_contains
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use fo_execution_scratch, only: scratch_create, scratch_release
     use fo_test_cli, only: exercise_harness
     implicit none
 
     character(:), allocatable :: scratch
-
-    interface
-        integer(c_int) function scratch_create(view, parent, output, capacity) &
-                bind(C, name='fo_c_execution_scratch_create')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*), parent(*)
-            character(kind=c_char), intent(out) :: output(*)
-            integer(c_int), value :: capacity
-        end function scratch_create
-
-        integer(c_int) function scratch_release(view) &
-                bind(C, name='fo_c_execution_scratch_release')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: view(*)
-        end function scratch_release
-    end interface
 
     call harness_probe_entry()
     call make_scratch('fo-harness-evidence-oracle', scratch)
@@ -45,7 +29,6 @@ contains
         character(len=*), intent(in) :: root
         character(:), allocatable :: outer_tmp, inner_tmp, executable, retained
         character(:), allocatable :: outer_view, inner_view
-        character(kind=c_char) :: output(4096)
         character(len=*), parameter :: prefix = 'Retained failed fixture scratch: '
         type(string_list_t) :: command, environment
         type(process_result_t) :: result
@@ -54,21 +37,17 @@ contains
 
         outer_view = root//'/outer-view'
         call make_directory(outer_view)
-        rc = scratch_create(outer_view//c_null_char, root//c_null_char, output, &
-            int(size(output), c_int))
+        call scratch_create(outer_view, root, outer_tmp, rc)
         call assert_equal_integer(rc, 0, 'create actual owned outer execution TMP')
         if (rc /= 0) return
-        outer_tmp = c_text(output)
         inner_view = outer_tmp//'/inner-view'
         call make_directory(inner_view)
-        rc = scratch_create(inner_view//c_null_char, outer_tmp//c_null_char, &
-            output, int(size(output), c_int))
+        call scratch_create(inner_view, outer_tmp, inner_tmp, rc)
         call assert_equal_integer(rc, 0, 'create nested owned execution TMP')
         if (rc /= 0) then
-            rc = scratch_release(outer_view//c_null_char)
+            call scratch_release(outer_view, rc)
             return
         end if
-        inner_tmp = c_text(output)
         call write_text(outer_tmp//'/ordinary.tmp', 'discard outer temporary bytes')
         call write_text(inner_tmp//'/ordinary.tmp', 'discard inner temporary bytes')
         call resolve_test_executable(executable, ok)
@@ -109,9 +88,9 @@ contains
                 if (last > 0) retained = result%stderr(first:first + last - 2)
             end if
         end if
-        rc = scratch_release(inner_view//c_null_char)
+        call scratch_release(inner_view, rc)
         call assert_equal_integer(rc, 0, 'release nested execution TMP normally')
-        rc = scratch_release(outer_view//c_null_char)
+        call scratch_release(outer_view, rc)
         call assert_equal_integer(rc, 0, 'release outer execution TMP normally')
         call assert_true(.not. file_exists(inner_tmp), 'ordinary nested TMP is removed')
         call assert_true(.not. file_exists(outer_tmp), 'ordinary outer TMP is removed')
@@ -124,20 +103,4 @@ contains
         last = index(retained, '/fixture', back=.true.)
         if (last > 0) call remove_tree(retained(:last - 1))
     end subroutine exercise_nested_execution_cleanup
-
-    function c_text(bytes) result(text)
-        character(kind=c_char), intent(in) :: bytes(:)
-        character(:), allocatable :: text
-        integer :: i, length
-
-        length = 0
-        do i = 1, size(bytes)
-            if (bytes(i) == c_null_char) exit
-            length = i
-        end do
-        text = repeat(' ', length)
-        do i = 1, length
-            text(i:i) = bytes(i)
-        end do
-    end function c_text
 end program test_harness_failure_evidence
