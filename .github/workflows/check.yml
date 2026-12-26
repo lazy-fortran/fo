@@ -83,6 +83,9 @@ jobs:
             echo "FO_CACHE_DIR=$RUNNER_TEMP/fo-cache"
             echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
             echo "TMPDIR=$RUNNER_TEMP/tmp"
+            # Dependencies built for one CPU's vector instructions must not be
+            # restored on a runner without them.
+            echo "CPU_FLAGS=$(grep -m1 '^flags' /proc/cpuinfo | sha256sum | cut -c1-16)"
           } >> "$GITHUB_ENV"
       - name: Build cache
         if: steps.stale.outputs.skip != 'true'
@@ -106,7 +109,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TMPDIR }}/fort*
-          key: deps-${{ hashFiles('.github/ci/**', 'pyproject.toml') }}
+          key: deps-${{ env.CPU_FLAGS }}-${{ hashFiles('.github/ci/**', 'pyproject.toml') }}
       - name: Check
         if: steps.stale.outputs.skip != 'true'
         env:
