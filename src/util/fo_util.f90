@@ -1,8 +1,8 @@
 module fo_util
     use, intrinsic :: iso_fortran_env, only: int64, real64, iostat_eor
-    use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use fo_fs, only: fs_collect_files, fs_remove_file, fs_native_path, &
         fs_path_root_len, fs_temporary_directory
+    use fortstd_system, only: system_process_id
     implicit none
     private
     public :: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, read_text_file
@@ -13,13 +13,6 @@ module fo_util
     public :: json_bool, json_int
     public :: int_text
     public :: wall_time_seconds
-
-    interface
-        subroutine fo_c_getpid(pid_out) bind(C, name='fo_c_getpid')
-            import :: c_int
-            integer(c_int), intent(out) :: pid_out
-        end subroutine fo_c_getpid
-    end interface
 
 contains
 
@@ -84,7 +77,6 @@ contains
         character(len=*), intent(out) :: path
 
         integer :: count
-        integer(c_int) :: pid
         integer, save :: serial = 0
         integer :: serial_local
         character(len=:), allocatable :: prefix_root
@@ -93,7 +85,6 @@ contains
         serial = serial + 1
         serial_local = serial
         !$omp end critical (fo_tmpfile_serial)
-        call fo_c_getpid(pid)
         call system_clock(count)
         call temporary_root_into(prefix_root)
         if (len(prefix_root) > 0) then
@@ -101,7 +92,7 @@ contains
                 prefix_root = prefix_root(:len(prefix_root) - 1)
         end if
         write (path, '(a,a,a,a,i0,a,i0,a,i0,a)') prefix_root, '/', &
-            trim(prefix), '-', int(pid), '-', count, '-', serial_local, '.tmp'
+            trim(prefix), '-', system_process_id(), '-', count, '-', serial_local, '.tmp'
     end subroutine make_tmpfile
 
     subroutine make_sibling_tmpfile(target, path)
@@ -109,7 +100,6 @@ contains
         character(len=*), intent(out) :: path
 
         integer :: count
-        integer(c_int) :: pid
         integer, save :: serial = 0
         integer :: serial_local
 
@@ -117,9 +107,8 @@ contains
         serial = serial + 1
         serial_local = serial
         !$omp end critical (fo_sibling_tmpfile_serial)
-        call fo_c_getpid(pid)
         call system_clock(count)
-        write (path, '(a,a,i0,a,i0,a,i0)') trim(target), '.tmp-', int(pid), '-', &
+        write (path, '(a,a,i0,a,i0,a,i0)') trim(target), '.tmp-', system_process_id(), '-', &
             count, '-', serial_local
     end subroutine make_sibling_tmpfile
 

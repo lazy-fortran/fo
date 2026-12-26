@@ -543,51 +543,12 @@ void fo_c_cancel_pid(int pid, int *exitcode) {
     unlock_processes();
 }
 void fo_c_suppress_heartbeats(int suppress) { heartbeats_suppressed = suppress != 0; }
-void fo_c_detect_nproc(int *nproc) {
-    DWORD count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-    *nproc = count && count <= INT_MAX ? (int)count : 1;
-}
-void fo_c_setenv_default(const char *name, const char *value) {
-    wchar_t *wide_name = fx_win32_utf16(name), *wide_value = fx_win32_utf16(value);
-    if (wide_name && wide_value) {
-        SetLastError(ERROR_SUCCESS);
-        DWORD length = GetEnvironmentVariableW(wide_name, NULL, 0);
-        if (!length && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
-            if (SetEnvironmentVariableW(wide_name, wide_value)) _putenv_s(name, value);
-        }
-    }
-    free(wide_name); free(wide_value);
-}
-void fo_c_enter_toolchain(void) {}
-void fo_c_restore_toolchain(void) {}
-void fo_c_configure_openmp(void) { fo_c_setenv_default("OMP_WAIT_POLICY", "PASSIVE"); }
 int fo_c_self_executable(char *out, int capacity) {
     wchar_t *image = calloc(32768, sizeof(*image));
     if (!image) return -1;
     DWORD length = GetModuleFileNameW(NULL, image, 32768);
     int result = !length || length >= 32768 ? EOVERFLOW : utf8_copy(image, out, capacity);
     free(image); return result ? -1 : 0;
-}
-void fo_c_exit(int code) { fflush(NULL); exit(code); }
-void fo_c_getpid(int *pid) { *pid = (int)GetCurrentProcessId(); }
-void fo_c_getcwd(char *path, int capacity, int *exitcode) {
-    DWORD length = GetCurrentDirectoryW(0, NULL);
-    wchar_t *directory = length ? calloc(length, sizeof(*directory)) : NULL;
-    *exitcode = directory ? 0 : (length ? ENOMEM : windows_error(GetLastError()));
-    if (!*exitcode && !GetCurrentDirectoryW(length, directory))
-        *exitcode = windows_error(GetLastError());
-    if (!*exitcode) *exitcode = utf8_copy(directory, path, capacity);
-    if (*exitcode && path && capacity > 0) path[0] = 0;
-    free(directory);
-}
-int fo_c_isatty(int fd) { return _isatty(fd) ? 1 : 0; }
-void fo_c_write_stderr(const char *buffer, int count) {
-    if (!buffer || count <= 0) return;
-    while (count > 0) {
-        int written = _write(2, buffer, (unsigned)count);
-        if (written <= 0) return;
-        count -= written; buffer += written;
-    }
 }
 
 static int scope_name(const char *directory, int owner, const char *birth,
@@ -1008,125 +969,4 @@ int fo_c_start_capture_monitor(const char *monitor, const char *cwd, char *const
     (void)monitor; (void)cwd; (void)argv; (void)overrides;
     (void)input; (void)output; (void)diagnostic;
     return -ENOTSUP;
-}
-
-int fo_c_has_fortran_source_ext(const char *path) {
-    if (!path) return 0;
-    size_t length = strlen(path);
-    return (length >= 4 && (!strcmp(path + length - 4, ".f90") ||
-        !strcmp(path + length - 4, ".F90"))) || (length >= 2 &&
-        (!strcmp(path + length - 2, ".f") || !strcmp(path + length - 2, ".F")));
-}
-struct windows_source_list { char **paths; size_t count, capacity; };
-struct windows_directory_id { DWORD volume; uint64_t file; };
-struct windows_scan {
-    struct windows_source_list files;
-    struct windows_directory_id *directories;
-    size_t count, capacity;
-    int project;
-};
-static int windows_source_add(struct windows_source_list *list, const char *path) {
-    if (list->count == list->capacity) {
-        size_t capacity = list->capacity ? list->capacity * 2 : 64;
-        char **grown = realloc(list->paths, capacity * sizeof(*grown));
-        if (!grown) return ENOMEM;
-        list->paths = grown; list->capacity = capacity;
-    }
-    list->paths[list->count] = _strdup(path);
-    if (!list->paths[list->count]) return ENOMEM;
-    ++list->count; return 0;
-}
-static int directory_seen(struct windows_scan *scan, const wchar_t *path) {
-    HANDLE directory = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (directory == INVALID_HANDLE_VALUE) return -1;
-    BY_HANDLE_FILE_INFORMATION information;
-    BOOL success = GetFileInformationByHandle(directory, &information);
-    CloseHandle(directory);
-    if (!success) return -1;
-    uint64_t id = ((uint64_t)information.nFileIndexHigh << 32) | information.nFileIndexLow;
-    for (size_t i = 0; i < scan->count; ++i)
-        if (scan->directories[i].volume == information.dwVolumeSerialNumber &&
-            scan->directories[i].file == id) return 1;
-    if (scan->count == scan->capacity) {
-        size_t capacity = scan->capacity ? scan->capacity * 2 : 64;
-        struct windows_directory_id *grown = realloc(scan->directories, capacity * sizeof(*grown));
-        if (!grown) return -1;
-        scan->directories = grown; scan->capacity = capacity;
-    }
-    scan->directories[scan->count++] = (struct windows_directory_id){information.dwVolumeSerialNumber, id};
-    return 0;
-}
-static int skip_windows_directory(const wchar_t *name, int project, int depth) {
-    if (name[0] == L'.') return 1;
-    /* Same policy as skip_dir_name: FPM projects skip vendored trees only
-       directly under the project root. */
-    if (project && depth != 0) return 0;
-    static const wchar_t *excluded[] = {L"__pycache__", L"site-packages", L"_deps",
-        L"dependencies", L"deps-src", NULL};
-    for (int i = 0; excluded[i]; ++i) if (!wcscmp(name, excluded[i])) return 1;
-    return project && (!wcsncmp(name, L"build", 5) || !wcscmp(name, L"SRC"));
-}
-static wchar_t *join_windows_path(const wchar_t *base, const wchar_t *name) {
-    size_t length = wcslen(base) + wcslen(name) + 2;
-    wchar_t *path = calloc(length, sizeof(*path));
-    if (path) swprintf(path, length, L"%ls/%ls", base, name);
-    return path;
-}
-static int windows_project_root(const wchar_t *path) {
-    wchar_t *manifest = join_windows_path(path, L"fpm.toml");
-    if (!manifest) return 0;
-    DWORD attributes = GetFileAttributesW(manifest); free(manifest);
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
-}
-static int scan_windows_sources(struct windows_scan *scan, const wchar_t *path, int depth) {
-    int seen = directory_seen(scan, path);
-    if (seen) return seen > 0 ? 0 : EIO;
-    wchar_t *pattern = join_windows_path(path, L"*");
-    if (!pattern) return ENOMEM;
-    WIN32_FIND_DATAW entry;
-    HANDLE search = FindFirstFileW(pattern, &entry); free(pattern);
-    if (search == INVALID_HANDLE_VALUE) return windows_error(GetLastError());
-    int error = 0;
-    do {
-        if (skip_windows_directory(entry.cFileName, scan->project, depth)) continue;
-        wchar_t *child = join_windows_path(path, entry.cFileName);
-        if (!child) { error = ENOMEM; break; }
-        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!windows_project_root(child)) error = scan_windows_sources(scan, child, depth + 1);
-        } else {
-            char encoded[16384];
-            error = utf8_copy(child, encoded, sizeof(encoded));
-            if (!error && fo_c_has_fortran_source_ext(encoded)) error = windows_source_add(&scan->files, encoded);
-        }
-        free(child);
-        if (error) break;
-    } while (FindNextFileW(search, &entry));
-    DWORD final = GetLastError(); FindClose(search);
-    if (!error && final != ERROR_NO_MORE_FILES) error = windows_error(final);
-    return error;
-}
-static int windows_path_compare(const void *left, const void *right) {
-    return strcmp(*(char *const *)left, *(char *const *)right);
-}
-void fo_c_scan_sources(const char *root, const char *output_file, int *exitcode) {
-    struct windows_scan scan = {0};
-    wchar_t *path = fx_win32_utf16(root), *output = fx_win32_utf16(output_file);
-    *exitcode = path && output ? 0 : EINVAL;
-    if (!*exitcode) {
-        scan.project = windows_project_root(path);
-        *exitcode = scan_windows_sources(&scan, path, 0);
-    }
-    if (!*exitcode) {
-        qsort(scan.files.paths, scan.files.count, sizeof(char *), windows_path_compare);
-        FILE *stream = _wfopen(output, L"wb");
-        if (!stream) *exitcode = errno;
-        else {
-            for (size_t i = 0; i < scan.files.count; ++i)
-                if (fprintf(stream, "%s\n", scan.files.paths[i]) < 0) *exitcode = EIO;
-            if (fclose(stream)) *exitcode = EIO;
-        }
-    }
-    for (size_t i = 0; i < scan.files.count; ++i) free(scan.files.paths[i]);
-    free(scan.files.paths); free(scan.directories); free(path); free(output);
 }

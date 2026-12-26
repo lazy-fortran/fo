@@ -1,5 +1,4 @@
 module fo_capabilities
-    use, intrinsic :: iso_c_binding, only: c_int
     use fo_util, only: make_tmpfile, delete_tmpfile, json_bool
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_find_executable
     use fo_process, only: process_run_argv_logged, argv_push, argv_push_split
@@ -27,13 +26,6 @@ module fo_capabilities
         logical :: has_depfile = .false.
         character(len=32) :: parallel_compile_limit = 'module DAG'
     end type capabilities_t
-
-    interface
-        subroutine fo_c_detect_nproc(nproc) bind(C, name='fo_c_detect_nproc')
-            import :: c_int
-            integer(c_int), intent(out) :: nproc
-        end subroutine fo_c_detect_nproc
-    end interface
 
 contains
 

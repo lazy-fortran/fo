@@ -5,8 +5,8 @@ module fo_watch
         change_watch_mark_self_written, change_watch_relevant, &
         CHANGE_DELETE, CHANGE_RECONCILE
     use fx_proc, only: proc_scan_files
-    use fo_process, only: process_run_argv_logged, process_has_fortran_source_ext, &
-        argv_push
+    use fo_process, only: process_run_argv_logged, argv_push
+    use fo_source_files, only: is_fortran_source
     use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_format, only: format_file
     implicit none
@@ -87,12 +87,6 @@ contains
 
         call change_watch_close(w)
     end subroutine watch_loop
-
-    logical function is_fortran_source(path) result(yes)
-        !! Share source membership with the native scanner.
-        character(len=*), intent(in) :: path
-        yes = process_has_fortran_source_ext(path)
-    end function is_fortran_source
 
     subroutine format_reconciled_tree(watch)
         !! Lost or structural notifications require catch-up for files populated

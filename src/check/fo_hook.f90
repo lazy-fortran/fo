@@ -22,7 +22,8 @@ module fo_hook
     use fo_fmt, only: fmt_sources, FMT_SELECT_FILES, fmt_check_lines, fmt_diff_lines
     use fo_process, only: process_run_argv_logged, argv_push, process_self_executable, &
         process_setenv_default, &
-        process_getpid, process_exit, process_has_fortran_source_ext, TIMEOUT_WALL
+        process_getpid, process_exit, TIMEOUT_WALL
+    use fo_source_files, only: is_fortran_source
     use fo_fs, only: fs_mkdir_excl, fs_remove_tree, fs_canonical_path, fs_sleep_ms, &
         fs_make_dir, fs_remove_file
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc, &
@@ -357,7 +358,7 @@ contains
             allocate(files(size(changed)))
             nfiles = 0
             do i = 1, size(changed)
-                if (.not. process_has_fortran_source_ext(changed(i)%s)) cycle
+                if (.not. is_fortran_source(changed(i)%s)) cycle
                 inquire(file=snapshot//'/'//changed(i)%s, exist=found)
                 if (.not. found) cycle
                 nfiles = nfiles + 1

@@ -36,7 +36,7 @@ module fo_project_load
     use fo_fs, only: fs_realpath, fs_collect_files
     use fo_ctest_run, only: ctest_native_select, ctest_native_run, ctest_log_note
     use fo_scan, only: scan_unit_t, scan_file_cached
-    use fo_process, only: process_has_fortran_source_ext
+    use fo_source_files, only: is_fortran_source
     use fortstd_json_build, only: json_key_int
     use fo_case_filter, only: case_filter_t, filter_parse
     use fo_test_index, only: test_index_t, test_index_dir, test_index_load, &
@@ -1732,7 +1732,7 @@ contains
         allocate (list(size(paths)))
         n = 0
         do k = 1, size(paths)
-            if (.not. process_has_fortran_source_ext(paths(k)%s)) cycle
+            if (.not. is_fortran_source(paths(k)%s)) cycle
             n = n + 1
             list(n) = paths(k)%s
         end do
@@ -1755,7 +1755,7 @@ contains
         call prefetch_fortran_paths(paths)
         n = 0
         do k = 1, size(paths)
-            if (.not. process_has_fortran_source_ext(paths(k)%s)) cycle
+            if (.not. is_fortran_source(paths(k)%s)) cycle
             call scan_file_cached(paths(k)%s, scanned, status)
             if (status /= 0) then
                 failed(k) = .true.

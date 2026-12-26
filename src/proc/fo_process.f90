@@ -1,14 +1,16 @@
 module fo_process
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
         c_ptr, c_null_ptr
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_is_program, folder_exists, link_read, name_resolve, program_own, &
+        system_cores, system_is_terminal, system_memory_free, system_name, system_process_id, &
+        system_set_variable
     implicit none
     private
     public :: process_detect_nproc, process_configure_openmp, process_configure_pkg_config
     public :: process_enter_toolchain, process_restore_toolchain
     public :: process_setenv_default, process_export_self_driver, process_self_executable
     public :: process_self_image_replaced, process_self_reexec
-    public :: process_scan_sources
-    public :: process_has_fortran_source_ext
     public :: process_start_argv_logged
     public :: process_last_run_meter
     public :: process_set_async_scope, process_reap_adopted_scope_zombies
@@ -34,6 +36,8 @@ module fo_process
         private
         type(c_ptr) :: previous = c_null_ptr
     end type process_scope_t
+
+    character(len=:), allocatable :: callers_compiler_path
 
     interface
         function fo_c_process_push_async_scope(state_dir, previous) &
@@ -65,37 +69,6 @@ module fo_process
             integer(c_int) :: ierr
         end function fo_c_reap_adopted_scope_zombies
 
-        subroutine fo_c_detect_nproc(nproc) bind(C, name='fo_c_detect_nproc')
-            import :: c_int
-            integer(c_int), intent(out) :: nproc
-        end subroutine fo_c_detect_nproc
-
-        subroutine fo_c_configure_openmp() bind(C, name='fo_c_configure_openmp')
-        end subroutine fo_c_configure_openmp
-
-        subroutine process_enter_toolchain() bind(C, name='fo_c_enter_toolchain')
-        end subroutine process_enter_toolchain
-
-        subroutine process_restore_toolchain() bind(C, name='fo_c_restore_toolchain')
-        end subroutine process_restore_toolchain
-
-        subroutine fo_c_configure_pkg_config() bind(C, name='fo_c_configure_pkg_config')
-        end subroutine fo_c_configure_pkg_config
-
-        subroutine fo_c_setenv_default(name, value) &
-                bind(C, name='fo_c_setenv_default')
-            import :: c_char
-            character(kind=c_char), intent(in) :: name(*)
-            character(kind=c_char), intent(in) :: value(*)
-        end subroutine fo_c_setenv_default
-
-        integer(c_int) function fo_c_self_executable(path, capacity) &
-                bind(C, name='fo_c_self_executable')
-            import :: c_char, c_int
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: capacity
-        end function fo_c_self_executable
-
         integer(c_int) function fo_c_self_image_replaced() &
                 bind(C, name='fo_c_self_image_replaced')
             import :: c_int
@@ -110,44 +83,6 @@ module fo_process
             import :: c_int
             integer(c_int), value :: suppress
         end subroutine fo_c_suppress_heartbeats
-
-        function fo_c_isatty(fd) bind(C, name='fo_c_isatty') result(r)
-            import :: c_int
-            integer(c_int), value :: fd
-            integer(c_int) :: r
-        end function fo_c_isatty
-
-        subroutine fo_c_getpid(pid_out) bind(C, name='fo_c_getpid')
-            import :: c_int
-            integer(c_int), intent(out) :: pid_out
-        end subroutine fo_c_getpid
-
-        subroutine fo_c_getcwd(path, path_len, exitcode) bind(C, name='fo_c_getcwd')
-            import :: c_char, c_int
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: path_len
-            integer(c_int), intent(out) :: exitcode
-        end subroutine fo_c_getcwd
-
-        subroutine fo_c_write_stderr(buf, n) bind(C, name='fo_c_write_stderr')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: buf(*)
-            integer(c_int), value :: n
-        end subroutine fo_c_write_stderr
-
-        subroutine fo_c_scan_sources(root, output_file, exitcode) &
-                bind(C, name='fo_c_scan_sources')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), output_file(*)
-            integer(c_int), intent(out) :: exitcode
-        end subroutine fo_c_scan_sources
-
-        function fo_c_has_fortran_source_ext(path) &
-                bind(C, name='fo_c_has_fortran_source_ext') result(yes)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int) :: yes
-        end function fo_c_has_fortran_source_ext
 
         subroutine fo_c_start_argv_logged(cwd, args, args_len, n_args, &
                 log_file, env_extra, pid, exitcode) &
@@ -216,17 +151,6 @@ module fo_process
             integer(c_long_long), value :: limit_kb
         end subroutine fo_c_set_memory_limit
 
-        function fo_c_memory_available_kb() result(kb) &
-                bind(C, name='fo_c_memory_available_kb')
-            import :: c_long_long
-            integer(c_long_long) :: kb
-        end function fo_c_memory_available_kb
-
-        subroutine fo_c_exit(code) bind(C, name='fo_c_exit')
-            import :: c_int
-            integer(c_int), value :: code
-        end subroutine fo_c_exit
-
         subroutine fo_c_poll_pid(pid, done, exitcode) &
                 bind(C, name='fo_c_poll_pid')
             import :: c_int
@@ -279,26 +203,134 @@ contains
     end subroutine process_reap_adopted_scope_zombies
 
     subroutine process_setenv_default(name, value)
-        !! Put `name=value` in the environment unless the user already set it.
         character(len=*), intent(in) :: name, value
+        type(status_t) :: status
+        integer :: found
 
-        call fo_c_setenv_default(trim(name)//c_null_char, trim(value)//c_null_char)
+        call get_environment_variable(trim(name), status=found)
+        if (found == 1) call system_set_variable(trim(name), trim(value), status)
     end subroutine process_setenv_default
+
+    subroutine process_export_self_driver()
+        !! Tests started by this fo use it, not another one in PATH.
+        character(len=:), allocatable :: path
+        type(status_t) :: status
+
+        call program_own(path, status)
+        if (.not. status%ok()) return
+        call process_setenv_default('FO', path)
+        call process_setenv_default('FO_BIN', path)
+    end subroutine process_export_self_driver
+
+    subroutine process_configure_openmp()
+        !! Waiting threads of OpenMP would keep the processors busy that the
+        !! compilers need. Programs of `fo exec` do not get this setting.
+        call use_selected_toolchain()
+        call process_setenv_default('OMP_WAIT_POLICY', 'PASSIVE')
+    end subroutine process_configure_openmp
+
+    subroutine process_enter_toolchain()
+        !! The build of `fo exec` has the variables of `fo build`, since they
+        !! are part of the cache keys. Its program gets back those of the caller.
+        callers_compiler_path = variable('COMPILER_PATH')
+        call use_selected_toolchain()
+    end subroutine process_enter_toolchain
+
+    subroutine process_restore_toolchain()
+        type(status_t) :: status
+
+        if (system_name() /= 'macos' .or. .not. allocated(callers_compiler_path)) return
+        if (callers_compiler_path == '') then
+            call system_set_variable('COMPILER_PATH', status=status)
+        else
+            call system_set_variable('COMPILER_PATH', callers_compiler_path, status)
+        end if
+    end subroutine process_restore_toolchain
+
+    subroutine use_selected_toolchain()
+        !! On macOS /usr/bin/as and /usr/bin/ld look for the toolchain in every
+        !! call, a fifth of the time of a build of 200 sources. GCC looks into
+        !! COMPILER_PATH first. PATH stays, since the folder also has a `cc`
+        !! without the SDK and an `ar` that would hide those of the user.
+        character(len=:), allocatable :: developer, folder, path
+        character(len=*), parameter :: PLACES(2) = [character(len=46) :: &
+            '/Toolchains/XcodeDefault.xctoolchain/usr/bin', '/usr/bin']
+        type(status_t) :: status
+        integer :: k
+
+        if (system_name() /= 'macos') return
+        developer = variable('DEVELOPER_DIR')
+        if (developer == '') then
+            call link_read('/var/db/xcode_select_link', developer, status)
+            if (.not. status%ok()) return
+        end if
+        path = variable('COMPILER_PATH')
+        do k = 1, size(PLACES)
+            folder = developer//trim(PLACES(k))
+            if (.not. file_is_program(folder//'/as')) cycle
+            if (index(path, folder) == 1) return
+            if (path /= '') folder = folder//':'//path
+            call system_set_variable('COMPILER_PATH', folder, status)
+            return
+        end do
+    end subroutine use_selected_toolchain
+
+    subroutine process_configure_pkg_config()
+        !! Homebrew keeps OpenBLAS and LAPACK out of the folders that pkg-config
+        !! searches. They come after those of the user.
+        character(len=*), parameter :: PREFIXES(3) = [character(len=26) :: '/opt/homebrew', &
+            '/usr/local', '/home/linuxbrew/.linuxbrew']
+        character(len=:), allocatable :: before, path
+        type(status_t) :: status
+        integer :: k
+
+        if (system_name() == 'windows') return
+        before = variable('PKG_CONFIG_PATH')
+        path = before
+        call add(variable('HOMEBREW_PREFIX'))
+        do k = 1, size(PREFIXES)
+            call add(trim(PREFIXES(k)))
+        end do
+        if (path /= before) call system_set_variable('PKG_CONFIG_PATH', path, status)
+    contains
+        subroutine add(prefix)
+            character(len=*), intent(in) :: prefix
+            character(len=*), parameter :: PACKAGES(2) = ['openblas', 'lapack  ']
+            character(len=:), allocatable :: folder
+            integer :: i
+
+            if (prefix == '') return
+            do i = 1, size(PACKAGES)
+                folder = prefix//'/opt/'//trim(PACKAGES(i))//'/lib/pkgconfig'
+                if (.not. folder_exists(folder)) cycle
+                if (index(':'//path//':', ':'//folder//':') > 0) cycle
+                if (path /= '') path = path//':'
+                path = path//folder
+            end do
+        end subroutine add
+    end subroutine process_configure_pkg_config
+
+    function variable(name) result(value)
+        !! Empty if it is not set.
+        character(len=*), intent(in) :: name
+        character(len=:), allocatable :: value
+        integer :: n
+
+        call get_environment_variable(name, length=n)
+        allocate (character(len=n) :: value)
+        if (n > 0) call get_environment_variable(name, value)
+    end function variable
 
     subroutine process_self_executable(path, found)
         !! Path of this running executable (the OS image, not argv[0]).
         character(len=*), intent(out) :: path
         logical, intent(out) :: found
-        character(kind=c_char) :: c_path(4097)
-        integer :: i
+        character(len=:), allocatable :: whole
+        type(status_t) :: status
 
-        path = ''
-        found = fo_c_self_executable(c_path, int(size(c_path), c_int)) == 0_c_int
-        if (.not. found) return
-        do i = 1, min(size(c_path) - 1, len(path))
-            if (c_path(i) == c_null_char) exit
-            path(i:i) = c_path(i)
-        end do
+        call program_own(whole, status)
+        path = whole
+        found = status%ok() .and. len(whole) <= len(path)
     end subroutine process_self_executable
 
     logical function process_self_image_replaced() result(replaced)
@@ -317,25 +349,6 @@ contains
         ierr = int(fo_c_self_reexec())
     end subroutine process_self_reexec
 
-    subroutine process_export_self_driver()
-        !! Default FO and FO_BIN to this running image for test children.
-        character(len=4096) :: path
-        logical :: found
-
-        call process_self_executable(path, found)
-        if (.not. found) return
-        call process_setenv_default('FO', trim(path))
-        call process_setenv_default('FO_BIN', trim(path))
-    end subroutine process_export_self_driver
-
-    subroutine process_configure_openmp()
-        call fo_c_configure_openmp()
-    end subroutine process_configure_openmp
-
-    subroutine process_configure_pkg_config()
-        call fo_c_configure_pkg_config()
-    end subroutine process_configure_pkg_config
-
     subroutine process_suppress_heartbeats(suppress)
         logical, intent(in) :: suppress
 
@@ -345,34 +358,23 @@ contains
     integer function process_getpid()
         !! Current process id. Used to make per-process unique paths so parallel
         !! test processes do not collide on shared /tmp names.
-        integer(c_int) :: pid
-        call fo_c_getpid(pid)
-        process_getpid = int(pid)
+        process_getpid = system_process_id()
     end function process_getpid
 
     subroutine process_getcwd(path, exitcode)
         character(len=*), intent(out) :: path
         integer, intent(out) :: exitcode
+        character(len=:), allocatable :: whole
+        type(status_t) :: status
 
-        character(kind=c_char) :: c_path(C_PATH_LEN)
-        integer(c_int) :: c_exit
-        integer :: i
-
-        c_path = c_null_char
-        call fo_c_getcwd(c_path, int(C_PATH_LEN, c_int), c_exit)
-        path = ''
-        exitcode = int(c_exit)
-        if (exitcode /= 0) return
-        do i = 1, min(len(path), C_PATH_LEN)
-            if (c_path(i) == c_null_char) exit
-            path(i:i) = char(iachar(c_path(i)))
-        end do
+        call name_resolve('.', whole, status)
+        path = whole
+        exitcode = status%code
     end subroutine process_getcwd
 
     logical function process_stderr_is_tty()
-        !! True when stderr (fd 2) is a terminal, so progress can use an
-        !! animated carriage-return bar instead of plain lines.
-        process_stderr_is_tty = fo_c_isatty(2_c_int) /= 0
+        !! Whether progress can use an animated bar instead of plain lines.
+        process_stderr_is_tty = system_is_terminal(2)
     end function process_stderr_is_tty
 
     subroutine process_exit(code)
@@ -391,13 +393,17 @@ contains
         call tiered_flush()
         flush (output_unit)
         flush (error_unit)
-        call fo_c_exit(int(code, c_int))
+        stop code, quiet=.true.
     end subroutine process_exit
 
     subroutine process_write_stderr(s)
-        !! Raw unbuffered write of s to stderr (no newline added, no fork).
+        !! Exactly s, at once and without a new line.
+        use, intrinsic :: iso_fortran_env, only: error_unit
         character(len=*), intent(in) :: s
-        if (len(s) > 0) call fo_c_write_stderr(s, int(len(s), c_int))
+        integer :: ios
+
+        write (error_unit, '(a)', advance='no', iostat=ios) s
+        flush (error_unit, iostat=ios)
     end subroutine process_write_stderr
 
     recursive subroutine process_run_argv_logged(cwd, packed, n_args, log_file, append, &
@@ -472,8 +478,8 @@ contains
     end subroutine process_run_argv_logged
 
     integer(c_long_long) function process_memory_available_kb() result(kb)
-        !! Memory the system can give to new work (kB), -1 where unknown.
-        kb = fo_c_memory_available_kb()
+        !! Memory the system can give to new work (kB), 0 where unknown.
+        kb = system_memory_free()/1024
     end function process_memory_available_kb
 
     subroutine process_set_memory_limit(limit_kb)
@@ -584,36 +590,9 @@ contains
         if (start > 0) call argv_push(packed, n_args, words(start:n))
     end subroutine argv_push_split_nl
 
-    function process_detect_nproc() result(nproc)
-        integer :: nproc
-
-        integer(c_int) :: c_nproc
-
-        call fo_c_detect_nproc(c_nproc)
-        nproc = int(c_nproc)
-        if (nproc < 1) nproc = 1
+    integer function process_detect_nproc()
+        process_detect_nproc = system_cores()
     end function process_detect_nproc
-
-    subroutine process_scan_sources(root, output_file, exitcode)
-        character(len=*), intent(in) :: root, output_file
-        integer, intent(out) :: exitcode
-
-        character(kind=c_char) :: c_root(C_PATH_LEN), c_output(C_PATH_LEN)
-        integer(c_int) :: c_exit
-
-        call to_c_string(root, c_root)
-        call to_c_string(output_file, c_output)
-        call fo_c_scan_sources(c_root, c_output, c_exit)
-        exitcode = int(c_exit)
-    end subroutine process_scan_sources
-
-    logical function process_has_fortran_source_ext(path) result(yes)
-        character(len=*), intent(in) :: path
-        character(kind=c_char, len=:), allocatable :: c_path
-
-        c_path = trim(path)//c_null_char
-        yes = fo_c_has_fortran_source_ext(c_path) /= 0_c_int
-    end function process_has_fortran_source_ext
 
     subroutine process_start_argv_logged(cwd, packed_args, n_args, log_file, &
             pid, exitcode, env_extra)
