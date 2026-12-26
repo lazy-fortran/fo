@@ -2,7 +2,6 @@ module fo_gremlin_receipts
     !! Gremlin evidence: campaign and reproduction receipts, the per-case
     !! receipt index that decides PASS reuse, the runner verdict of a case
     !! log, and the readiness of a published lane state from its receipts.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_size_t, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_hook_evidence, only: hook_input_key, hook_receipt_write, hook_receipt_forget, hook_slow_case
     use fo_cache, only: HASH_LEN, cache_digest
@@ -26,6 +25,8 @@ module fo_gremlin_receipts
     use fo_project_model, only: model_find_case
     use fo_json_object, only: json_value_raw, json_object_member
     use fo_reserve, only: reserve
+    use fo_state_files, only: publish_text
+    use fortstd_status, only: status_t
     use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_key, json_value_string, json_key_string, json_key_int, &
         json_key_bool, json_to_string, array_open => json_array_start, &
@@ -63,15 +64,6 @@ module fo_gremlin_receipts
         character(len=16) :: last_status = ''
         character(len=HASH_LEN) :: pass_digest = '', pass_generation = ''
     end type case_index_entry_t
-
-    interface
-        integer(c_int) function c_publish_file(path, data, data_len) &
-                bind(C, name='fo_c_gremlin_coverage_publish')
-            import :: c_char, c_int, c_size_t
-            character(kind=c_char), intent(in) :: path(*), data(*)
-            integer(c_size_t), value :: data_len
-        end function c_publish_file
-    end interface
 
 contains
 
@@ -595,8 +587,7 @@ contains
         type(case_index_entry_t) :: entry
         character(len=PATH_LEN) :: path
         character(len=:), allocatable :: text
-        character(kind=c_char), allocatable :: bytes(:)
-        integer :: k
+        type(status_t) :: written
         logical :: found
 
         ierr = 0
@@ -614,14 +605,10 @@ contains
         text = trim(entry%last_digest)//'|'//trim(entry%last_status)//'|'// &
             trim(entry%last_generation)//'|'//trim(entry%pass_digest)//'|'// &
             trim(entry%pass_generation)//'|'//trim(case_name)//achar(10)
-        allocate (bytes(len(text)))
-        do k = 1, len(text)
-            bytes(k) = text(k:k)
-        end do
         call fs_make_dir(trim(session%state_dir)//'/case-index')
         call case_index_path(session, case_name, path)
-        if (c_publish_file(trim(path)//c_null_char, bytes, &
-            int(size(bytes), c_size_t)) /= 0) then
+        call publish_text(trim(path), text, written)
+        if (.not. written%ok()) then
             ierr = 1
             message = 'cannot publish the case receipt index'
         end if

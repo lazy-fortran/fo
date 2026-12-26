@@ -24,14 +24,6 @@ module fo_fs
     public :: fs_temporary_directory
     public :: fs_path_is_absolute, fs_path_has_drive, fs_parent_path
 
-    interface
-        integer(c_int) function fo_c_pid_alive(pid) &
-                bind(C, name='fo_c_pid_alive')
-            import :: c_int
-            integer(c_int), value :: pid
-        end function fo_c_pid_alive
-    end interface
-
     integer(c_long_long), parameter :: SECOND = 1000000000_c_long_long
 
 contains
@@ -349,9 +341,12 @@ contains
     end subroutine fs_sleep_ms
 
     logical function fs_pid_alive(pid)
-        !! True if a process with this pid currently exists (kill -0).
+        !! True if a process with this pid runs, also one of another user.
         integer, intent(in) :: pid
-        fs_pid_alive = fo_c_pid_alive(int(pid, c_int)) /= 0
+        character(len=:), allocatable :: identity
+        type(status_t) :: status
+        call process_identity(pid, identity, status)
+        fs_pid_alive = status%code /= STD_ERR_NOT_FOUND
     end function fs_pid_alive
 
     logical function fs_lock_stale(lock_dir, max_age) result(stale)

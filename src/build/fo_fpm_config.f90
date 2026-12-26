@@ -3040,18 +3040,12 @@ contains
     end subroutine fpm_feature_select
 
     subroutine set_environment(name, value)
-        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+        use fortstd_status, only: status_t
+        use fortstd_system, only: system_set_variable
         character(len=*), intent(in) :: name, value
-        interface
-            integer(c_int) function setenv(n, v, o) bind(C, name='setenv')
-                import :: c_char, c_int
-                character(kind=c_char), intent(in) :: n(*), v(*)
-                integer(c_int), value :: o
-            end function setenv
-        end interface
-        integer(c_int) :: rc
+        type(status_t) :: status
 
-        rc = setenv(trim(name)//c_null_char, value//c_null_char, 1_c_int)
+        call system_set_variable(trim(name), value, status)
     end subroutine set_environment
 
     subroutine current_selection(project_dir, selection)

@@ -5,21 +5,15 @@ module fo_registry
     use fo_util, only: strip_toml_comment
     use fo_fs, only: fs_identity, fs_path_is_absolute, fs_native_path, &
         fs_is_windows, fs_parent_path
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_long_long
+    use fortstd_status, only: status_t
+    use fortstd_string, only: string_list_t
+    use fortstd_system, only: folder_list, folder_exists
     use, intrinsic :: iso_fortran_env, only: error_unit
     implicit none
     private
     public :: registry_resolve, registry_config_path
 
-    interface
-        integer(c_int) function registry_versions(path, versions, cap) &
-            bind(C, name='fo_c_registry_versions')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(out) :: versions(*)
-            integer(c_int), value :: cap
-        end function registry_versions
-    end interface
 contains
     subroutine registry_config_path(path, ierr)
         character(len=*), intent(out) :: path
@@ -63,7 +57,9 @@ contains
         integer, intent(out) :: ierr
         character(len=4096) :: registry, package, config, line, key, value
         character(len=64) :: latest, candidate
-        character(kind=c_char) :: versions(65536)
+        type(string_list_t) :: versions
+        type(status_t) :: listed
+        integer, allocatable :: kinds(:)
         character(len=4096) :: frozen
         integer :: unit, ios, equals, i, j, rc, status
         logical :: exists, in_registry, have_path
@@ -175,30 +171,21 @@ contains
         if (dep%registry_v_seen) then
             latest = trim(dep%registry_v)
         else
-            rc = registry_versions(trim(package)//c_null_char, versions, &
-                int(size(versions), c_int))
-            if (rc < 0) then
+            call folder_list(trim(package), versions, kinds, listed)
+            if (.not. listed%ok()) then
                 call registry_error( &
                     'cannot list registry versions for '//trim(package), ierr)
                 return
             end if
             latest = ''
-            i = 1
-            do while (i <= rc)
-                j = i
-                do while (j <= rc)
-                    if (versions(j) == c_null_char) exit
-                    j = j + 1
-                end do
-                candidate = ''
-                if (j - i > len(candidate)) then
+            do i = 1, versions%n
+                if (.not. folder_exists(trim(package)//'/'//versions%items(i)%s)) cycle
+                if (len(versions%items(i)%s) > len(candidate)) then
                     call registry_error('registry version exceeds supported length', &
                         ierr)
                     return
                 end if
-                do status = i, j - 1
-                    candidate(status - i + 1:status - i + 1) = versions(status)
-                end do
+                candidate = versions%items(i)%s
                 if (.not. valid_registry_version(trim(candidate))) then
                     call registry_error( &
                         'invalid local registry version '//trim(candidate), ierr)
@@ -209,7 +196,6 @@ contains
                 else if (version_after(candidate, latest)) then
                     latest = candidate
                 end if
-                i = j + 1
             end do
             if (len_trim(latest) == 0) then
                 call registry_error( &

@@ -19,8 +19,10 @@ module fo_ctest_run
     !! ctest_import_junit turns the JUnit file of a delegated ctest run into
     !! the same lines, so verdicts and names need no console scraping.
     use, intrinsic :: iso_fortran_env, only: int64, error_unit
-    use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
+    use fortstd_status, only: status_t
     use fortstd_string, only: string_t
+    use fortstd_system, only: file_t, file_close
+    use fo_state_files, only: open_locked
     use fo_util, only: make_tmpfile, read_text_file_alloc
     use fo_fs, only: fs_sleep_ms, fs_find_executable, fs_append_file, fs_remove_file
     use fo_pattern, only: pattern_t, pattern_compile, pattern_matches
@@ -184,19 +186,9 @@ contains
         type(run_case_t), allocatable :: rcs(:)
         integer, allocatable :: members(:), where(:)
         integer :: u, ios, i
-        integer(c_int) :: fixture_lock
+        type(file_t) :: fixture_lock
+        type(status_t) :: locked
         logical :: fixtures
-        interface
-            function lock_fixture(path) bind(C, name='fo_sys_lock_fixture') result(fd)
-                import c_char, c_int
-                character(c_char), intent(in) :: path(*)
-                integer(c_int) :: fd
-            end function
-            subroutine unlock_fixture(fd) bind(C, name='fo_sys_unlock')
-                import c_int
-                integer(c_int), value :: fd
-            end subroutine
-        end interface
 
         exitcode = 0
         call closure_members(model, cases, members)
@@ -206,12 +198,11 @@ contains
             if (size(rcs(i)%fix_req) + size(rcs(i)%fix_setup) + &
                 size(rcs(i)%fix_cleanup) > 0) fixtures = .true.
         end do
-        fixture_lock = -1_c_int
         if (fixtures) then
             ! Separate Gremlin children share CTest's configured fixture paths.
-            fixture_lock = lock_fixture(model%build_dir// &
-                '/.fo-ctest-fixtures.lock'//c_null_char)
-            if (fixture_lock < 0) then
+            call open_locked(fixture_lock, trim(model%build_dir)// &
+                '/.fo-ctest-fixtures.lock', locked)
+            if (.not. locked%ok()) then
                 call ctest_log_note(log_file, 'fo: cannot lock CTest fixture lifecycle')
                 exitcode = 1
                 return
@@ -231,7 +222,7 @@ contains
         end if
         call schedule(rcs, job_count())
         call report(rcs, log_file, exitcode)
-        if (fixture_lock >= 0) call unlock_fixture(fixture_lock)
+        if (fixtures) call file_close(fixture_lock, locked)
     end subroutine ctest_native_run
 
     subroutine ctest_log_note(log_file, text)
