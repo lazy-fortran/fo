@@ -19,7 +19,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     container: gcc:16
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       FPM_VERSION: 0.13.0
       FPM: /opt/fpm/fpm
@@ -66,3 +66,40 @@ jobs:
             "$FPM" run fo -- fmt --check
             "$FPM" test test_dag test_fpm_config test_fpm_project_model \
               test_cache test_fmt test_lint test_check'
+      - name: Release build
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p "$RUNNER_TEMP/fo"
+          chown ci "$RUNNER_TEMP/fo"
+          setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci \
+            "$FPM" install --profile release --prefix "$RUNNER_TEMP/fo"
+          # A check script of a repository can need fpm itself.
+          cp "$FPM" "$RUNNER_TEMP/fo/bin/fpm"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/fo/commit"
+          tar -czf fo-linux-x86_64-gcc16.tar.gz -C "$RUNNER_TEMP/fo" bin commit
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: fo
+          path: fo-linux-x86_64-gcc16.tar.gz
+          retention-days: 1
+  # The binary that check.yml runs in every other repository.
+  publish:
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fo
+      - run: |
+          gh release view ci > /dev/null 2>&1 ||
+            gh release create ci --prerelease --latest=false --title "fo for CI" \
+              --notes "Built from the last commit of main that passed its checks, for the workflow check.yml."
+          gh release upload ci --clobber fo-linux-x86_64-gcc16.tar.gz
