@@ -330,9 +330,10 @@ contains
             return
         end if
 
-        ! A source can contain a module followed by its test program. Keep the
-        ! primary module for dependency edges, but also expose the program so
-        ! test inventory and executable planning see the runnable source.
+        ! A source can contain a module or an external procedure followed by its
+        ! test program. Keep the primary unit for dependency edges, but also
+        ! expose the program so test inventory and executable planning see the
+        ! runnable source.
         selected_unit = program_units(primary)
         unit_info%has_other_units = mixes_module_and_other_units(program_units)
         unit_kind = ''
@@ -340,7 +341,7 @@ contains
             unit_kind = selected_unit%unit_kind
         unit_kind = to_lower(unit_kind)
         program_unit = 0
-        if (trim(unit_kind) == 'module') then
+        if (trim(unit_kind) /= 'program') then
             do i = 1, size(program_units)
                 if (.not. program_units(i)%found) cycle
                 unit_kind = ''
