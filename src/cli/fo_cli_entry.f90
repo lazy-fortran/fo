@@ -40,6 +40,7 @@ module fo_cli_entry
     use fo_source_files, only: is_fortran_source
     use fo_ffc_cli, only: ffc_cmd_build, ffc_cmd_run, ffc_native_requested
     use fo_hook, only: hook_cli
+    use fo_driver, only: driver_remember_image
     use fo_gremlin_cli, only: gremlin_cli_run, print_gremlin_usage
     use fo_commands, only: command_graph, command_info, command_changed, &
         command_clean, command_install, command_check, command_lint, &
@@ -88,6 +89,7 @@ contains
         character(len=256) :: action
         integer :: nargs
 
+        call driver_remember_image()
         nargs = command_argument_count()
         action = ''
         if (nargs > 0) call get_command_argument(1, action)
