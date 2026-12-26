@@ -2,7 +2,7 @@ program test_gremlin_driver_pin
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64, real64
     use fo_cache, only: HASH_LEN
-    use fo_driver, only: driver_pin_t, driver_pin_current
+    use fo_driver, only: driver_pin_t, driver_pin_current, driver_remember_image
     use fo_fs, only: fs_sleep_ms
     use fortstd_hash, only: sha256_file
     use fo_test_harness, only: string_list_t, process_result_t, list_add
@@ -321,7 +321,6 @@ contains
         call assert_true(equal, 'startup pin bytes equal the pre-replacement A image')
         call assert_equal_string(trim(result_size), trim(int64_text(expected_size)), &
             'startup helper reports A original size')
-        ! The helper verifies the provider's constructor-held image handle.
     end subroutine startup_fd_oracle
 
     subroutine startup_pin_helper()
@@ -331,6 +330,7 @@ contains
         character(len=512) :: message
         logical :: found
 
+        call driver_remember_image()
         call get_command_argument(2, ready)
         call get_command_argument(3, release)
         call get_command_argument(4, state_dir)

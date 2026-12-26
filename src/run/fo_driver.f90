@@ -1,9 +1,10 @@
 module fo_driver
     !! Capture and retain the exact native fo image for one Gremlin session.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
     use fortstd_hash, only: sha256_file
-    use fo_fs, only: fs_stat
+    use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, &
+        STD_ERR_EXISTS, STD_ERR_IO
+    use fortstd_system
     implicit none
     private
 
@@ -16,51 +17,22 @@ module fo_driver
         integer(int64) :: size = 0_int64
     end type driver_pin_t
 
-    public :: driver_pin_current, driver_pin_existing
+    public :: driver_remember_image, driver_pin_current, driver_pin_existing
 
-    interface
-        integer(c_int) function c_driver_image_init() &
-                bind(C, name='fo_c_driver_image_init')
-            import :: c_int
-        end function c_driver_image_init
-
-        integer(c_int) function c_driver_stage_copy(root, path, cap) &
-                bind(C, name='fo_c_driver_stage_copy')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: cap
-        end function c_driver_stage_copy
-
-        integer(c_int) function c_driver_publish(root, stage, digest, path, cap) &
-                bind(C, name='fo_c_driver_publish')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), stage(*), digest(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), value :: cap
-        end function c_driver_publish
-
-        integer(c_int) function c_driver_remove_stage(root, stage) &
-                bind(C, name='fo_c_driver_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), stage(*)
-        end function c_driver_remove_stage
-
-        integer(c_int) function c_driver_validate_root(root) &
-                bind(C, name='fo_c_driver_validate_root')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-        end function c_driver_validate_root
-
-        integer(c_int) function c_driver_validate_pin(path, size) &
-                bind(C, name='fo_c_driver_validate_pin')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: size
-        end function c_driver_validate_pin
-    end interface
+    type(file_t), save :: image
+    logical, save :: image_is_open = .false.
 
 contains
+
+    subroutine driver_remember_image()
+        !! Opens the file this program runs from. A program calls this first: on
+        !! macOS the file cannot be found any more once its name leads to another.
+        type(status_t) :: status
+
+        if (image_is_open) return
+        call program_open_own(image, status)
+        image_is_open = status%ok()
+    end subroutine driver_remember_image
 
     subroutine driver_pin_current(session_state_dir, pin, ierr, message)
         character(len=*), intent(in) :: session_state_dir
@@ -68,106 +40,51 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(kind=c_char) :: c_stage(PATH_LEN + 1), c_final(PATH_LEN + 1)
-        character(len=PATH_LEN) :: root, stage_path, final_path
+        character(len=:), allocatable :: root, stage
         character(len=DRIVER_DIGEST_LEN) :: digest
-        integer(c_long_long) :: file_size, mtime_ns, pin_size
-        integer(c_int) :: native_status, publish_status
+        type(folder_t) :: folder
+        type(file_info_t) :: info
+        type(status_t) :: status, ending
         integer :: hash_status
-        logical :: stat_ok
 
         pin = driver_pin_t()
+        call driver_pin_root(session_state_dir, root, ierr, message)
+        if (ierr /= 0) return
         ierr = 1
-        message = ''
-        digest = ''
-        file_size = 0_c_long_long
-        pin_size = 0_c_long_long
-        call driver_pin_root(session_state_dir, root, hash_status, message)
-        if (hash_status /= 0) return
-
-        native_status = c_driver_image_init()
-        if (native_status /= 0) then
+        call driver_remember_image()
+        if (.not. image_is_open) then
             message = 'cannot identify the native running fo image'
             return
         end if
-        c_stage = c_null_char
-        native_status = c_driver_stage_copy(trim(root)//c_null_char, c_stage, &
-            int(size(c_stage), c_int))
-        if (native_status /= 0) then
-            message = 'cannot stage the native running fo image'// &
-                ' in the session pin directory'
-            return
-        end if
-        stage_path = c_text(c_stage)
-
-        call sha256_file(trim(stage_path), digest, hash_status)
-        if (hash_status /= 0) then
-            native_status = c_driver_remove_stage(trim(root)//c_null_char, &
-                trim(stage_path)//c_null_char)
-            message = 'cannot hash the staged native fo image'
-            return
-        end if
-        if (.not. valid_digest(digest)) then
-            native_status = c_driver_remove_stage(trim(root)//c_null_char, &
-                trim(stage_path)//c_null_char)
-            message = 'staged native fo image returned an invalid SHA-256 digest'
-            return
-        end if
-        call fs_stat(trim(stage_path), mtime_ns, file_size, stat_ok)
-        if (.not. stat_ok .or. file_size <= 0_c_long_long) then
-            native_status = c_driver_remove_stage(trim(root)//c_null_char, &
-                trim(stage_path)//c_null_char)
-            message = 'cannot stat the staged native fo image'
+        call folder_create(root, status, permissions=int(o'700'))
+        if (status%ok() .or. status%code == STD_ERR_EXISTS) &
+            call open_private_root(root, folder, status)
+        if (.not. status%ok()) then
+            message = 'fo driver pin directory: '//status%message
             return
         end if
 
-        c_final = c_null_char
-        publish_status = c_driver_publish(trim(root)//c_null_char, &
-            trim(stage_path)//c_null_char, trim(digest)//c_null_char, c_final, &
-            int(size(c_final), c_int))
-        if (publish_status < 0) then
-            native_status = c_driver_remove_stage(trim(root)//c_null_char, &
-                trim(stage_path)//c_null_char)
-            message = 'cannot publish the immutable session fo driver pin'
+        call stage_image(folder, stage, status)
+        if (.not. status%ok()) then
+            call folder_close(folder, ending)
+            message = 'cannot stage the native running fo image: '//status%message
             return
         end if
-        final_path = c_text(c_final)
-        if (publish_status == 1) then
-            native_status = c_driver_remove_stage(trim(root)//c_null_char, &
-                trim(stage_path)//c_null_char)
-            if (native_status /= 0) then
-                message = 'cannot remove the duplicate staged fo driver pin'
-                return
-            end if
-        end if
-        if (len_trim(final_path) == 0) then
-            message = 'native fo driver pin publication returned no path'
+        call file_info(stage, info, status, folder, follow=.false.)
+        call sha256_file(root//'/'//stage, digest, hash_status)
+        if (hash_status /= 0) status = status_fail(STD_ERR_IO, 'hash '//stage)
+        if (status%ok()) call name_rename(stage, digest, status, folder, folder, &
+            replace=.false.)
+        if (.not. status%ok()) call file_remove(stage, ending, folder)
+        ! an earlier start of the same image has made the same pin
+        if (status%code == STD_ERR_EXISTS) status = ending
+        if (status%ok()) call folder_sync(root, status)
+        call folder_close(folder, ending)
+        if (.not. status%ok()) then
+            message = 'cannot pin the running fo image: '//status%message
             return
         end if
-
-        native_status = c_driver_validate_pin(trim(final_path)//c_null_char, pin_size)
-        if (native_status /= 0) then
-            message = 'published fo driver pin is not an owned read-only executable'
-            return
-        end if
-        if (pin_size /= file_size) then
-            message = 'published fo driver pin is not an owned read-only executable'
-            return
-        end if
-        pin%digest = ''
-        call sha256_file(trim(final_path), pin%digest, hash_status)
-        if (hash_status /= 0) then
-            message = 'published fo driver pin cannot be hashed'
-            return
-        end if
-        if (pin%digest /= digest) then
-            message = 'published fo driver pin failed SHA-256 validation'
-            pin = driver_pin_t()
-            return
-        end if
-        pin%path = trim(final_path)
-        pin%size = int(pin_size, int64)
-        ierr = 0
+        call driver_pin_existing(session_state_dir, digest, info%size, pin, ierr, message)
     end subroutine driver_pin_current
 
     subroutine driver_pin_existing(session_state_dir, digest, expected_size, &
@@ -178,40 +95,33 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(len=PATH_LEN) :: root, pin_path
+        character(len=:), allocatable :: root, path
         character(len=DRIVER_DIGEST_LEN) :: actual_digest
-        integer(c_long_long) :: actual_size
-        integer :: root_status, hash_status
-        integer(c_int) :: native_status
+        type(folder_t) :: folder
+        type(status_t) :: status, closing
+        integer :: hash_status
 
         pin = driver_pin_t()
+        call driver_pin_root(session_state_dir, root, ierr, message)
+        if (ierr /= 0) return
         ierr = 1
-        message = ''
-        actual_size = 0_c_long_long
-        actual_digest = ''
-        call driver_pin_root(session_state_dir, root, root_status, message)
-        if (root_status /= 0) return
         if (.not. valid_digest(digest) .or. expected_size <= 0_int64) then
             message = 'stored fo driver identity is incomplete'
             return
         end if
-        native_status = c_driver_validate_root(trim(root)//c_null_char)
-        if (native_status /= 0) then
+        call open_private_root(root, folder, status)
+        if (.not. status%ok()) then
             message = 'stored fo driver pin directory is missing or not owned'
             return
         end if
-        pin_path = trim(root)//'/'//trim(digest)
-        native_status = c_driver_validate_pin(trim(pin_path)//c_null_char, actual_size)
-        if (native_status /= 0) then
-            message = 'stored fo driver pin is missing or has changed permissions'
-            return
-        end if
-        if (int(actual_size, int64) /= expected_size) then
+        call folder_close(folder, closing)
+        path = root//'/'//trim(digest)
+        if (.not. is_pin(path, expected_size)) then
             message = 'stored fo driver pin is missing or has changed permissions'// &
                 ' or size'
             return
         end if
-        call sha256_file(trim(pin_path), actual_digest, hash_status)
+        call sha256_file(path, actual_digest, hash_status)
         if (hash_status /= 0) then
             message = 'stored fo driver pin cannot be hashed'
             return
@@ -220,55 +130,92 @@ contains
             message = 'stored fo driver pin failed SHA-256 validation'
             return
         end if
-        pin%path = trim(pin_path)
+        pin%path = path
         pin%digest = actual_digest
-        pin%size = int(actual_size, int64)
+        pin%size = expected_size
         ierr = 0
     end subroutine driver_pin_existing
 
+    subroutine open_private_root(root, folder, status)
+        !! Only a folder that nobody else can use holds programs fo starts.
+        character(len=*), intent(in) :: root
+        type(folder_t), intent(out) :: folder
+        type(status_t), intent(out) :: status
+        type(status_t) :: closing
+
+        call folder_open(folder, root, status, follow=.false.)
+        if (.not. status%ok()) return
+        if (file_is_own(root, alone=.true.)) return
+        call folder_close(folder, closing)
+        status = status_fail(STD_ERR_ARGUMENT, root//' is open to other users')
+    end subroutine open_private_root
+
+    subroutine stage_image(folder, stage, status)
+        !! A read-only copy of the running image under a new name in `folder`.
+        type(folder_t), intent(in) :: folder
+        character(len=:), allocatable, intent(out) :: stage
+        type(status_t), intent(out) :: status
+
+        character(len=:), allocatable :: buffer
+        type(file_t) :: file
+        type(status_t) :: ending
+        integer(int64) :: at, got
+
+        call random_name(stage, status)
+        stage = '.stage-'//stage
+        if (.not. status%ok()) return
+        call file_open(file, stage, OPEN_WRITE, status, MUST_CREATE, int(o'600'), folder)
+        if (.not. status%ok()) return
+        allocate (character(len=131072) :: buffer)
+        at = 0
+        do
+            call file_read_at(image, at, buffer, len(buffer, int64), got, status)
+            if (.not. status%ok() .or. got == 0) exit
+            call file_write_at(file, at, buffer, got, status)
+            if (.not. status%ok()) exit
+            at = at + got
+        end do
+        if (status%ok()) call file_set_permissions(stage, int(o'555'), status, folder)
+        if (status%ok()) call file_sync(file, status)
+        call file_close(file, ending)
+        if (status%ok()) status = ending
+        if (.not. status%ok()) call file_remove(stage, ending, folder)
+    end subroutine stage_image
+
+    logical function is_pin(path, size)
+        !! Whether this is the user's own program of that size that nobody can write.
+        character(len=*), intent(in) :: path
+        integer(int64), intent(in) :: size
+        type(file_info_t) :: info
+        type(status_t) :: status
+
+        call file_info(path, info, status, follow=.false.)
+        is_pin = status%ok() .and. info%kind == KIND_FILE .and. info%size == size .and. &
+            iand(info%permissions, int(o'222')) == 0
+        if (is_pin) is_pin = file_is_own(path)
+        if (is_pin) is_pin = file_is_program(path)
+    end function is_pin
+
     subroutine driver_pin_root(session_state_dir, root, ierr, message)
         character(len=*), intent(in) :: session_state_dir
-        character(len=*), intent(out) :: root
+        character(len=:), allocatable, intent(out) :: root
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        root = ''
-        ierr = 1
-        message = ''
-        if (len_trim(session_state_dir) == 0 .or. &
-            index(session_state_dir, achar(0)) /= 0 .or. &
-            len_trim(session_state_dir) + len('/driver-pins') >= len(root)) then
-            message = 'Gremlin session path cannot hold its fo driver pin directory'
-            return
-        end if
         root = trim(session_state_dir)//'/driver-pins'
         ierr = 0
+        message = ''
+        if (len_trim(session_state_dir) > 0 .and. index(root, achar(0)) == 0 .and. &
+            len(root) + 1 + DRIVER_DIGEST_LEN <= PATH_LEN) return
+        ierr = 1
+        message = 'Gremlin session path cannot hold its fo driver pin directory'
     end subroutine driver_pin_root
 
-    function c_text(buffer) result(text)
-        character(kind=c_char), intent(in) :: buffer(:)
-        character(len=PATH_LEN) :: text
-        integer :: i
-
-        text = ''
-        do i = 1, min(size(buffer), len(text))
-            if (buffer(i) == c_null_char) exit
-            text(i:i) = buffer(i)
-        end do
-    end function c_text
-
-    logical function valid_digest(digest)
+    pure logical function valid_digest(digest)
         character(len=*), intent(in) :: digest
-        integer :: i, value
 
-        valid_digest = .false.
-        if (len_trim(digest) /= DRIVER_DIGEST_LEN) return
-        do i = 1, DRIVER_DIGEST_LEN
-            value = iachar(digest(i:i))
-            if (.not. ((value >= iachar('0') .and. value <= iachar('9')) .or. &
-                (value >= iachar('a') .and. value <= iachar('f')))) return
-        end do
-        valid_digest = .true.
+        valid_digest = len_trim(digest) == DRIVER_DIGEST_LEN .and. &
+            verify(trim(digest), '0123456789abcdef') == 0
     end function valid_digest
 
 end module fo_driver
