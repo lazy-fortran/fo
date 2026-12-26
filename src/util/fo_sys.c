@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -337,6 +338,48 @@ int fo_sys_process_start_text(pid_t pid, char *out, size_t cap) {
     if (!alive) return ESRCH;
     return fo_sys_identity_text(start, out, cap);
 #endif
+}
+
+/* Return 1 if a process with this pid exists, 0 otherwise (kill -0). */
+int fo_c_pid_alive(int pid) {
+    if (pid <= 0) return 0;
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD status = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return status == WAIT_TIMEOUT;
+#else
+    if (kill((pid_t)pid, 0) == 0) {
+        /* A zombie held by an unreaping parent has exited. */
+        int alive = 1;
+        if (fo_sys_process_info((pid_t)pid, NULL, NULL, NULL, NULL, &alive) == 0)
+            return alive;
+        return 1;
+    }
+    return (errno == EPERM) ? 1 : 0;
+#endif
+}
+
+/* The Fortran versions return the number of the system error, callers here read
+   errno. */
+static int with_errno(int number) {
+    if (number == 0) return 0;
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    (void)fx_win32_errno((DWORD)number);
+#else
+    errno = number;
+#endif
+    return -1;
+}
+int fo_c_rm_rf(const char *path) {
+    extern int fo_f_remove_tree(const char *);
+    return path == NULL || path[0] == '\0' ? 0 : with_errno(fo_f_remove_tree(path));
+}
+int fo_c_mkdir_p(const char *path) {
+    extern int fo_f_make_dir(const char *);
+    if (path == NULL || path[0] == '\0') { errno = EINVAL; return -1; }
+    return with_errno(fo_f_make_dir(path));
 }
 
 /* GCC's Darwin native CPU selection uses the CPU family. Keep the type,

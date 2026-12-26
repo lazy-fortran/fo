@@ -26,7 +26,7 @@ module fo_generation_manifest
         safe_relative_path
     use fo_stat_memo, only: memo_hash_file
     use fo_process, only: process_detect_nproc
-    use fo_fs, only: fs_make_dir
+    use fo_fs, only: fs_make_dir, fs_stat_key
     use fo_util, only: make_tmpfile, delete_tmpfile, int_text
     use fo_reserve, only: reserve
     implicit none
@@ -70,13 +70,6 @@ module fo_generation_manifest
     integer, save :: cloned_blobs = 0, copied_blobs = 0
 
     interface
-        integer(c_int) function content_stat(path, mt, ct, sz, dev, ino) &
-                bind(C, name='fo_c_stat_change_fingerprint')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: mt, ct, sz, dev, ino
-        end function content_stat
-
         integer(c_int) function copy_verified_blob(source, destination, key, &
                 mode, cloned) bind(C, name='fo_c_generation_copy_verified_blob')
             import :: c_char, c_int, c_long_long
@@ -1019,7 +1012,7 @@ contains
 
         ierr = 1
         source = immutable_store_blob_path(store, digest)
-        if (content_stat(source//c_null_char, file%key(4), file%key(5), &
+        if (fs_stat_key(source, file%key(4), file%key(5), &
             file%key(3), file%key(1), file%key(2)) /= 0) return
         call memo_hash_file(source, actual, ierr)
         if (ierr /= 0) return

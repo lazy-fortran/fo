@@ -6,6 +6,7 @@ module fo_stat_memo
     !! The memo lives under the shared cache root so it survives a project-scoped
     !! `fo clean` and is reused across builds. Access is guarded by a named
     !! critical so the parallel link loop can hash program objects safely.
+    use fo_fs, only: fs_stat_key
     use fortstd_hash, only: sha256_file, fnv1a_string
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
         c_size_t, c_intptr_t
@@ -45,16 +46,6 @@ module fo_stat_memo
             character(kind=c_char), intent(in) :: bytes(*)
             integer(c_size_t), value :: count
         end function fo_c_write
-    end interface
-
-    interface
-        integer(c_int) function fo_c_stat_change_fingerprint( &
-                path, mtime_ns, ctime_ns, size, device, inode) &
-                bind(C, name='fo_c_stat_change_fingerprint')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: mtime_ns, ctime_ns, size, device, inode
-        end function fo_c_stat_change_fingerprint
     end interface
 
     type :: memo_entry_t
@@ -113,8 +104,8 @@ contains
 
         !$omp critical (fo_stat_memo)
         if (.not. loaded) call load_impl()
-        stat_rc = fo_c_stat_change_fingerprint( &
-            trim(path)//c_null_char, mt, ct, sz, dev, ino)
+        stat_rc = fs_stat_key( &
+            trim(path), mt, ct, sz, dev, ino)
         if (stat_rc /= 0) then
             ierr = 1
             hash = ''
@@ -151,8 +142,8 @@ contains
         ! digest was computed. Publish only if the path still has this exact
         ! stable fingerprint, using a freshly located slot.
         !$omp critical (fo_stat_memo)
-        stat_rc = fo_c_stat_change_fingerprint( &
-            trim(path)//c_null_char, mt, ct, sz, dev, ino)
+        stat_rc = fs_stat_key( &
+            trim(path), mt, ct, sz, dev, ino)
         if (stat_rc == 0 .and. mt == stable_mt .and. ct == stable_ct .and. &
             sz == stable_size .and. dev == stable_dev .and. ino == stable_ino) then
             call put_entry(path, mt, ct, sz, dev, ino, hash)
@@ -190,8 +181,8 @@ contains
                 return
             end if
 
-            stat_rc = fo_c_stat_change_fingerprint( &
-                trim(path)//c_null_char, after_mtime, after_ctime, after_size, &
+            stat_rc = fs_stat_key( &
+                trim(path), after_mtime, after_ctime, after_size, &
                 after_device, after_inode)
             if (stat_rc /= 0) then
                 ierr = 1
@@ -311,8 +302,8 @@ contains
                         if (.not. allocated(table(i)%path)) cycle
                         ! An entry whose file is gone or changed can never hit
                         ! again; dropping it keeps the memo from growing.
-                        stat_rc = fo_c_stat_change_fingerprint( &
-                            table(i)%path//c_null_char, mt, ct, sz, dev, ino)
+                        stat_rc = fs_stat_key( &
+                            table(i)%path, mt, ct, sz, dev, ino)
                         if (stat_rc /= 0) cycle
                         if (mt /= table(i)%mtime .or. ct /= table(i)%ctime .or. &
                             sz /= table(i)%size .or. dev /= table(i)%device .or. &
