@@ -11,9 +11,10 @@ failure detection. The workspace master plan, when present, owns delivery order.
 
 fo reaches the operating system only through the [system interface](https://github.com/lazy-fortran/fortstd/blob/main/SYSTEM.md) of fortstd, on Linux, macOS and
 Windows. Watching, the environment, finding sources and all programs are done: programs of a crashed fo end by
-themselves, and a lane or a host slot is free only when they have ended. The records, leases and scratch folders of
-Gremlin are Fortran as well. The remaining C sources go in this order: Gremlin generations, the pinned driver,
-`fo_sys.c`. Each step passes the affected tests on Linux and macOS, and an
+themselves, and a lane or a host slot is free only when they have ended. All of Gremlin is Fortran, and
+`fo_input_tree` alone decides what a frozen copy of a project contains. The last C source is the pinned driver
+(`fo_driver.c`). Then the Windows test support, which still calls removed C functions of fo, moves to fortstd (#139,
+#142). Each step passes the affected tests on Linux and macOS, and an
 unchanged `fo test` does not become slower ([plan](https://github.com/lazy-fortran/fortstd/blob/main/PLAN.md#d5-system-interface)).
 
 ## Safe Fortran profile (2026-12-20)

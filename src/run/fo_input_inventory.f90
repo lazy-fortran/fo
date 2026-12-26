@@ -1,7 +1,6 @@
 module fo_input_inventory
     !! Canonical, typed declaration of files and roots that can affect an fo run.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
-        c_long_long
+    use, intrinsic :: iso_c_binding, only: c_long_long
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_stat_memo, only: memo_hash_file
@@ -20,6 +19,10 @@ module fo_input_inventory
     use fo_external_inputs, only: external_requests_t, external_requests_add, &
         external_inputs_resolve, external_include_flag
     use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
+    use fo_input_tree, only: input_tree_t, tree_list, missing_folder, TREE_FOLDER, &
+        TREE_PROJECT, TREE_CMAKE, TREE_PART, TREE_SYSTEM
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_info_t, file_info, KIND_FILE, KIND_FOLDER, KIND_LINK
     use fo_reserve, only: reserve, grown_size
     implicit none
     private
@@ -89,34 +92,6 @@ module fo_input_inventory
     public :: input_inventory_rediscover
     public :: alias_root, hex_value, safe_relative_path
 
-    interface
-        integer(c_int) function c_project_path_state(root, relative) &
-                bind(C, name='fo_c_generation_project_path_state')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), relative(*)
-        end function c_project_path_state
-
-        integer(c_int) function c_input_mode(path, sdk_headers, mode) &
-                bind(C, name='fo_c_generation_input_mode')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: sdk_headers
-            integer(c_int), intent(out) :: mode
-        end function c_input_mode
-
-        integer(c_int) function c_list_input_tree(root, manifest, &
-                exclude_root_outputs) bind(C, name='fo_c_generation_list_input_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), manifest(*)
-            integer(c_int), value :: exclude_root_outputs
-        end function c_list_input_tree
-        integer(c_int) function c_list_cmake_input_tree(root, manifest, excluded) &
-                bind(C, name='fo_c_generation_list_cmake_input_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), manifest(*), excluded(*)
-        end function c_list_cmake_input_tree
-    end interface
-
 contains
 
     logical function input_inventory_cmake_missing_include(project, path) &
@@ -129,6 +104,7 @@ contains
     integer function cmake_include_state(project, path) result(state)
         character(len=*), intent(in) :: project, path
         character(len=:), allocatable :: relative
+        logical :: missing, known
 
         state = -1
         if (index(path, trim(project)//'/') /= 1) return
@@ -138,8 +114,8 @@ contains
         ! scan. An omitted environment/cache subtree still needs declaration.
         if (ignored_input_path(relative, .true., .true.)) return
         if (inside_cmake_output(project, relative)) return
-        state = int(c_project_path_state(trim(project)//c_null_char, &
-            relative//c_null_char))
+        missing = missing_folder(trim(project), relative, known)
+        if (known) state = merge(1, 0, missing)
     end function cmake_include_state
 
     subroutine input_inventory_cmake_include_search(inventory, path, ierr, message)
@@ -1821,83 +1797,55 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
 
-        character(len=PATH_LEN) :: manifest, line, relative, target, file_path
+        character(len=PATH_LEN) :: relative, target, file_path
         character(len=PATH_LEN) :: symlink_parts(1)
         character(len=HASH_LEN) :: hash
-        integer :: rc, unit, ios, kind, decode_status
+        character(len=:), allocatable :: root, except
+        integer :: i, rule, kind, hash_status
         type(input_entry_t) :: entry
-        character(kind=c_char, len=:), allocatable :: c_root, c_manifest
-        logical :: whole_root_scan
+        type(input_tree_t) :: tree
+        type(file_info_t) :: info
+        type(status_t) :: status
+        logical :: whole_root_scan, system_headers
         logical, intent(in), optional :: cmake_scan, skip_hidden_caches, sdk_headers
         character(len=*), intent(in), optional :: excluded_directory
-        character(kind=c_char, len=:), allocatable :: c_excluded
-        integer(c_int) :: exclude_root_outputs, follow_sdk, file_mode
 
         ierr = 1
         message = ''
-        call make_tmpfile('fo-input-inventory', manifest)
         whole_root_scan = len_trim(prefix) == 0 .or. trim(prefix) == '.'
-        if (whole_root_scan) then
-            c_root = trim(physical_root)//c_null_char
-            exclude_root_outputs = 1_c_int
-        else
-            c_root = trim(physical_root)//'/'//trim(prefix)//c_null_char
-            exclude_root_outputs = 0_c_int
-        end if
+        root = trim(physical_root)
+        if (.not. whole_root_scan) root = root//'/'//trim(prefix)
+        rule = merge(TREE_PROJECT, TREE_FOLDER, whole_root_scan)
         if (present(skip_hidden_caches)) then
-            if (skip_hidden_caches .and. .not. whole_root_scan) &
-                exclude_root_outputs = 3_c_int
+            if (skip_hidden_caches .and. .not. whole_root_scan) rule = TREE_PART
         end if
         if (present(cmake_scan)) then
-            if (cmake_scan .and. whole_root_scan) exclude_root_outputs = 2_c_int
+            if (cmake_scan .and. whole_root_scan) rule = TREE_CMAKE
         end if
-        if (present(sdk_headers)) then
-            if (sdk_headers) exclude_root_outputs = 4_c_int
-        end if
-        c_manifest = trim(manifest)//c_null_char
+        system_headers = .false.
+        if (present(sdk_headers)) system_headers = sdk_headers
+        if (system_headers) rule = TREE_SYSTEM
+        except = ''
         if (present(excluded_directory)) then
-            c_excluded = trim(excluded_directory)//c_null_char
-            rc = c_list_cmake_input_tree(c_root, c_manifest, c_excluded)
-        else
-            rc = c_list_input_tree(c_root, c_manifest, exclude_root_outputs)
+            rule = TREE_CMAKE
+            except = trim(excluded_directory)
         end if
-        if (rc /= 0) then
-            call delete_tmpfile(trim(manifest))
+        call tree_list(root, rule, tree, ierr, except)
+        if (ierr /= 0) then
+            ierr = 1
             message = 'cannot enumerate declared input root: '//trim(alias)
             return
         end if
-        open (newunit=unit, file=trim(manifest), status='old', action='read', &
-            iostat=ios)
-        if (ios /= 0) then
-            call delete_tmpfile(trim(manifest))
-            message = 'cannot read input-root enumeration: '//trim(alias)
-            return
-        end if
-        ierr = 0
-        do
-            read (unit, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            if (len_trim(line) < 7) cycle
-            kind = 0
-            select case (line(1:1))
-            case ('F')
+        do i = 1, tree%paths%n
+            relative = tree%paths%items(i)%s
+            select case (tree%kinds(i))
+            case (KIND_FILE)
                 kind = INPUT_FILE
-                relative = trim(line(7:))
-            case ('D')
+            case (KIND_FOLDER)
                 kind = INPUT_DIRECTORY
-                relative = trim(line(7:))
-            case ('L')
-                call decode_link_record(line, relative, target, decode_status)
-                if (decode_status /= 0) then
-                    ierr = 1
-                    message = 'malformed symlink record from input enumerator'
-                    exit
-                end if
+            case (KIND_LINK)
                 kind = INPUT_SYMLINK
-            case default
-                ierr = 1
-                message = 'unknown record from input enumerator'
-                exit
+                target = tree%targets%items(i)%s
             end select
             if (.not. whole_root_scan) then
                 relative = trim(prefix)//'/'//trim(relative)
@@ -1926,22 +1874,16 @@ contains
                 entry%mode = 0
             case (INPUT_FILE)
                 file_path = trim(physical_root)//'/'//trim(relative)
-                follow_sdk = 0_c_int
-                if (present(sdk_headers)) then
-                    if (sdk_headers) follow_sdk = 1_c_int
-                end if
-                decode_status = c_input_mode(trim(file_path)//c_null_char, &
-                    follow_sdk, file_mode)
-                if (decode_status /= 0) then
+                call file_info(trim(file_path), info, status, follow=system_headers)
+                if (.not. status%ok() .or. info%kind /= KIND_FILE) then
                     ierr = 1
                     message = 'input file changed during enumeration: '// &
                         trim(alias)//':'//trim(relative)
                     exit
                 end if
-                entry%mode = int(file_mode)
-                entry%mode = iand(entry%mode, 511)
-                call memo_hash_file(trim(file_path), hash, decode_status)
-                if (decode_status /= IMMUTABLE_OK .or. &
+                entry%mode = iand(info%permissions, int(o'777'))
+                call memo_hash_file(trim(file_path), hash, hash_status)
+                if (hash_status /= IMMUTABLE_OK .or. &
                     len_trim(hash) /= HASH_LEN) then
                     ierr = 1
                     message = 'cannot hash enumerated input: '//trim(relative)
@@ -1964,44 +1906,7 @@ contains
             call append_entry(inventory, entry, ierr, message)
             if (ierr /= 0) exit
         end do
-        close (unit)
-        call delete_tmpfile(trim(manifest))
-        if (ios > 0) then
-            ierr = 1
-            message = 'failed while reading input-root enumeration'
-        end if
     end subroutine scan_tree
-
-    subroutine decode_link_record(line, relative, target, ierr)
-        character(len=*), intent(in) :: line
-        character(len=*), intent(out) :: relative, target
-        integer, intent(out) :: ierr
-        integer :: path_length, target_length, ios, start, i, hi, lo
-
-        relative = ''
-        target = ''
-        ierr = 1
-        if (len_trim(line) < 28) return
-        read (line(7:14), '(i8)', iostat=ios) path_length
-        if (ios /= 0) return
-        read (line(16:23), '(i8)', iostat=ios) target_length
-        if (ios /= 0) return
-        if (path_length < 1 .or. target_length < 1) return
-        if (path_length > len(relative) .or. &
-            target_length > len(target)) return
-        start = 25
-        if (start - 1 + path_length + 2 * target_length /= len_trim(line)) return
-        relative = line(start:start + path_length - 1)
-        do i = 1, target_length
-            hi = hex_value(line(start + path_length + 2 * i - 2:start + &
-                path_length + 2 * i - 2))
-            lo = hex_value(line(start + path_length + 2 * i - 1:start + &
-                path_length + 2 * i - 1))
-            if (hi < 0 .or. lo < 0) return
-            target(i:i) = achar(16 * hi + lo)
-        end do
-        ierr = 0
-    end subroutine decode_link_record
 
     logical function safe_relative_path(path, allow_dot)
         character(len=*), intent(in) :: path

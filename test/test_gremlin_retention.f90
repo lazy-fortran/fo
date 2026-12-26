@@ -5,7 +5,7 @@ program test_gremlin_retention
     use fo_execution_scratch, only: scratch_create
     use fo_util, only: temporary_root, int_text
     use fo_cache, only: HASH_LEN, cache_file_digest
-    use fo_fs, only: fs_make_dir, fs_write_text
+    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_write_text
     use fo_input_inventory, only: input_inventory_t, input_declaration_t, &
         input_inventory_discover
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
@@ -20,11 +20,6 @@ program test_gremlin_retention
     implicit none
 
     interface
-        integer(c_int) function remove_tree(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function remove_tree
         integer(c_int) function c_setenv(name, value, overwrite) &
                 bind(C, name='setenv')
             import :: c_char, c_int
@@ -48,7 +43,7 @@ program test_gremlin_retention
     project = trim(root)//'/project'
     cache = trim(root)//'/cache'
     driver = trim(root)//'/driver-image'
-    ierr = remove_tree(trim(root)//c_null_char)
+    call fs_remove_tree(trim(root), ierr)
     call fs_make_dir(trim(project)//'/src')
     ierr = c_setenv('FO_CACHE_DIR'//c_null_char, trim(cache)//c_null_char, 1_c_int)
     call fs_write_text(trim(project)//'/fpm.toml', 'name = "retain"')

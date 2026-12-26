@@ -2,8 +2,9 @@ program test_gremlin_warm_generation
     !! A warm generation after a one-file edit must write O(changed file) bytes,
     !! not O(tree): unchanged inputs are neither re-copied for capture nor
     !! re-written for the bundle or the build view.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long, c_null_char
-    use, intrinsic :: iso_fortran_env, only: error_unit
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use, intrinsic :: iso_fortran_env, only: error_unit, int64
+    use fo_input_tree, only: tree_copy_cost
     use fo_util, only: temporary_root, int_text
     use fo_cache, only: HASH_LEN, cache_file_digest
     use fo_fs, only: fs_make_dir, fs_write_text
@@ -21,21 +22,6 @@ program test_gremlin_warm_generation
     integer, parameter :: FILE_COUNT = 200, PAYLOAD_LEN = 4000
 
     interface
-        integer(c_long) function copy_bytes(reset) &
-                bind(C, name='fo_c_generation_copy_bytes')
-            import :: c_int, c_long
-            integer(c_int), value :: reset
-        end function copy_bytes
-        integer(c_long) function clone_count(reset) &
-                bind(C, name='fo_c_generation_clone_count')
-            import :: c_int, c_long
-            integer(c_int), value :: reset
-        end function clone_count
-        integer(c_int) function remove_tree(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function remove_tree
         integer(c_int) function c_setenv(name, value, overwrite) &
                 bind(C, name='setenv')
             import :: c_char, c_int
@@ -49,7 +35,8 @@ program test_gremlin_warm_generation
     character(len=PAYLOAD_LEN) :: payload
     integer(kind(1_8)) :: driver_size
     integer :: ierr, i, cloned, copied
-    integer(c_long) :: bytes, clones
+    integer(int64) :: bytes
+    integer :: clones
     type(input_declaration_t) :: declarations(0)
     type(input_inventory_t) :: inventory
     type(generation_context_t) :: context
@@ -61,7 +48,7 @@ program test_gremlin_warm_generation
     project = trim(root)//'/project'
     cache = trim(root)//'/cache'
     driver = trim(root)//'/driver-image'
-    ierr = remove_tree(trim(root)//c_null_char)
+    call tree_remove(trim(root))
     call fs_make_dir(trim(project)//'/src')
     ierr = c_setenv('FO_CACHE_DIR'//c_null_char, trim(cache)//c_null_char, 1_c_int)
     call require(ierr == 0, 'isolated Fx cache is configured')
@@ -85,12 +72,11 @@ program test_gremlin_warm_generation
     call generation_capture(trim(project), trim(cache), context, first, ierr, &
         message)
     call require(ierr == 0, 'cold generation capture: '//trim(message))
-    bytes = copy_bytes(1_c_int)
-    clones = clone_count(1_c_int)
+    call tree_copy_cost(.true., bytes, clones)
     call generation_manifest_materialize_stats(.true., cloned, copied)
     ! The Fx store ingests the payload outside these counters; the bundle
     ! then clones each blob or, without clone support, byte-copies it.
-    call require(bytes >= int(FILE_COUNT, c_long) * PAYLOAD_LEN / 2_c_long .or. &
+    call require(bytes >= int(FILE_COUNT, int64) * PAYLOAD_LEN / 2_int64 .or. &
         cloned + copied >= FILE_COUNT, 'cold capture pays for the tree once')
 
     call fs_write_text(file_path(7), unique_payload(7, 'b'))
@@ -100,13 +86,13 @@ program test_gremlin_warm_generation
     call require(ierr == 0, 'warm generation capture: '//trim(message))
     call require(trim(second%identity) /= trim(first%identity), &
         'edit produces a new generation')
-    bytes = copy_bytes(1_c_int)
+    call tree_copy_cost(.true., bytes, clones)
     call generation_manifest_materialize_stats(.true., cloned, copied)
     write (*, '(a,i0,a,i0,a,i0)') 'warm capture copied bytes=', bytes, &
         ' cloned blobs=', cloned, ' copied blobs=', copied
     ! Without block clones the counter also holds the bundle's byte copy of
     ! each blob, at most one payload each.
-    call require(bytes <= 2_c_long * PAYLOAD_LEN + int(copied, c_long) * PAYLOAD_LEN, &
+    call require(bytes <= 2_int64 * PAYLOAD_LEN + int(copied, int64) * PAYLOAD_LEN, &
         'warm capture copies at most the changed file for payload capture')
     ! Whatever the filesystem offers, the bundle must not be re-copied more
     ! than the clone-incapable fallback allows; when clone works it is free.
@@ -114,21 +100,19 @@ program test_gremlin_warm_generation
     if (clone_capable) call require(copied == 0, &
         'warm bundle materialization clones every blob')
 
-    clones = clone_count(1_c_int)
-    bytes = copy_bytes(1_c_int)
+    call tree_copy_cost(.true., bytes, clones)
     call execution_view_create(trim(root)//'/views', second%identity, &
         'warm-owner', 'case', second%input_inventory, .true., .true., view, &
         ierr, message, candidate_bundle_root=trim(second%root)//'/bundle')
     call require(ierr == 0, 'build view over the warm bundle: '//trim(message))
-    bytes = copy_bytes(1_c_int)
-    clones = clone_count(1_c_int)
+    call tree_copy_cost(.true., bytes, clones)
     write (*, '(a,i0,a,i0)') 'build view copied bytes=', bytes, &
         ' cloned files=', clones
     if (clone_capable) then
-        call require(bytes == 0_c_long .and. clones >= int(FILE_COUNT, c_long), &
+        call require(bytes == 0_int64 .and. clones >= FILE_COUNT, &
             'build view shares blocks with the frozen bundle')
     else
-        call require(bytes >= int(FILE_COUNT, c_long) * PAYLOAD_LEN / 2_c_long, &
+        call require(bytes >= int(FILE_COUNT, int64) * PAYLOAD_LEN / 2_int64, &
             'filesystem without clone support falls back to byte copy')
     end if
     call require(file_has(trim(view%cwd)//'/src/f007.f90', 'b'), &

@@ -2,7 +2,7 @@ program test_gremlin_process_boundary_slow
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: real64
     use fo_gremlin_paths, only: process_is
-    use fo_fs, only: fs_make_dir, fs_sleep_ms
+    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_sleep_ms
     use fo_test_cli, only: resolve_driver
     use fo_util, only: wall_time_seconds
     use fo_process, only: process_getpid
@@ -25,11 +25,6 @@ program test_gremlin_process_boundary_slow
             import :: c_int
             integer(c_int), value :: pid, signal_number
         end function c_kill
-        integer(c_int) function c_remove_frozen_tree(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function c_remove_frozen_tree
     end interface
 
     character(:), allocatable :: scratch, root, project, state_dir, cache_dir
@@ -165,7 +160,7 @@ program test_gremlin_process_boundary_slow
     call stop_sentinel(sentinel_pid)
     call assert_true(.not. process_alive(sentinel_pid), 'sentinel cleanup is complete')
     if (allocated(scratch)) then
-        rc = c_remove_frozen_tree(trim(scratch)//c_null_char)
+        call fs_remove_tree(trim(scratch), rc)
         call assert_equal_integer(rc, 0, &
             'removes the isolated frozen project, state, and cache tree')
     end if

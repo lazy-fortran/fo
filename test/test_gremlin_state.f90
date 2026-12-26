@@ -1,4 +1,5 @@
 program test_gremlin_state
+    use fo_input_tree, only: input_tree_t, tree_list, TREE_SOURCES
     use fo_util, only: temporary_root
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64, output_unit
@@ -19,11 +20,6 @@ program test_gremlin_state
     implicit none
 
     interface
-        integer(c_int) function fo_c_generation_list_tree(root, manifest) &
-                bind(C, name='fo_c_generation_list_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), manifest(*)
-        end function fo_c_generation_list_tree
         integer(c_int) function c_setenv(name, value, overwrite) &
                 bind(C, name='setenv')
             import :: c_char, c_int
@@ -572,12 +568,13 @@ contains
 
     subroutine test_generation_pins(exe)
         character(len=*), intent(in) :: exe
-        character(len=1024) :: root, project, cache, source, manifest_before
-        character(len=1024) :: manifest_after, lease_ready
+        character(len=1024) :: root, project, cache, source
+        character(len=1024) :: lease_ready
         character(len=1024) :: lease_gate, lease_result
         character(len=256) :: message
         integer :: ierr, u, child_error, ios
-        integer(c_int) :: list_rc
+        integer :: list_rc
+        type(input_tree_t) :: before, after
         type(generation_context_t) :: context
         type(generation_t) :: generation
         type(input_declaration_t) :: declarations(0)
@@ -614,10 +611,7 @@ contains
             return
         end if
 
-        manifest_before = trim(root)//'/before.list'
-        manifest_after = trim(root)//'/after.list'
-        list_rc = fo_c_generation_list_tree(trim(generation%root)//c_null_char, &
-            trim(manifest_before)//c_null_char)
+        call tree_list(trim(generation%root), TREE_SOURCES, before, list_rc)
         call assert(list_rc == 0, 'immutable snapshot manifest is captured')
 
         call gremlin_generation_register_lease_at(trim(generation%root), &
@@ -652,10 +646,9 @@ contains
         call touch(trim(lease_gate))
         call wait_file(trim(lease_result)//'.released', 500)
 
-        list_rc = fo_c_generation_list_tree(trim(generation%root)//c_null_char, &
-            trim(manifest_after)//c_null_char)
+        call tree_list(trim(generation%root), TREE_SOURCES, after, list_rc)
         call assert(list_rc == 0, 'snapshot remains readable after state operations')
-        call assert(manifests_equal(trim(manifest_before), trim(manifest_after)), &
+        call assert(trees_equal(before, after), &
             'registration, pinning, leasing, and unpinning leave bundle unchanged')
 
         call gremlin_generation_prune_at(trim(generation%root), ierr, message)
@@ -792,32 +785,18 @@ contains
             trim(snapshot_root), trim(ready_file), trim(gate_file), trim(result_file)))
     end subroutine start_generation_lease_child
 
-    logical function manifests_equal(first, second)
-        character(len=*), intent(in) :: first, second
-        character(len=4096) :: line_first, line_second
-        integer :: unit_first, unit_second, ios_first, ios_second
+    logical function trees_equal(a, b)
+        type(input_tree_t), intent(in) :: a, b
+        integer :: i
 
-        manifests_equal = .false.
-        open (newunit=unit_first, file=first, status='old', iostat=ios_first)
-        if (ios_first /= 0) return
-        open (newunit=unit_second, file=second, status='old', iostat=ios_second)
-        if (ios_second /= 0) then
-            close (unit_first)
-            return
-        end if
-        do
-            read (unit_first, '(a)', iostat=ios_first) line_first
-            read (unit_second, '(a)', iostat=ios_second) line_second
-            if (ios_first /= ios_second) exit
-            if (ios_first /= 0) then
-                manifests_equal = ios_first < 0
-                exit
-            end if
-            if (line_first /= line_second) exit
+        trees_equal = a%paths%n == b%paths%n .and. a%paths%n > 0
+        do i = 1, a%paths%n
+            if (.not. trees_equal) return
+            trees_equal = a%kinds(i) == b%kinds(i) .and. &
+                a%paths%items(i)%s == b%paths%items(i)%s .and. &
+                a%targets%items(i)%s == b%targets%items(i)%s
         end do
-        close (unit_first)
-        close (unit_second)
-    end function manifests_equal
+    end function trees_equal
 
     subroutine session_child(lane_id, ready_file, gate_file, result_file, done_file, seen_file)
         character(len=*), intent(in) :: lane_id, ready_file, gate_file, result_file

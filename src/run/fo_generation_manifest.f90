@@ -1,7 +1,6 @@
 module fo_generation_manifest
     !! Compact, versioned Gremlin generation manifests over the shared Fx blob store.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
-        c_null_char
+    use, intrinsic :: iso_c_binding, only: c_int
     use, intrinsic :: iso_fortran_env, only: int64
     use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &
         immutable_tree_entry_t, IMMUTABLE_BLOB, &
@@ -26,7 +25,11 @@ module fo_generation_manifest
         safe_relative_path
     use fo_stat_memo, only: memo_hash_file
     use fo_process, only: process_detect_nproc
-    use fo_fs, only: fs_make_dir, fs_stat_key
+    use fo_fs, only: fs_make_dir
+    use fo_gremlin_paths, only: STATE_BUSY
+    use fo_input_tree, only: input_open, input_copy_unchanged, input_link
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_t, file_info_t, file_info, file_close
     use fo_util, only: make_tmpfile, delete_tmpfile, int_text
     use fo_reserve, only: reserve
     implicit none
@@ -34,7 +37,6 @@ module fo_generation_manifest
 
     integer, parameter :: PATH_LEN = 4096
     integer, parameter :: MANIFEST_VERSION = 2
-    integer, parameter :: COPY_SOURCE_CHANGED = 1
     character(len=*), parameter :: HEADER = 'fo-generation-manifest'
 
     type :: materialized_entry_t
@@ -44,8 +46,9 @@ module fo_generation_manifest
 
     type :: blob_copy_t
         character(len=:), allocatable :: source, destination
-        integer(c_long_long) :: key(5)
-        integer(c_int) :: mode, cloned, status
+        type(file_info_t) :: info       ! of the source when its digest was checked
+        logical :: executable = .false., shared = .false.
+        integer :: status = 0
     end type blob_copy_t
 
     type, public :: generation_manifest_metadata_t
@@ -68,38 +71,6 @@ module fo_generation_manifest
 
     ! Bundle blobs shared by block clone versus byte-copied since the last reset.
     integer, save :: cloned_blobs = 0, copied_blobs = 0
-
-    interface
-        integer(c_int) function copy_verified_blob(source, destination, key, &
-                mode, cloned) bind(C, name='fo_c_generation_copy_verified_blob')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: source(*), destination(*)
-            integer(c_long_long), intent(in) :: key(5)
-            integer(c_int), value :: mode
-            integer(c_int), intent(out) :: cloned
-        end function copy_verified_blob
-
-        integer(c_int) function fo_c_generation_create_link(path, target, relative) &
-                bind(C, name='fo_c_generation_create_link')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*), target(*), relative(*)
-        end function fo_c_generation_create_link
-
-        integer(c_int) function fo_c_generation_open_input(root, relative, &
-                expected_device, expected_inode, sdk_headers) &
-                bind(C, name='fo_c_generation_open_input')
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: root(*), relative(*)
-            integer(c_long_long), value :: expected_device, expected_inode
-            integer(c_int), value :: sdk_headers
-        end function fo_c_generation_open_input
-
-        integer(c_int) function fo_c_generation_close_fd(fd) &
-                bind(C, name='fo_c_generation_close_fd')
-            import :: c_int
-            integer(c_int), value :: fd
-        end function fo_c_generation_close_fd
-    end interface
 
 contains
 
@@ -128,7 +99,8 @@ contains
         integer, allocatable :: first_entry(:)
         integer :: status, i, j, n_ids, lease_status, root_index
         logical :: seen
-        integer(c_int) :: fd
+        type(file_t) :: input
+        type(status_t) :: closing
 
         manifest_id = ''
         ierr = 1
@@ -262,14 +234,12 @@ contains
             call inventory_source_path(inventory, inventory%entries(i), &
                 root_index, source_path, status, message)
             if (status /= 0) exit
-            fd = fo_c_generation_open_input( &
-                trim(inventory%roots(root_index)%physical_path)//c_null_char, &
-                trim(inventory%entries(i)%relative_path)//c_null_char, &
-                inventory%roots(root_index)%device, &
-                inventory%roots(root_index)%inode, &
-                merge(1_c_int, 0_c_int, &
-                index(inventory%roots(root_index)%canonical_alias, 'cmake-include:sdk-') == 1))
-            if (fd < 0) then
+            call input_open(trim(inventory%roots(root_index)%physical_path), &
+                trim(inventory%entries(i)%relative_path), &
+                inventory%roots(root_index)%device, inventory%roots(root_index)%inode, &
+                index(inventory%roots(root_index)%canonical_alias, 'cmake-include:sdk-') == 1, &
+                input, status)
+            if (status /= 0) then
                 status = 1
                 message = 'descriptor-rooted input capture failed: '// &
                     trim(inventory%entries(i)%root_alias)//':'// &
@@ -277,8 +247,10 @@ contains
                 exit
             end if
             ! Leased reuse keeps unchanged blob verification keys stable.
-            call immutable_batch_put_fd(store, batch, fd, ids(j), status, publication)
-            if (fo_c_generation_close_fd(fd) /= 0) status = 1
+            call immutable_batch_put_fd(store, batch, int(input%handle, c_int), ids(j), &
+                status, publication)
+            call file_close(input, closing)
+            if (.not. closing%ok()) status = 1
             if (status /= IMMUTABLE_OK) then
                 status = 1
                 message = 'input changed while its content blob was captured: '// &
@@ -846,7 +818,7 @@ contains
         character(len=*), intent(out) :: message
         type(immutable_store_t) :: store
         character(len=PATH_LEN) :: destination
-        integer :: status, i, j, root_index, n_files, task, attempt, mode
+        integer :: status, i, j, root_index, n_files, task, attempt
         integer, allocatable :: file_entries(:)
         type(blob_copy_t), allocatable :: files(:)
         integer(int64) :: destinations
@@ -933,10 +905,8 @@ contains
                     end if
                 case (INPUT_SYMLINK)
                     call fs_make_dir(parent_path(trim(destination)))
-                    status = int(fo_c_generation_create_link( &
-                        trim(destination)//c_null_char, &
-                        trim(inventory%entries(i)%link_target)//c_null_char, &
-                        trim(inventory%entries(i)%relative_path)//c_null_char))
+                    call input_link(trim(inventory%entries(i)%link_target), &
+                        trim(destination), trim(inventory%entries(i)%relative_path), status)
                     if (status /= 0) then
                         message = 'cannot materialize literal generation symlink: '// &
                             trim(inventory%entries(i)%root_alias)//':'// &
@@ -953,26 +923,25 @@ contains
         !$omp parallel do if (n_files > 1) num_threads(max(1, min(n_files, materialize_jobs()))) &
         !$omp schedule(dynamic)
         do task = 1, n_files
-            files(task)%status = copy_verified_blob(files(task)%source, &
-                files(task)%destination, files(task)%key, files(task)%mode, &
-                files(task)%cloned)
+            call input_copy_unchanged(files(task)%source, files(task)%destination, &
+                files(task)%info, files(task)%executable, files(task)%shared, &
+                files(task)%status)
         end do
         !$omp end parallel do
         do task = 1, n_files
             ! Identical publishers can refresh an immutable blob's timestamps.
             do attempt = 1, 3
-                if (files(task)%status /= COPY_SOURCE_CHANGED) exit
+                if (files(task)%status /= STATE_BUSY) exit
                 i = file_entries(task)
-                destination = files(task)%destination(:len(files(task)%destination) - 1)
-                mode = int(files(task)%mode)
+                destination = files(task)%destination
                 call prepare_blob_copy(store, &
                     inventory%entries(i)%content_digest, trim(destination), &
-                    mode, files(task), status)
+                    inventory%entries(i)%mode, files(task), status)
                 files(task)%status = -1
                 if (status /= IMMUTABLE_OK) exit
-                files(task)%status = copy_verified_blob(files(task)%source, &
-                    files(task)%destination, files(task)%key, files(task)%mode, &
-                    files(task)%cloned)
+                call input_copy_unchanged(files(task)%source, files(task)%destination, &
+                    files(task)%info, files(task)%executable, files(task)%shared, &
+                    files(task)%status)
             end do
             if (files(task)%status /= IMMUTABLE_OK) then
                 i = file_entries(task)
@@ -981,7 +950,7 @@ contains
                     trim(inventory%entries(i)%relative_path)
                 return
             end if
-            if (files(task)%cloned /= 0) then
+            if (files(task)%shared) then
                 cloned_blobs = cloned_blobs + 1
             else
                 copied_blobs = copied_blobs + 1
@@ -1009,20 +978,19 @@ contains
         integer, intent(out) :: ierr
         character(len=:), allocatable :: source
         character(len=HASH_LEN) :: actual
+        type(status_t) :: status
 
         ierr = 1
         source = immutable_store_blob_path(store, digest)
-        if (fs_stat_key(source, file%key(4), file%key(5), &
-            file%key(3), file%key(1), file%key(2)) /= 0) return
+        call file_info(source, file%info, status, follow=.false.)
+        if (.not. status%ok()) return
         call memo_hash_file(source, actual, ierr)
         if (ierr /= 0) return
         ierr = 1
         if (actual /= digest) return
-        ! Native copying checks this complete stat key before and after copying.
-        file%source = source//c_null_char
-        file%destination = destination//c_null_char
-        file%mode = int(mode, c_int)
-        file%cloned = 0
+        file%source = source
+        file%destination = destination
+        file%executable = iand(mode, int(o'111')) /= 0
         ierr = 0
     end subroutine prepare_blob_copy
 

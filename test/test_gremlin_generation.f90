@@ -1,10 +1,12 @@
 program test_gremlin_generation
+    use fortstd_system, only: KIND_FOLDER
+    use fo_input_tree, only: input_tree_t, tree_list, TREE_SOURCES
     use fo_util, only: temporary_root
     use, intrinsic :: iso_c_binding, only: c_char, c_null_char, c_int, c_int64_t, &
         c_size_t
     use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
     use fo_cache, only: HASH_LEN
-    use fo_fs, only: fs_make_dir, fs_rename, fs_write_text
+    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_rename, fs_write_text
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
         generation_capture, generation_driver_identity
     use fo_input_inventory, only: input_declaration_t, &
@@ -32,18 +34,6 @@ program test_gremlin_generation
             import :: c_int
             integer(c_int), intent(in), value :: swapped
         end subroutine release_directory_oracle
-
-        integer(c_int) function fo_c_generation_list_tree(root, manifest) &
-                bind(C, name='fo_c_generation_list_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), manifest(*)
-        end function fo_c_generation_list_tree
-
-        integer(c_int) function fo_c_generation_remove_stage(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_generation_remove_stage
 
         integer(c_int) function c_symlink(target, linkpath) &
                 bind(C, name='symlink')
@@ -111,6 +101,7 @@ program test_gremlin_generation
     character(len=256) :: parallel_message_one, parallel_message_two
     character(len=HASH_LEN) :: recorded_driver_digest
     integer(c_int64_t) :: recorded_driver_size
+    integer :: code
     integer(c_int) :: remove_rc, symlink_rc, escaping_rc, chmod_rc
 
     n_pass = 0
@@ -120,7 +111,8 @@ program test_gremlin_generation
     project = trim(root)//'/project'
     dependency = trim(root)//'/fortfront'
     cache = trim(root)//'/cache'
-    remove_rc = fo_c_generation_remove_stage(trim(root)//c_null_char)
+    call fs_remove_tree(trim(root), code)
+    remove_rc = int(code, c_int)
     call check(remove_rc == 0, 'previous read-only fixture was removed')
     call fs_make_dir(trim(project)//'/src')
     call fs_make_dir(trim(project)//'/src/build')
@@ -520,7 +512,8 @@ program test_gremlin_generation
     generation_count = count_generation_roots(trim(cache))
     call check(generation_count <= 13, &
         'disk use tracks unique input generations rather than capture attempts')
-    remove_rc = fo_c_generation_remove_stage(trim(root)//c_null_char)
+    call fs_remove_tree(trim(root), code)
+    remove_rc = int(code, c_int)
     call check(remove_rc == 0, 'fixture data and generation CAS are cleaned up')
     write (output_unit, '(a,i0,a,i0)') 'gremlin generation: ', n_pass, &
         ' pass, ', n_fail
@@ -609,13 +602,11 @@ contains
     end subroutine check_chained_file_aliases
 
     subroutine check_directory_read_errors()
-        integer(c_int) :: rc
+        integer :: rc
+        type(input_tree_t) :: tree
         integer :: before
-        character(len=512) :: manifest
-        manifest = trim(root)//'/io-error.list'
         call arm_directory_oracle(1_c_int)
-        rc = fo_c_generation_list_tree(trim(project)//c_null_char, &
-            trim(manifest)//c_null_char)
+        call tree_list(trim(project), TREE_SOURCES, tree, rc)
         call check(directory_oracle_state(1_c_int) == 1, &
             'directory reader delivered real entries before injected EIO')
         call check(rc == 5, 'directory inventory propagates readdir EIO')
@@ -632,15 +623,15 @@ contains
     end subroutine check_directory_read_errors
 
     subroutine check_trailing_space_paths()
-        character(len=512) :: space_project, space_cache, manifest
+        character(len=512) :: space_project, space_cache
+        type(input_tree_t) :: tree
         character(len=32) :: names(3)
         type(generation_context_t) :: space_context
         type(generation_t) :: baseline, rejected
         integer :: i, rc, count_before
-        integer(c_int) :: rename_rc, list_rc, link_rc
+        integer(c_int) :: rename_rc, link_rc
         space_project = trim(root)//'/space-project'
         space_cache = trim(root)//'/space-cache'
-        manifest = trim(root)//'/space.list'
         call fs_make_dir(trim(space_project)//'/nested')
         call fs_write_text(trim(space_project)//'/fpm.toml', &
             'name="space_fixture"'//new_line('a')// &
@@ -663,9 +654,8 @@ contains
                 c_null_char, trim(space_project)//'/'//trim(names(i))//' '// &
                 c_null_char)
             call check(rename_rc == 0, 'name gains an exact trailing space')
-            list_rc = fo_c_generation_list_tree(trim(space_project)// &
-                c_null_char, trim(manifest)//c_null_char)
-            call check(list_rc /= 0, &
+            call tree_list(trim(space_project), TREE_SOURCES, tree, rc)
+            call check(rc /= 0, &
                 'inventory rejects trailing-space '//trim(names(i)))
             count_before = count_generation_roots(trim(space_cache))
             call capture_generation(trim(space_project), trim(space_cache), &
@@ -858,46 +848,26 @@ contains
         character(len=512) :: dummy
         integer :: unit, ios
         integer(c_int) :: rc
-        character(len=512) :: manifest
-        has_staging_entries = .false.
-        manifest = trim(root)//'/staging.list'
-        rc = fo_c_generation_list_tree(trim(cache_root)// &
-            '/gremlin/generations-v2/.capture'//c_null_char, &
-            trim(manifest)//c_null_char)
-        if (rc /= 0) return
-        open (newunit=unit, file=trim(manifest), status='old', action='read', &
-            iostat=ios)
-        if (ios /= 0) return
-        read (unit, '(a)', iostat=ios) dummy
-        close (unit, status='delete')
-        has_staging_entries = ios == 0
+        type(input_tree_t) :: tree
+        call tree_list(trim(cache_root)//'/gremlin/generations-v2/.capture', &
+            TREE_SOURCES, tree, rc)
+        has_staging_entries = rc == 0 .and. tree%paths%n > 0
     end function has_staging_entries
 
     integer function count_generation_roots(cache_root) result(count)
         character(len=*), intent(in) :: cache_root
-        character(len=512) :: manifest, record
-        integer(c_int) :: rc
-        integer :: unit, ios, split
+        type(input_tree_t) :: tree
+        integer :: i, rc
         count = 0
-        manifest = trim(root)//'/generation-list.txt'
-        rc = fo_c_generation_list_tree(trim(cache_root)// &
-            '/gremlin/generations-v2'//c_null_char, trim(manifest)//c_null_char)
+        call tree_list(trim(cache_root)//'/gremlin/generations-v2', TREE_SOURCES, &
+            tree, rc)
         if (rc /= 0) return
-        open (newunit=unit, file=trim(manifest), status='old', action='read', &
-            iostat=ios)
-        if (ios /= 0) return
-        do
-            read (unit, '(a)', iostat=ios) record
-            if (ios < 0) exit
-            if (ios /= 0) exit
-            if (record(1:2) /= 'D ') cycle
-            split = index(trim(record(7:)), '/')
-            if (split /= 0) cycle
-            if (trim(record(7:)) == '.capture') cycle
-            if (trim(record(7:)) == '.locks') cycle
-            count = count + 1
+        do i = 1, tree%paths%n
+            associate (path => tree%paths%items(i)%s)
+                if (tree%kinds(i) /= KIND_FOLDER .or. index(path, '/') > 0) cycle
+                if (path /= '.capture' .and. path /= '.locks') count = count + 1
+            end associate
         end do
-        close (unit, status='delete')
     end function count_generation_roots
 
     function int_text(value) result(text)
