@@ -66,13 +66,30 @@ jobs:
             "$FPM" run fo -- fmt --check
             "$FPM" test test_dag test_fpm_config test_fpm_project_model \
               test_cache test_fmt test_lint test_check'
+      - name: Release cache
+        if: github.event_name == 'push'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fo-cache
+          key: release-gcc16-${{ github.sha }}
+          restore-keys: release-gcc16-
       - name: Release build
         if: github.event_name == 'push'
+        env:
+          FO_CACHE_DIR: ${{ github.workspace }}/fo-cache
         run: |
-          mkdir -p "$RUNNER_TEMP/fo"
-          chown ci "$RUNNER_TEMP/fo"
+          mkdir -p "$RUNNER_TEMP/fo" "$RUNNER_TEMP/previous" "$FO_CACHE_DIR"
+          chown -R ci "$RUNNER_TEMP/fo" "$FO_CACHE_DIR"
+          # The published fo compiles only what changed. fpm builds the first
+          # one, and the next one if the published one is broken.
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz" |
+            tar -xzf - -C "$RUNNER_TEMP/previous" || true
+          # shellcheck disable=SC2016
           setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci \
-            "$FPM" install --profile release --prefix "$RUNNER_TEMP/fo"
+            PREVIOUS="$RUNNER_TEMP/previous/bin/fo" PREFIX="$RUNNER_TEMP/fo" sh -euc '
+              "$PREVIOUS" install --prefix "$PREFIX" ||
+                "$FPM" install --profile release --prefix "$PREFIX"
+              cd "$PREFIX" && bin/fo --version'
           # A check script of a repository can need fpm itself.
           cp "$FPM" "$RUNNER_TEMP/fo/bin/fpm"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/fo/commit"
