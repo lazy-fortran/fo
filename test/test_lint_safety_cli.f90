@@ -80,6 +80,12 @@ program test_lint_safety_cli
         'one marked and one unmarked procedure writing module state')
     call assert_contains(result%stdout, 'fields are shared by design', &
         'inventory lists the reason')
+    call lint([character(len=32) :: 'lint', '--strict'])
+    call assert_contains(result%stdout, '[802 allocation]', '--strict shows possible findings')
+    call assert_contains(result%stdout, 'strict: 1 unsafe site(s) without a marker, '// &
+        '0 procedure(s) and 0 file(s) that cannot be analysed', 'what is open')
+    call assert_equal_integer(result%exit_code, 1, '--strict fails on open findings')
+    call strict_project()
 
     call write_text(join_path(project, 'app/main.f90'), &
         'program main'//nl// &
@@ -180,6 +186,41 @@ program test_lint_safety_cli
     call finish_assertions()
 
 contains
+
+    subroutine strict_project()
+        !! One procedure at a time decides: safe, unproven, goto, unmarked and
+        !! marked pointer.
+        character(:), allocatable :: root
+
+        root = join_path(scratch, 'strict')
+        call make_directory(join_path(root, 'src'))
+        call write_text(join_path(root, 'fpm.toml'), 'name = "strict"'//nl)
+        call strict_case(root, 'k = 1'//nl//'if (n > 3) k = 2'//nl//'print *, k', 0, 'proven')
+        call strict_case(root, 'if (n > 3) k = 2'//nl//'print *, k', 1, 'possible')
+        call strict_case(root, 'k = 1'//nl//'if (n > 3) goto 10'//nl//'k = 2'//nl// &
+            '10 print *, k', 1, 'goto')
+        call strict_case(root, 'integer, pointer :: p'//nl//'k = n'//nl//'allocate (p)'//nl// &
+            'p = k'//nl//'print *, p'//nl//'deallocate (p)', 1, 'pointer without marker')
+        call strict_case(root, '!$fo unsafe(pointer): owned and freed here'//nl// &
+            'integer, pointer :: p'//nl//'k = n'//nl//'allocate (p)'//nl//'p = k'//nl// &
+            'print *, p'//nl//'deallocate (p)', 0, 'pointer with marker')
+    end subroutine strict_project
+
+    subroutine strict_case(root, body, status, what)
+        character(len=*), intent(in) :: root, body, what
+        integer, intent(in) :: status
+        character(:), allocatable :: old
+
+        call write_text(join_path(root, 'src/m.f90'), 'module m'//nl//'implicit none'//nl// &
+            'contains'//nl//'subroutine s(n)'//nl//'integer, intent(in) :: n'//nl// &
+            'integer :: k'//nl//body//nl//'end subroutine s'//nl//'end module m'//nl)
+        old = project
+        project = root
+        call lint([character(len=32) :: 'lint', '--strict'])
+        project = old
+        call assert_equal_integer(result%exit_code, status, '--strict: '//what)
+        call assert_not_contains(result%stdout, '[-W', 'only the safety checks decide: '//what)
+    end subroutine strict_case
 
     subroutine lint(words)
         character(len=*), intent(in) :: words(:)

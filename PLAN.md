@@ -27,6 +27,9 @@ sign-off (#444), and enforcement of the FFI convention (#445). Guarantees and
 measurements: FortFront's
 [safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
 
+Goal: at the strict level the guarantees of safe Rust plus proven contracts, in standard Fortran. Order, first users and the
+evidence needed before the comparison is made public stand in #479. `fo lint --strict` is its first step.
+
 ## Concurrent immutable blob reuse
 
 Gremlin materialization revalidates and retries a blob whose metadata changes
