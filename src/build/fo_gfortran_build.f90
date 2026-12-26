@@ -38,13 +38,17 @@ module fo_gfortran_build
     use fo_remote_cache, only: remote_cache_enabled, remote_cache_fetch, remote_cache_put
     use fortstd_hash, only: sha256_string
     use fortstd_status, only: status_t
-    use fortstd_system, only: system_processor, system_set_variable
+    use fortstd_string, only: string_list_t
+    use fortstd_system, only: system_set_variable
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
         cache_restore_action, cache_store_action, hash_mod_file, &
         HASH_LEN, cache_digest, cache_file_digest, &
         cache_store_binary, cache_restore_binary, cache_binary_matches
-    use fo_compile_inputs, only: include_closure_t, include_closure, &
+    use fortcache_includes, only: include_closure_t, include_closure, &
         source_dir_modules_digest, project_relative, project_relative_into
+    use fortcache_compiler, only: location_free_compile, environment_key, &
+        compiler_environment_key, native_cpu_flags, host_cpu_identity, host_cpu_key, &
+        driver_preinclude_key
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, &
         read_text_file, read_text_file_alloc, clean_root_build_artifacts
     use fo_process, only: process_run_logged, process_last_run_meter, &
@@ -89,10 +93,6 @@ module fo_gfortran_build
     character(len=HASH_LEN), save :: detected_tool_key = ''
     character(len=HASH_LEN), save :: cxx_runtime_tool = ''
     character(len=16), save :: cxx_runtime = ''
-    !! The header the compiler driver pre-includes into every compile, as
-    !! it said for the driver identity preinclude_driver; blank for none.
-    character(len=HASH_LEN), save :: preinclude_driver = ''
-    character(len=512), save :: preinclude_path = ''
     !> The flags the current build was asked for, kept so the baseline can add
     !> its debug-info diet (`-g0`) without overwriting a caller's `-g`.
     !> `--debug` and `--asan` arrive here as request flags, the same reason
@@ -639,31 +639,6 @@ contains
         enabled = by_default
         if (status == 0 .and. len_trim(value) > 0) enabled = trim(value) == '1'
     end function cache_relocatable
-
-    function host_cpu_identity() result(identity)
-        !! What `-march=native`/`-mtune=native` resolve from. Where the system
-        !! does not tell, the identity is unique to this process, so such an
-        !! action is never shared. Called only from serial code; memoized.
-        character(len=:), allocatable :: identity
-        character(len=:), allocatable, save :: known
-        character(len=100) :: line
-        type(status_t) :: status
-        integer :: stamp(8)
-        integer(int64) :: clock
-
-        if (allocated(known)) then
-            identity = known
-            return
-        end if
-        call system_processor(identity, status)
-        if (.not. status%ok()) then
-            call date_and_time(values=stamp)
-            call system_clock(clock)
-            write (line, '(8i0,a,i0)') stamp, ':', clock
-            identity = 'unknown:'//trim(line)
-        end if
-        known = identity
-    end function host_cpu_identity
 
     subroutine location_free_tokens(argv, normalized, debug_info)
         !! Newline-separated compile tokens without location: module output
@@ -6411,52 +6386,6 @@ contains
             new_line('a')//'compiler-environment:'//compiler_environment_key()
     end function compile_key_flags
 
-    pure logical function native_cpu_flags(flags) result(native)
-        !! -march=native, -mtune=native or -mcpu=native: the object depends
-        !! on the CPU of the compiling host.
-        character(len=*), intent(in) :: flags
-
-        native = index(flags, '=native') > 0
-    end function native_cpu_flags
-
-    function host_cpu_key() result(key)
-        character(len=HASH_LEN) :: key
-
-        call text_digest(host_cpu_identity(), key)
-    end function host_cpu_key
-
-    function environment_key(names) result(key)
-        !! Digest of the set variables among names, blank when none is set.
-        character(len=*), intent(in) :: names(:)
-        character(len=:), allocatable :: key, text, value
-        character(len=HASH_LEN) :: digest
-        integer :: i, length, status
-
-        text = ''
-        do i = 1, size(names)
-            call get_environment_variable(trim(names(i)), length=length, status=status)
-            if (status /= 0 .or. length <= 0) cycle
-            allocate (character(len=length) :: value)
-            call get_environment_variable(trim(names(i)), value)
-            text = text//trim(names(i))//'='//value//new_line('a')
-            deallocate (value)
-        end do
-        key = ''
-        if (len(text) == 0) return
-        call text_digest(text, digest)
-        key = digest
-    end function environment_key
-
-    function compiler_environment_key() result(key)
-        !! Variables that change what gfortran writes for the same command:
-        !! where the driver finds the compiler proper, and the deployment
-        !! target on macOS.
-        character(len=:), allocatable :: key
-
-        key = environment_key([character(len=24) :: 'COMPILER_PATH', &
-            'GCC_EXEC_PREFIX', 'MACOSX_DEPLOYMENT_TARGET'])
-    end function compiler_environment_key
-
     function stamp_mode(flags) result(mode)
         !! What a build tree must also agree on to be up to date, put before
         !! the flags of its stamp: the relocatable mode, whose objects differ,
@@ -6506,58 +6435,6 @@ contains
         parts(3) = token_key
         context = cache_digest(parts, size(parts))
     end function relocatable_compile_context
-
-    pure logical function location_free_compile(flags, tokens, source_argument, &
-            root) result(location_free)
-        !! True when a gfortran compile run in root with these arguments gives
-        !! the same result in any other root: nothing names the root, and no
-        !! option records the working directory, writes an output the cache
-        !! does not hold, or reads a file the key does not cover by content.
-        !! flags are the blank-separated baseline and project flags, tokens
-        !! the newline-separated module and include options fo generates.
-        character(len=*), intent(in) :: flags, tokens, source_argument, root
-        !! `--`: the long spellings, among them --include-directory=DIR.
-        character(len=*), parameter :: bound(*) = [character(len=28) :: &
-            '--', '-coverage', '-fprofile', '-ftest-coverage', &
-            '-fpath-coverage', '-fcondition-coverage', &
-            '-fbranch-probabilities', '-fauto-profile', '-flto', '-foffload', &
-            '-gsplit-dwarf', '-fworking-directory', '-fdump', '-save-temps', &
-            '-frecord-gcc-switches', '-fcallgraph-info', '-fstack-usage', &
-            '-fsave-optimization-record', '-fopt-info', '-fdiagnostics-format', &
-            '-fdiagnostics-add-output', '-fdiagnostics-set-output', &
-            '-fcompare-debug', '-aux-info', '-d', &
-            '-I', '-i', '-J', '-B', '-M', '-o', '-specs', &
-            '-fplugin', '-fpre-include', '-fintrinsic-modules-path', &
-            '-wrapper', '-Wp,', '-Wa,', '-Xpreprocessor', '-Xassembler']
-        integer :: i, start, n, k, n_root
-
-        location_free = .false.
-        n_root = len_trim(root)
-        if (n_root == 0) return
-        ! The compiler is started with PWD=root, in fo's KEY=VALUE;... form.
-        if (scan(root(:n_root), ';'//achar(10)) > 0) return
-        if (index(tokens, root(:n_root)) > 0) return
-        if (index(source_argument, root(:n_root)) > 0) return
-        if (index(flags, root(:n_root)) > 0) return
-        n = len_trim(flags)
-        start = 0
-        do i = 1, n + 1
-            if (i <= n) then
-                if (flags(i:i) /= ' ') then
-                    if (start == 0) start = i
-                    cycle
-                end if
-            end if
-            if (start == 0) cycle
-            ! A word that is no option is a file or an option's argument.
-            if (flags(start:start) /= '-') return
-            do k = 1, size(bound)
-                if (index(flags(start:i - 1), trim(bound(k))) == 1) return
-            end do
-            start = 0
-        end do
-        location_free = .true.
-    end function location_free_compile
 
     subroutine make_includes_flag(mod_dir, dep_includes, n_dep_includes, flag)
         character(len=*), intent(in) :: mod_dir
@@ -6620,7 +6497,7 @@ contains
         tool_keys(1) = compiler_tool_key(command)
         tool_keys(2) = compiler_tool_key('gcc')
         tool_keys(3) = compiler_tool_key('g++')
-        tool_keys(4) = driver_preinclude_key(tool_keys(1))
+        call driver_header_key(tool_keys(1), tool_keys(4))
         if (len_trim(tool_keys(4)) > 0) then
             tool_key = cache_digest(tool_keys, 4)
         else
@@ -6661,105 +6538,33 @@ contains
         detected_tool_key = tool_key
     end subroutine detect_compiler
 
-    function driver_preinclude_key(driver) result(key)
-        !! Path and content of the header the gfortran driver passes to the
-        !! compiler proper with -fpre-include, blank when it passes none. On
-        !! glibc systems it is /usr/include/finclude/math-vector-fortran.h,
-        !! whose SIMD declarations decide whether loops call libmvec: the
-        !! same driver compiles other objects on a host with another C
-        !! library. The driver is asked once per process and driver.
+    subroutine driver_header_key(driver, key)
+        !! The header that this gfortran driver adds to every compile, blank
+        !! for other compilers.
+        use fo_cache, only: cache_root
         character(len=HASH_LEN), intent(in) :: driver
-        character(len=HASH_LEN) :: key, content
-        character(len=512) :: parts(3)
+        character(len=HASH_LEN), intent(out) :: key
         type(compiler_dialect_t) :: dialect
-        character(len=:), allocatable :: packed, text, line, fc
-        character(len=MAX_PATH) :: log_file
-        character(len=*), parameter :: option = '-fpre-include='
-        integer :: n_args, exitcode, ierr, start, finish
-        logical :: memo_hit
+        type(string_list_t) :: command
+        character(len=:), allocatable :: packed, fc
+        character(len=MAX_PATH) :: root
+        integer :: n_args, start, finish, i
 
         key = ''
-        if (driver /= preinclude_driver) then
-            preinclude_path = ''
-            call preinclude_memo(driver, preinclude_path, memo_hit, .false.)
-            call fc_command_into(fc)
-            dialect = compiler_dialect(fc)
-            if (.not. memo_hit .and. dialect%kind == COMPILER_GFORTRAN) then
-                n_args = 0
-                call append_fc_command(packed, n_args)
-                call argv_push_split(packed, n_args, '-### -x f95 -c /dev/null -o /dev/null')
-                call make_tmpfile('fo_driver_commands', log_file)
-                call process_run_argv_logged('', packed, n_args, log_file, .false., 30, &
-                    exitcode, env_extra='LC_ALL=C')
-                text = ''
-                if (exitcode == 0) call read_text_file_alloc(trim(log_file), text, ierr)
-                call delete_tmpfile(log_file)
-                ! The command of the compiler proper; its last such option
-                ! is the one it uses.
-                finish = index(text, 'f951')
-                if (finish > 0) then
-                    line = text(finish:)
-                    if (index(line, new_line('a')) > 0) &
-                        line = line(:index(line, new_line('a')) - 1)
-                    start = index(line, option, back=.true.)
-                    if (start > 0) then
-                        start = start + len(option)
-                        finish = scan(line(start:), '"'' ')
-                        if (finish == 0) finish = len(line) - start + 2
-                        preinclude_path = line(start:start + finish - 2)
-                    end if
-                end if
-                if (exitcode == 0) &
-                    call preinclude_memo(driver, preinclude_path, memo_hit, .true.)
-            end if
-            preinclude_driver = driver
-        end if
-        if (len_trim(preinclude_path) == 0) return
-        call cache_file_digest(trim(preinclude_path), content)
-        parts(1) = 'driver-pre-include'
-        parts(2) = preinclude_path
-        parts(3) = content
-        key = cache_digest(parts, size(parts))
-    end function driver_preinclude_key
-
-    subroutine preinclude_memo(driver, path, hit, store)
-        !! The driver's pre-include header across processes: the driver key
-        !! already names the compiler file, so its answer never goes stale.
-        !! The memo holds the path on one line, '-' for none.
-        use fo_cache, only: cache_root
-        character(len=*), intent(in) :: driver
-        character(len=*), intent(inout) :: path
-        logical, intent(out) :: hit
-        logical, intent(in) :: store
-        character(len=MAX_PATH) :: root, memo
-        character(len=MAX_PATH) :: text
-        integer :: unit, ios
-
-        hit = .false.
+        call fc_command_into(fc)
+        dialect = compiler_dialect(fc)
+        if (dialect%kind /= COMPILER_GFORTRAN) return
+        n_args = 0
+        call append_fc_command(packed, n_args)
+        start = 1
+        do i = 1, n_args
+            finish = index(packed(start:), achar(0))
+            call command%push(packed(start:start + finish - 2))
+            start = start + finish
+        end do
         call cache_root(root)
-        memo = trim(root)//'/compiler/preinclude-'//trim(driver)
-        if (store) then
-            call fs_make_dir(trim(root)//'/compiler')
-            open (newunit=unit, file=trim(memo), status='replace', action='write', &
-                iostat=ios)
-            if (ios /= 0) return
-            if (len_trim(path) == 0) then
-                write (unit, '(a)') '-'
-            else
-                write (unit, '(a)') trim(path)
-            end if
-            close (unit)
-            return
-        end if
-        open (newunit=unit, file=trim(memo), status='old', action='read', iostat=ios)
-        if (ios /= 0) return
-        read (unit, '(a)', iostat=ios) text
-        close (unit)
-        if (ios /= 0 .or. len_trim(text) == 0) return
-        path = ''
-        if (trim(text) /= '-') path = trim(text)
-        hit = .true.
-    end subroutine preinclude_memo
+        call driver_preinclude_key(command, driver, trim(root)//'/compiler', key)
+    end subroutine driver_header_key
 
     function compiler_tool_key(command) result(key)
         !! Capture Fo's explicit compiler drivers, without recursing into host tools.
