@@ -4677,8 +4677,10 @@ contains
 
         test_dep_objs = dep_objs(:n_dep_objs)
         n_test_dep_objs = n_dep_objs
+        ! In the archive, as with fpm: a test that defines a function itself
+        ! does not collide with the same one in a helper that it does not use.
         call compile_dep_c_sources(devsrcs, n_dev, project_dir, obj_dir, &
-            log_file, test_dep_objs, n_test_dep_objs, exitcode)
+            log_file, helper_objs, n_helper_objs, exitcode)
         if (exitcode /= 0) return
 
         allocate (all_lib_objs(n_lib_objs + n_helper_objs))

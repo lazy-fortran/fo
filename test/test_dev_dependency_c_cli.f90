@@ -60,8 +60,6 @@ program test_dev_dependency_c_cli
 
     ! The first operation is a test with no build tree, external profile or cache.
     call expect_value('21', '', 'cold static dev dependency')
-    call assert_contains(result%stderr, 'test-support_dev_src_devshim.c.o', &
-        'cold link explicitly includes the C shim')
     ! fo test links the app as well; each check reads its target's link line.
     cold_log = result%stderr
     call assert_archive_members(cold_log, .true., 'test_probe')
@@ -81,13 +79,28 @@ program test_dev_dependency_c_cli
         'int dev_member(void) { return 9; }' // nl)
     call write_shim(.true.)
     call expect_value('40', '', 'new C source joins the test link')
-    call assert_contains(result%stderr, 'test-support_dev_src_member.c.o', &
-        'new C source is an explicit link member')
+    call symbols(join_path(consumer, 'build/fo/bin/test_probe'))
+    call assert_contains(result%stdout, 'dev_member', 'new C source is linked')
     call remove_path(join_path(dependency, 'src/member.c'))
     call write_shim(.false.)
     call expect_value('31', '', 'removed C source leaves the test link')
-    call assert_not_contains(result%stderr, 'test-support_dev_src_member.c.o', &
+    call symbols(join_path(consumer, 'build/fo/bin/test_probe'))
+    call assert_not_contains(result%stdout, 'dev_member', &
         'stale C object is excluded from the current link')
+
+    ! As with fpm, a test that does not use the helper may define its functions.
+    call write_text(join_path(consumer, 'test/test_own.f90'), &
+        'integer(c_int) function dev_shim() bind(C)' // nl // &
+        '    use iso_c_binding, only: c_int' // nl // '    dev_shim = 5' // nl // &
+        'end function dev_shim' // nl // 'program test_own' // nl // &
+        '    use iso_c_binding, only: c_int' // nl // '    implicit none' // nl // &
+        '    interface' // nl // '        integer(c_int) function dev_shim() bind(C)' // nl // &
+        '            import c_int' // nl // '        end function dev_shim' // nl // &
+        '    end interface' // nl // '    if (dev_shim() /= 5) error stop 1' // nl // &
+        'end program test_own' // nl)
+    call arguments_for('test', 'test_own')
+    call run_fo(driver, arguments, consumer, cache, result, environment)
+    call assert_process_ok(result, 'own function in place of that of an unused helper')
 
     ! A missing required provider must fail even after a successful warm build.
     call remove_path(join_path(dependency, 'src/devshim.c'))
@@ -228,7 +241,7 @@ contains
         do i = 1, len(members)
             if (members(i:i) == nl) count = count + 1
         end do
-        call assert_equal_integer(count, merge(2, 1, include_dev), &
+        call assert_equal_integer(count, merge(3, 1, include_dev), &
             'archive contains exactly the necessary selected provider objects')
         tool_arguments = string_list_t()
         call list_add(tool_arguments, '-g')
@@ -240,6 +253,8 @@ contains
         if (include_dev) then
             call assert_contains(inventory%stdout, 'current_value', &
                 'test archive provides the selected development helper function')
+            call assert_contains(inventory%stdout, 'dev_shim', &
+                'test archive provides the C function of the development helper')
         else
             call assert_not_contains(inventory%stdout, 'current_value', &
                 'production archive excludes the development helper function')
