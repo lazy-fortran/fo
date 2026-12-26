@@ -49,8 +49,7 @@ module fo_gremlin_supervisor
         json_merge, simple_response => gremlin_simple_response, &
         error_response => gremlin_error_response
     use fo_json_object, only: json_value_raw
-    use fo_process, only: argv_push, process_scope_t, &
-        process_scope_begin, process_scope_end
+    use fo_process, only: argv_push
     use fo_util, only: int_text
     use fortstd_json_build, only: json_builder_t, json_new, &
         array_open => json_array_start, array_close => json_array_end
@@ -239,7 +238,9 @@ contains
             call argv_push(packed, n_args, trim(request%targets(i)))
         end do
         call push_scope_args(packed, n_args, request)
-        launch_env = 'FO_DISABLE_SELF_REFRESH=1;FO_SELF_REFRESH=0'
+        ! The lane outlives a caller that shares its own host slots.
+        launch_env = 'FO_DISABLE_SELF_REFRESH=1;FO_SELF_REFRESH=0;'// &
+            'FO_GREMLIN_ADMISSION_SCOPE='
         if (trim(request%lifetime) == 'task') then
             ! The lane stops with the client that created it: this process for an
             ! MCP server, otherwise the process that ran this `fo gremlin start`.
@@ -262,7 +263,7 @@ contains
             call argv_push(packed, n_args, int_text(request%lease_seconds))
         end if
         call exec_start(launcher, project_dir, packed, n_args, log_file, spawn_exit, &
-            launch_env)
+            launch_env, stays=.true.)
         if (spawn_exit /= 0) then
             call error_response('start', 'cannot launch the Gremlin owner '// &
                 '(process setup error '//int_text(spawn_exit)//')', response)
@@ -675,7 +676,6 @@ contains
         type(gremlin_session_t) :: session
         type(gremlin_lease_t) :: lease
         type(gremlin_lease_group_t) :: work_slot
-        type(process_scope_t) :: scope
         type(generation_t) :: generation
         type(execution_view_t) :: case_view, build_view
         type(driver_pin_t) :: pin
@@ -692,14 +692,13 @@ contains
         integer :: owner_pid, ierr, n_selected, mandatory_count, seed, n_args, status
         integer :: sequence, timeout, test_exit
         integer(int64) :: clock_count
-        logical :: have_lease, have_slot, have_scope, stop_requested, stopped
+        logical :: have_lease, have_slot, stop_requested, stopped
         logical :: exists, is_live, spawned, slot_busy
         integer(int64) :: slot_wait_started
 
         exitcode = 2
         have_lease = .false.
         have_slot = .false.
-        have_scope = .false.
         test_exit = 0
         call gremlin_resolve_read_session(project_dir, request, session, status_text, &
             owner_pid, is_live, ierr, message)
@@ -786,28 +785,22 @@ contains
             call finish('cannot create private execution view: '//trim(message))
             return
         end if
-        call process_scope_begin(session%state_dir, scope, ierr)
-        have_scope = ierr == 0
-        if (ierr == 0) then
-            ! The case wall timeout also bounds the wait for a host work slot,
-            ! so a reproduction never blocks silently behind other lanes.
-            slot_wait_started = exec_clock_ms()
-            do
-                call acquire_heavy_work_slot(session, 1, work_slot, have_slot, &
-                    .false., stop_requested, ierr, message, slot_busy)
-                if (ierr /= 0 .or. .not. slot_busy) exit
-                if (exec_clock_ms() - slot_wait_started >= &
-                        int(timeout, int64)*1000_int64) then
-                    ierr = 1
-                    write (message, '(a,i0,a)') 'TIMEOUT: no host Gremlin work '// &
-                        'slot became free within ', timeout, ' seconds'
-                    exit
-                end if
-                call fs_sleep_ms(100)
-            end do
-        else
-            message = 'cannot claim reproduction process ownership: '//int_text(ierr)
-        end if
+        ! The case wall timeout also bounds the wait for a host work slot,
+        ! so a reproduction never blocks silently behind other lanes.
+        slot_wait_started = exec_clock_ms()
+        do
+            call acquire_heavy_work_slot(session, 1, work_slot, have_slot, &
+                .false., stop_requested, ierr, message, slot_busy)
+            if (ierr /= 0 .or. .not. slot_busy) exit
+            if (exec_clock_ms() - slot_wait_started >= &
+                    int(timeout, int64)*1000_int64) then
+                ierr = 1
+                write (message, '(a,i0,a)') 'TIMEOUT: no host Gremlin work '// &
+                    'slot became free within ', timeout, ' seconds'
+                exit
+            end if
+            call fs_sleep_ms(100)
+        end do
         if (ierr /= 0) then
             call finish(trim(message))
             return
@@ -912,12 +905,6 @@ contains
                     drain=.true.)
                 if (status /= 0 .and. len_trim(failure) == 0) failure = &
                     'cannot release Gremlin host work slot: '//trim(detail)
-            end if
-            if (have_scope) then
-                call process_scope_end(scope, status)
-                if (status /= 0 .and. len_trim(failure) == 0) failure = &
-                    'cannot release Gremlin host work slot: '// &
-                    'cannot restore caller process ownership'
             end if
             if (case_view%active) call execution_view_release(case_view, retain, &
                 status, detail)

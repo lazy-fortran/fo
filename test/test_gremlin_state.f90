@@ -1,17 +1,17 @@
 program test_gremlin_state
     use fo_util, only: temporary_root
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
-    use, intrinsic :: iso_fortran_env, only: output_unit
+    use, intrinsic :: iso_fortran_env, only: int64, output_unit
     use fo_cache, only: HASH_LEN
     use fo_gremlin_state
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
         generation_capture
     use fo_input_inventory, only: input_declaration_t, input_inventory_discover
-    use fo_process, only: process_getpid, process_set_async_scope, argv_push, &
+    use fo_process, only: process_getpid, argv_push, &
         process_start_argv_logged, process_poll_pid
     use fo_fs, only: fs_sleep_ms, fs_remove_tree, fs_make_dir, fs_write_text, fs_rename
     use fo_fake_tool, only: fake_tool_dispatch, install_fake_tool
-    use fo_test_harness, only: run_list, argv, spawn_list, argv, set_mode
+    use fo_test_harness, only: run_list, argv, spawn_list, process_alive, set_mode
     use fo_fs, only: fs_collect_files
     implicit none
 
@@ -48,19 +48,6 @@ program test_gremlin_state
             import :: c_int
             integer(c_int), value :: pid, signal_number
         end function c_kill
-        integer(c_int) function c_open(path, flags) bind(C, name='open')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: flags
-        end function c_open
-        integer(c_int) function c_flock(fd, operation) bind(C, name='flock')
-            import :: c_int
-            integer(c_int), value :: fd, operation
-        end function c_flock
-        integer(c_int) function c_close(fd) bind(C, name='close')
-            import :: c_int
-            integer(c_int), value :: fd
-        end function c_close
         subroutine c_exit(code) bind(C, name="_exit")
             import :: c_int
             integer(c_int), value :: code
@@ -445,26 +432,18 @@ contains
         type(gremlin_lease_group_t) :: group
         type(gremlin_session_t) :: owner
         character(len=1024) :: root, resource, base, old_scope, dead_scope
-        character(len=4096) :: message, prior_dir, prior_pid, prior_start
+        character(len=4096) :: message
         integer :: ierr, i, successes, blocked, count, busy_number, pid
-        integer :: children(4), child, status_dir, status_pid, status_start
-        integer :: payload_pid, unit, rc, attempt, gate_fd
+        integer :: children(4), child
+        integer :: payload_pid, unit, rc, attempt
+        integer(int64) :: started, now, rate
         logical :: busy
 
         call test_root(root)
         write (resource, '(a,i0)') 'nested-host-', process_getpid()
-        call get_environment_variable('FO_GREMLIN_PROCESS_SCOPE_DIR', prior_dir, &
-            status=status_dir)
-        call get_environment_variable('FO_GREMLIN_PROCESS_SCOPE_PID', prior_pid, &
-            status=status_pid)
-        call get_environment_variable('FO_GREMLIN_PROCESS_SCOPE_START', prior_start, &
-            status=status_start)
         call gremlin_session_acquire('.', trim(resource), owner, ierr, message)
-        call assert(ierr == 0 .and. owner%owner, 'admission test owns an async scope')
+        call assert(ierr == 0 .and. owner%owner, 'admission test owns a lane')
         if (ierr /= 0) return
-        call process_set_async_scope(owner%state_dir, owner%owner_pid, &
-            owner%owner_start, ierr)
-        call assert(ierr == 0, 'admission test binds its owned descendant scope')
         call gremlin_host_lease_acquire_weighted(trim(resource), 2, 2, group, &
             busy, ierr, message)
         call assert(ierr == 0, 'outer admission owns both global slots')
@@ -586,71 +565,21 @@ contains
         call assert(rc == 0, 'SIGKILL removes the actual original admission owner')
         rc = c_kill(int(payload_pid, c_int), 0_c_int)
         call assert(rc == 0, 'borrowed registered payload is live at capacity probe')
-        call gremlin_host_lease_acquire_weighted(trim(resource), 2, 2, group, &
-            busy, ierr, message)
-        call assert(ierr /= 0 .and. busy, &
-            'owner death retains global capacity until live borrowed payload drains')
-        if (ierr == 0) call gremlin_host_lease_release(group, ierr, message)
-        do attempt = 1, 500
+        ! Without a pause, so that capacity that is free too early is noticed.
+        call system_clock(started, rate)
+        do
             call gremlin_host_lease_acquire_weighted(trim(resource), 2, 2, group, &
                 busy, ierr, message)
             if (ierr == 0) exit
-            call fs_sleep_ms(20)
+            call system_clock(now)
+            if (now - started > 10*rate) exit
         end do
-        call assert(ierr == 0, 'death recovery drains payload and releases capacity')
+        call assert(.not. process_alive(payload_pid), 'capacity of a dead owner is free only after its payload ended')
+        call assert(ierr == 0, 'owner death releases capacity')
         if (ierr == 0) call gremlin_host_lease_release(group, ierr, message)
         call process_poll_pid(child, busy, rc)
-
-        ! A pending admission can hold the gate before it acquires child slots.
-        ! Owner death must serialize revocation with that critical section.
-        resource = 'gate-host-'//trim(resource)
-        base = trim(root)//'/owner-death-held-gate'
-        call start_admission_child(exe, resource, '2', base, 'global', '', child)
-        call wait_file(trim(base)//'.ready', 1000)
-        call read_admission_result(base, ierr, count, busy_number, pid, old_scope)
-        gate_fd = int(c_open(trim(old_scope)//'/gate'//c_null_char, 2_c_int))
-        call assert(gate_fd >= 0, 'independent admission gate handle opens')
-        if (gate_fd >= 0) then
-            rc = int(c_flock(int(gate_fd, c_int), 2_c_int))
-            call assert(rc == 0, 'independent admission critical section is held')
-            rc = int(c_kill(int(pid, c_int), 9_c_int))
-            call assert(rc == 0, 'actual owner dies while admission gate is held')
-            call fs_sleep_ms(100)
-            call gremlin_host_lease_acquire_weighted(trim(resource), 2, 2, group, &
-                busy, ierr, message)
-            call assert(ierr /= 0 .and. busy, &
-                'owner-death revocation waits for an in-flight admission gate')
-            if (ierr == 0) call gremlin_host_lease_release(group, ierr, message)
-            rc = int(c_flock(int(gate_fd, c_int), 8_c_int))
-            rc = int(c_close(int(gate_fd, c_int)))
-            do attempt = 1, 500
-                call gremlin_host_lease_acquire_weighted(trim(resource), 2, 2, group, &
-                    busy, ierr, message)
-                if (ierr == 0) exit
-                call fs_sleep_ms(20)
-            end do
-            call assert(ierr == 0, 'revoked owner releases capacity after gate drainage')
-            if (ierr == 0) call gremlin_host_lease_release(group, ierr, message)
-        end if
-        call process_poll_pid(child, busy, rc)
         call gremlin_session_release(owner, ierr, message)
-        call restore_scope_env('FO_GREMLIN_PROCESS_SCOPE_DIR', prior_dir, status_dir)
-        call restore_scope_env('FO_GREMLIN_PROCESS_SCOPE_PID', prior_pid, status_pid)
-        call restore_scope_env('FO_GREMLIN_PROCESS_SCOPE_START', prior_start, &
-            status_start)
     end subroutine test_nested_host_admission
-
-    subroutine restore_scope_env(name, value, status)
-        character(len=*), intent(in) :: name, value
-        integer, intent(in) :: status
-        integer :: rc
-        if (status == 0) then
-            rc = c_setenv(trim(name)//c_null_char, trim(value)//c_null_char, 1_c_int)
-        else
-            rc = c_unsetenv(trim(name)//c_null_char)
-        end if
-        call assert(rc == 0, 'restores inherited process scope')
-    end subroutine restore_scope_env
 
     subroutine test_generation_pins(exe)
         character(len=*), intent(in) :: exe
@@ -1100,9 +1029,6 @@ contains
         call get_command_argument(0, exe)
         write (lane, '(a,i0)') 'admission-child-', process_getpid()
         call gremlin_session_acquire('.', trim(lane), owner, ierr, message)
-        if (ierr /= 0) stop 1
-        call process_set_async_scope(owner%state_dir, owner%owner_pid, &
-            owner%owner_start, ierr)
         if (ierr /= 0) stop 1
         if (mode == 'global') then
             ierr = c_unsetenv('FO_GREMLIN_ADMISSION_SCOPE'//c_null_char)

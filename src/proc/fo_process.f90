@@ -1,13 +1,14 @@
 module fo_process
-    use, intrinsic :: iso_fortran_env, only: int64
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
-        c_ptr, c_null_ptr
+    use, intrinsic :: iso_fortran_env, only: int64, output_unit
+    use, intrinsic :: iso_c_binding, only: c_null_char
     use fo_command, only: command_heartbeats, command_run, command_t, outcome_t, &
         TIMEOUT_NONE => LIMIT_NONE, TIMEOUT_CPU => LIMIT_CPU, TIMEOUT_WALL => LIMIT_WALL, &
         TIMEOUT_UNMEASURED => LIMIT_UNMEASURED, TIMEOUT_MEMORY => LIMIT_MEMORY
+    use fo_job, only: job_start, process_poll_pid => job_poll, process_cancel_pid => job_cancel
+    use fortstd_program, only: job_t, program_arguments, program_replace
     use fortstd_status, only: status_t
     use fortstd_string, only: string_list_t
-    use fortstd_system, only: file_is_program, folder_exists, link_read, name_resolve, program_own, &
+    use fortstd_system, only: file_info, file_info_t, file_is_program, folder_exists, link_read, name_resolve, program_own, &
         system_cores, system_is_terminal, system_memory_free, system_name, system_process_id, &
         system_set_variable
     implicit none
@@ -15,11 +16,9 @@ module fo_process
     public :: process_detect_nproc, process_configure_openmp, process_configure_pkg_config
     public :: process_enter_toolchain, process_restore_toolchain
     public :: process_setenv_default, process_export_self_driver, process_self_executable
-    public :: process_self_image_replaced, process_self_reexec
+    public :: process_self_image_remember, process_self_image_replaced, process_self_reexec
     public :: process_start_argv_logged
     public :: process_last_run_meter
-    public :: process_set_async_scope, process_reap_adopted_scope_zombies
-    public :: process_scope_t, process_scope_begin, process_scope_end
     public :: process_poll_pid, process_cancel_pid
     public :: process_run_logged
     public :: process_stderr_is_tty, process_write_stderr
@@ -32,116 +31,16 @@ module fo_process
     integer, parameter :: C_PATH_LEN = 4096
     integer, parameter :: C_ARG_LEN = 4096
 
-    type :: process_scope_t
-        private
-        type(c_ptr) :: previous = c_null_ptr
-    end type process_scope_t
-
     character(len=:), allocatable :: callers_compiler_path
+
+    character(len=:), allocatable, save :: own_image
+    type(file_info_t), save :: own_state
 
     !! Tests run on several threads, and each reads back its own run.
     integer(int64), save :: next_memory_limit = 0, last_peak_kb = -1, last_written = -1
     !$omp threadprivate(next_memory_limit, last_peak_kb, last_written)
 
-    interface
-        function fo_c_process_push_async_scope(state_dir, previous) &
-                bind(C, name='fo_c_process_push_async_scope') result(ierr)
-            import :: c_char, c_int, c_ptr
-            character(kind=c_char), intent(in) :: state_dir(*)
-            type(c_ptr), intent(inout) :: previous
-            integer(c_int) :: ierr
-        end function fo_c_process_push_async_scope
-
-        function fo_c_process_pop_async_scope(previous) &
-                bind(C, name='fo_c_process_pop_async_scope') result(ierr)
-            import :: c_int, c_ptr
-            type(c_ptr), intent(inout) :: previous
-            integer(c_int) :: ierr
-        end function fo_c_process_pop_async_scope
-
-        function fo_c_process_set_async_scope(state_dir, owner_pid, owner_start) &
-                bind(C, name='fo_c_process_set_async_scope') result(ierr)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: state_dir(*), owner_start(*)
-            integer(c_int), value :: owner_pid
-            integer(c_int) :: ierr
-        end function fo_c_process_set_async_scope
-
-        function fo_c_reap_adopted_scope_zombies() &
-                bind(C, name='fo_c_reap_adopted_scope_zombies') result(ierr)
-            import :: c_int
-            integer(c_int) :: ierr
-        end function fo_c_reap_adopted_scope_zombies
-
-        integer(c_int) function fo_c_self_image_replaced() &
-                bind(C, name='fo_c_self_image_replaced')
-            import :: c_int
-        end function fo_c_self_image_replaced
-
-        integer(c_int) function fo_c_self_reexec() bind(C, name='fo_c_self_reexec')
-            import :: c_int
-        end function fo_c_self_reexec
-
-        subroutine fo_c_start_argv_logged(cwd, args, args_len, n_args, &
-                log_file, env_extra, pid, exitcode) &
-                bind(C, name='fo_c_start_argv_logged')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: cwd(*), args(*), log_file(*)
-            character(kind=c_char), intent(in) :: env_extra(*)
-            integer(c_int), value :: args_len, n_args
-            integer(c_int), intent(out) :: pid, exitcode
-        end subroutine fo_c_start_argv_logged
-
-        subroutine fo_c_poll_pid(pid, done, exitcode) &
-                bind(C, name='fo_c_poll_pid')
-            import :: c_int
-            integer(c_int), value :: pid
-            integer(c_int), intent(out) :: done, exitcode
-        end subroutine fo_c_poll_pid
-
-        subroutine fo_c_cancel_pid(pid, exitcode) bind(C, name='fo_c_cancel_pid')
-            import :: c_int
-            integer(c_int), value :: pid
-            integer(c_int), intent(out) :: exitcode
-        end subroutine fo_c_cancel_pid
-
-    end interface
-
 contains
-
-    subroutine process_scope_begin(state_dir, scope, exitcode)
-        !! Claim exact current-process ownership while retaining the caller scope.
-        character(len=*), intent(in) :: state_dir
-        type(process_scope_t), intent(inout) :: scope
-        integer, intent(out) :: exitcode
-        exitcode = int(fo_c_process_push_async_scope( &
-            trim(state_dir)//c_null_char, scope%previous))
-    end subroutine process_scope_begin
-
-    subroutine process_scope_end(scope, exitcode)
-        type(process_scope_t), intent(inout) :: scope
-        integer, intent(out) :: exitcode
-        exitcode = int(fo_c_process_pop_async_scope(scope%previous))
-    end subroutine process_scope_end
-
-    subroutine process_set_async_scope(state_dir, owner_pid, owner_start, exitcode)
-        !! Tie future async process launches in this owner to its durable state.
-        character(len=*), intent(in) :: state_dir, owner_start
-        integer, intent(in) :: owner_pid
-        integer, intent(out) :: exitcode
-        integer(c_int) :: c_exit
-
-        c_exit = fo_c_process_set_async_scope(trim(state_dir)//c_null_char, &
-            int(owner_pid, c_int), trim(owner_start)//c_null_char)
-        exitcode = int(c_exit)
-    end subroutine process_set_async_scope
-
-    subroutine process_reap_adopted_scope_zombies(exitcode)
-        !! Reap adopted dead children only in the exact registered scope owner.
-        integer, intent(out) :: exitcode
-
-        exitcode = int(fo_c_reap_adopted_scope_zombies())
-    end subroutine process_reap_adopted_scope_zombies
 
     subroutine process_setenv_default(name, value)
         character(len=*), intent(in) :: name, value
@@ -274,20 +173,42 @@ contains
         found = status%ok() .and. len(whole) <= len(path)
     end subroutine process_self_executable
 
+    subroutine process_self_image_remember()
+        !! Has to come before fo can be reinstalled.
+        type(status_t) :: status
+
+        call program_own(own_image, status)
+        if (status%ok()) call file_info(own_image, own_state, status)
+        if (.not. status%ok()) own_image = ''
+    end subroutine process_self_image_remember
+
     logical function process_self_image_replaced() result(replaced)
-        !! A different fo executable now sits at the path this process
-        !! started from: fo was reinstalled while it ran.
-        replaced = fo_c_self_image_replaced() /= 0_c_int
+        !! A different fo executable now sits at the remembered path: fo was
+        !! reinstalled while it ran.
+        type(file_info_t) :: now
+        type(status_t) :: status
+
+        replaced = .false.
+        if (.not. allocated(own_image)) return
+        if (own_image == '') return
+        call file_info(own_image, now, status)
+        if (.not. status%ok()) return
+        replaced = (now%device /= own_state%device .or. now%id /= own_state%id) .and. &
+            file_is_program(own_image)
     end function process_self_image_replaced
 
     subroutine process_self_reexec(ierr)
-        !! Become the executable at this process's start path, with the same
-        !! arguments and open descriptors. Returns only on failure.
-        use, intrinsic :: iso_fortran_env, only: output_unit
+        !! Become the executable at the remembered path, with the same
+        !! arguments and streams. Returns only on failure.
         integer, intent(out) :: ierr
+        type(job_t) :: job
+        type(status_t) :: status
 
         flush (output_unit)
-        ierr = int(fo_c_self_reexec())
+        job%program = own_image
+        call program_arguments(job%arguments)
+        call program_replace(job, status)
+        ierr = 1
     end subroutine process_self_reexec
 
     subroutine process_suppress_heartbeats(suppress)
@@ -535,33 +456,23 @@ contains
     end function process_detect_nproc
 
     subroutine process_start_argv_logged(cwd, packed_args, n_args, log_file, &
-            pid, exitcode, env_extra)
-        !! Start a quote-proof argv command in an owned process session.
+            pid, exitcode, env_extra, stays)
+        !! Start a quote-proof argv command that runs while fo goes on.
         !! packed_args uses the NUL-separated representation built by argv_push.
         !! Optional env_extra assignments override the inherited environment.
+        !! The command ends with fo, unless it stays.
         character(len=*), intent(in) :: cwd, packed_args, log_file
         integer, intent(in) :: n_args
         integer, intent(out) :: pid, exitcode
         character(len=*), intent(in), optional :: env_extra
+        logical, intent(in), optional :: stays
+        type(command_t) :: command
 
-        integer(c_int) :: c_pid, c_exit
-        integer :: args_len
-        character(kind=c_char) :: c_env(C_PATH_LEN)
-        logical :: has_env
-
-        args_len = len_trim(packed_args)
-        has_env = present(env_extra)
-        if (has_env) has_env = len_trim(env_extra) > 0
-        if (has_env) then
-            call to_c_string(env_extra, c_env)
-        else
-            c_env(1) = c_null_char
-        end if
-        call fo_c_start_argv_logged(trim(cwd)//c_null_char, packed_args, &
-            int(args_len, c_int), int(n_args, c_int), &
-            trim(log_file)//c_null_char, c_env, c_pid, c_exit)
-        pid = int(c_pid)
-        exitcode = int(c_exit)
+        call split_words(packed_args, n_args, command%words)
+        command%folder = trim(cwd)
+        command%log = trim(log_file)
+        if (present(env_extra)) command%environment = trim(env_extra)
+        call job_start(command, pid, exitcode, stays)
     end subroutine process_start_argv_logged
 
     subroutine process_run_logged(cwd, exe_path, log_file, append, timeout_s, &
@@ -589,42 +500,5 @@ contains
         call command_run(command, outcome)
         exitcode = outcome%exit_code
     end subroutine process_run_logged
-
-    subroutine process_poll_pid(pid, done, exitcode)
-        integer, intent(in) :: pid
-        logical, intent(out) :: done
-        integer, intent(out) :: exitcode
-
-        integer(c_int) :: c_done, c_exit
-
-        call fo_c_poll_pid(int(pid, c_int), c_done, c_exit)
-        done = c_done /= 0
-        exitcode = int(c_exit)
-    end subroutine process_poll_pid
-
-    subroutine process_cancel_pid(pid, exitcode)
-        !! Cancel only the registered session; stale or unknown pids return an error.
-        integer, intent(in) :: pid
-        integer, intent(out) :: exitcode
-
-        integer(c_int) :: c_exit
-
-        call fo_c_cancel_pid(int(pid, c_int), c_exit)
-        exitcode = int(c_exit)
-    end subroutine process_cancel_pid
-
-    subroutine to_c_string(text, c_text)
-        character(len=*), intent(in) :: text
-        character(kind=c_char), intent(out) :: c_text(:)
-
-        integer :: i, n
-
-        c_text = c_null_char
-        n = min(len_trim(text), size(c_text) - 1)
-        do i = 1, n
-            c_text(i) = char(iachar(text(i:i)), kind=c_char)
-        end do
-        c_text(n + 1) = c_null_char
-    end subroutine to_c_string
 
 end module fo_process

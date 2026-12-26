@@ -156,20 +156,6 @@ module fo_test_harness
             integer(c_int), value :: parent_reads
         end function c_pipe
 
-        integer(c_int) function c_process_containment_required() &
-                bind(C, name='fo_c_process_containment_required')
-            import :: c_int
-        end function c_process_containment_required
-
-        integer(c_int) function c_start_capture_monitor(monitor, cwd, arguments, &
-                environment, input_descriptor, output_descriptor, error_descriptor) &
-                bind(C, name='fo_c_start_capture_monitor')
-            import :: c_char, c_int, c_ptr
-            character(kind=c_char), intent(in) :: monitor(*), cwd(*)
-            type(c_ptr), intent(in) :: arguments(*), environment(*)
-            integer(c_int), value :: input_descriptor, output_descriptor, error_descriptor
-        end function c_start_capture_monitor
-
         integer(c_int) function c_close(descriptor) bind(C, name='fo_test_close')
             import :: c_int
             integer(c_int), value :: descriptor
@@ -662,11 +648,11 @@ contains
         type(c_ptr), allocatable, target :: argument_pointers(:), env_pointers(:)
         character(kind=c_char), allocatable, target :: argument_storage(:, :)
         character(kind=c_char), allocatable, target :: env_storage(:, :)
-        character(kind=c_char), allocatable, target :: cwd_bytes(:), input_storage(:), monitor_bytes(:)
+        character(kind=c_char), allocatable, target :: cwd_bytes(:), input_storage(:)
         character(kind=c_char), target :: read_chunk(16384)
         type(pollfd_t) :: poll_descriptors(3)
         integer(c_int) :: input_pipe(2), output_pipe(2), error_pipe(2)
-        integer(c_int) :: child, wait_status, waited, rc, containment_status, term_signal
+        integer(c_int) :: child, wait_status, waited, rc, term_signal
         integer(c_int) :: input_descriptor, output_descriptor, error_descriptor
         integer(c_int) :: timeout_value, poll_count, poll_slot(3), poll_ready
         integer(c_int) :: child_delay_ms
@@ -675,8 +661,6 @@ contains
         integer(c_int64_t) :: output_limit, started_ms
         integer :: i, wait_ms
         logical :: child_done, read_ok
-        logical :: monitor_mode
-        character(:), allocatable :: monitor_path
         character(:), allocatable :: pipe_error
         type(byte_buffer_t) :: captured_stdout, captured_stderr
 
@@ -744,39 +728,11 @@ contains
             goto 800
         end if
 
-        containment_status = c_process_containment_required()
-        if (containment_status < 0_c_int) then
-            call set_runner_error(result, 'probe child process-group capability')
+        child = c_spawn_redirected(argument_pointers, env_pointers, cwd_bytes, &
+            input_pipe, output_pipe, error_pipe, child_delay_ms)
+        if (child <= 0) then
+            call set_runner_error(result, 'start redirected external process')
             goto 800
-        end if
-        monitor_mode = containment_status > 0_c_int .and. .not. fs_is_windows()
-        if (monitor_mode) then
-            monitor_path = environment_value('FO_BIN')
-            if (len(monitor_path) == 0) then
-                call set_runner_error(result, &
-                    'contained process launch requires absolute pinned FO_BIN')
-                goto 800
-            end if
-            if (.not. fs_path_is_absolute(monitor_path)) then
-                call set_runner_error(result, &
-                    'contained process launch requires absolute pinned FO_BIN')
-                goto 800
-            end if
-            call encode_c_string(monitor_path, monitor_bytes)
-            child = c_start_capture_monitor(monitor_bytes, cwd_bytes, argument_pointers, &
-                env_pointers, input_pipe(1), output_pipe(2), error_pipe(2))
-            if (child <= 0) then
-                call set_runner_error(result, &
-                    'start contained command monitor from pinned FO_BIN: '//monitor_path)
-                goto 800
-            end if
-        else
-            child = c_spawn_redirected(argument_pointers, env_pointers, cwd_bytes, &
-                input_pipe, output_pipe, error_pipe, child_delay_ms)
-            if (child <= 0) then
-                call set_runner_error(result, 'start redirected external process')
-                goto 800
-            end if
         end if
 
         result%process_id = int(child)
@@ -877,8 +833,6 @@ contains
                     result%reaped = .true.
                     wait_status = -1
                     term_signal = 0
-                else if (monitor_mode) then
-                    rc = c_kill(child, 15_c_int)
                 else
                     if (.not. child_done) rc = c_kill(child, 15_c_int)
                     rc = c_kill(-child, 15_c_int)
@@ -886,7 +840,7 @@ contains
                 kill_deadline_ms = now_ms + 1000_c_int64_t
             end if
             if (result%timed_out .and. now_ms >= kill_deadline_ms) then
-                if (.not. monitor_mode .and. .not. fs_is_windows()) then
+                if (.not. fs_is_windows()) then
                     if (.not. child_done) rc = c_kill(child, 9_c_int)
                     rc = c_kill(-child, 9_c_int)
                 end if
@@ -987,8 +941,8 @@ contains
             goto 700
         end if
         ! A leader can close its pipes before descendants exit. Keep the
-        ! process group or contained monitor owned until its descendants finish.
-        call stop_owned_process(child, result%reaped, monitor_mode)
+        ! process group owned until its descendants finish.
+        call stop_owned_process(child, result%reaped)
         result%exit_code = int(wait_status)
         result%term_signal = int(term_signal)
         call buffer_to_text(captured_stdout, result%stdout)
@@ -999,7 +953,7 @@ contains
 
 700     continue
         result%runner_failed = .true.
-        call stop_owned_process(child, result%reaped, monitor_mode)
+        call stop_owned_process(child, result%reaped)
         call close_open_descriptors(input_pipe, output_pipe, error_pipe, &
             input_descriptor, output_descriptor, error_descriptor, rc)
         call buffer_to_text(captured_stdout, result%stdout)
@@ -1060,10 +1014,9 @@ contains
         end if
     end subroutine close_open_descriptors
 
-    subroutine stop_owned_process(child, reaped, monitor_mode)
+    subroutine stop_owned_process(child, reaped)
         integer(c_int), intent(in) :: child
         logical, intent(inout) :: reaped
-        logical, intent(in) :: monitor_mode
         integer(c_int) :: rc, wait_status, waited, term_signal
         integer(c_int64_t) :: deadline, now_ms
         integer :: attempts
@@ -1072,31 +1025,6 @@ contains
         if (child < 0) return
         if (fs_is_windows()) then
             if (.not. reaped) reaped = c_cancel(child) == 0
-            return
-        end if
-        if (monitor_mode) then
-            if (reaped) return
-            rc = c_kill(child, 15_c_int)
-            do attempts = 1, 200
-                waited = c_wait_child(child, wait_status, term_signal, 0_c_int)
-                if (waited == 1) then
-                    reaped = .true.
-                    return
-                end if
-                if (waited < 0) return
-                rc = c_poll(no_descriptors, 0_c_size_t, 20_c_int)
-            end do
-            ! The fresh monitor has a bounded descendant reap path. Keep
-            ! ownership scoped to its PID and let it finish that cleanup.
-            rc = c_kill(child, 15_c_int)
-            do
-                waited = c_wait_child(child, wait_status, term_signal, 1_c_int)
-                if (waited == 1) then
-                    reaped = .true.
-                    exit
-                end if
-                if (waited < 0) exit
-            end do
             return
         end if
         if (.not. reaped) rc = c_kill(child, 15_c_int)

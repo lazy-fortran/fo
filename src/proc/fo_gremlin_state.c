@@ -33,12 +33,10 @@
 #include "../util/fo_sys.h"
 
 int fo_gremlin_process_matches(int pid, const char *start);
-int fo_c_recover_async_scope(const char *state_dir, int owner_pid,
-                             const char *owner_start);
 int fo_c_execution_scratch_release(const char *view);
 int fo_c_execution_scratch_active(const char *view);
 
-/* A replacement owner has already recovered the previous owner's children.
+/* The children of the previous owner have ended before its lock was free.
    Preserve retained execution views but discard their disposable scratch. */
 static int cleanup_view_scratch(const char *state_dir) {
     char views[PATH_MAX], view[PATH_MAX];
@@ -322,8 +320,6 @@ int fo_gremlin_session_acquire(const char *project, const char *lane,
             e = EBUSY;
             goto fail;
         }
-        e = fo_c_recover_async_scope(dir, prior_pid, prior_start);
-        if (e != 0) goto fail;
     } else if (e != ENOENT) {
         goto fail;
     }
@@ -631,38 +627,11 @@ int fo_gremlin_session_renew_lease(const char *dir) {
     return atomic_write_file(dir, "lease.owner", text, (size_t)n);
 }
 
-#if defined(__APPLE__) || defined(__linux__)
-/* Ignore an inherited record unless it describes this exact guardian/owner pair. */
-static pid_t gremlin_task_parent(void) {
-    pid_t parent = getppid(), actual_owner;
-    const char *record = getenv("_FO_LIFELINE_TASK_PARENT");
-    long guardian, owner;
-    unsigned long long guardian_birth, owner_birth;
-    uint64_t actual_birth;
-    int alive;
-    char trailing;
-    if (record == NULL || sscanf(record, "%ld:%llu:%ld:%llu%c", &guardian,
-        &guardian_birth, &owner, &owner_birth, &trailing) != 4 ||
-        guardian != (long)parent || owner <= 1 || owner > INT_MAX ||
-        guardian_birth == 0 || owner_birth == 0) return parent;
-    if (fo_sys_process_info(parent, &actual_owner, NULL, NULL, &actual_birth,
-                            &alive) != 0 || !alive ||
-        actual_birth != (uint64_t)guardian_birth || actual_owner != (pid_t)owner)
-        return parent;
-    if (fo_sys_process_info((pid_t)owner, NULL, NULL, NULL, &actual_birth,
-                            &alive) != 0 || !alive ||
-        actual_birth != (uint64_t)owner_birth || getppid() != parent) return getppid();
-    return (pid_t)owner;
-}
-#endif
-
 /* Identity (pid and start stamp) of this process, or of its parent. */
 int fo_gremlin_client_identity(int parent, int *pid, char *start, int cap) {
 #if defined(_WIN32) && !defined(__CYGWIN__)
     if (parent) return ENOTSUP;
     *pid = (int)GetCurrentProcessId();
-#elif defined(__APPLE__) || defined(__linux__)
-    *pid = parent ? (int)gremlin_task_parent() : (int)getpid();
 #else
     *pid = parent ? (int)getppid() : (int)getpid();
 #endif
@@ -675,7 +644,7 @@ int fo_gremlin_process_matches(int pid, const char *start) {
     if (pid <= 0 || !start || !*start) return 0;
 #if !defined(_WIN32) || defined(__CYGWIN__)
     if (kill((pid_t)pid, 0) != 0 && errno != EPERM) return 0;
-    /* An exited process an unreaping subreaper still holds is not running. */
+    /* An ended process that its parent has not collected is not running. */
     int alive = 1;
     if (fo_sys_process_info((pid_t)pid, NULL, NULL, NULL, NULL, &alive) == 0 &&
         !alive) return 0;
@@ -811,9 +780,8 @@ static int host_lease_base(char *base, size_t cap) {
 struct admission_owner {
     int pid, weight;
     unsigned long long kind;
-    char start[64], state[PATH_MAX];
+    char start[64];
 };
-int fo_c_process_owned_by_scope(const char *, int, const char *);
 
 static int admission_gate(const char *scope, int create) {
     char path[PATH_MAX];
@@ -827,26 +795,15 @@ static int admission_gate(const char *scope, int create) {
 }
 
 static int admission_read(int fd, struct admission_owner *owner) {
-    char record[PATH_MAX + 160], *state;
+    char record[PATH_MAX + 160];
     ssize_t n = pread(fd, record, sizeof(record)-1, 0);
     if (n <= 0 || n >= (ssize_t)sizeof(record)-1) return EINVAL;
     record[n] = '\0';
     if (sscanf(record, "%d %63s %d %llx", &owner->pid, owner->start,
                &owner->weight, &owner->kind) != 4 || owner->pid <= 0 ||
         owner->weight < 1 || owner->weight > 1024) return EINVAL;
-    state = strchr(record, '\n');
-    if (!state) return EINVAL;
-    ++state;
-    n = strcspn(state, "\n");
-    if (n <= 0 || n >= PATH_MAX || state[n] != '\n' || state[n+1] != '\0')
-        return EINVAL;
-    memcpy(owner->state, state, (size_t)n); owner->state[n] = '\0';
     return 0;
 }
-
-#if defined(_WIN32) && !defined(__CYGWIN__)
-#include "fo_admission_windows.h"
-#endif
 
 static int admission_children_busy(const char *scope, int capacity) {
     char path[PATH_MAX];
@@ -863,206 +820,11 @@ static int admission_children_busy(const char *scope, int capacity) {
     return 0;
 }
 
-/* A guardian retains the original flock descriptions, not newly acquired
-   pathname locks. Wrappers may close inherited FDs; owner death cannot release
-   capacity while admitted descendants still hold their family reservations. */
-#if !defined(_WIN32) || defined(__CYGWIN__)
-static int admission_guard_path(int pid, const char *start, char *path,
-                                size_t cap) {
-    char base[PATH_MAX], directory[PATH_MAX];
-    int e = host_lease_base(base, sizeof(base));
-    if (e) return e;
-    if (snprintf(directory, sizeof(directory), "%s/guardians", base)
-        >= (int)sizeof(directory)) return ENAMETOOLONG;
-    e = fo_sys_mkdirs(directory, 0700);
-    if (e) return e;
-    if (snprintf(path, cap, "%s/%d-%s", directory, pid, start) >= (int)cap)
-        return ENAMETOOLONG;
-    return 0;
-}
-#endif
-
-int fo_gremlin_admission_is_guardian(int pid, const char *start) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    (void)pid; (void)start;
-    return 0; /* Native reservation records replace the Unix admission guardian. */
-#else
-    char path[PATH_MAX];
-    struct stat st;
-    if (admission_guard_path(pid, start, path, sizeof(path)) != 0) return 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return 0;
-    int active = flock(fd, LOCK_EX | LOCK_NB) != 0 &&
-                 (errno == EAGAIN || errno == EWOULDBLOCK);
-    active = active && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-             fo_private_fd(fd) &&
-             fo_gremlin_process_matches(pid, start);
-    close(fd);
-    return active;
-#endif
-}
-
-#if !defined(_WIN32) || defined(__CYGWIN__)
-static int admission_guard_close_fds(const int *fds, int weight, int ack, int marker,
-                                     int state_fd) {
-#ifdef __linux__
-    DIR *directory = opendir("/proc/self/fd");
-#else
-    DIR *directory = opendir("/dev/fd");
-#endif
-    if (!directory) return errno;
-    struct dirent *entry;
-    while ((entry = readdir(directory)) != NULL) {
-        char *end;
-        long value = strtol(entry->d_name, &end, 10);
-        if (*end || value < 0 || value > INT_MAX) continue;
-        int keep = value == dirfd(directory) || value == ack || value == marker ||
-                   value == state_fd;
-        for (int i = 0; i < weight; ++i) if (value == fds[i]) keep = 1;
-        if (!keep) close((int)value);
-    }
-    closedir(directory);
-    return 0;
-}
-
-static volatile sig_atomic_t admission_guard_terminated = 0;
-
-static void admission_guard_terminate(int signal_number) {
-    (void)signal_number;
-    admission_guard_terminated = 1;
-}
-
-#endif
-static int admission_guard_start(const char *scope, const int *fds, int weight,
-                                  int *guardian) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    (void)scope; (void)fds; (void)weight;
-    *guardian = 0;
-    return 0; /* Exact job drainage under the machine gate precedes every reuse. */
-#else
-    int handshake[2];
-    char owner_start[64], authority[PATH_MAX], state[PATH_MAX];
-    pid_t owner = getpid();
-    int e = fo_sys_process_start_text(owner, owner_start, sizeof(owner_start));
-    if (e) return e;
-    const char *state_hint = getenv("FO_GREMLIN_PROCESS_SCOPE_DIR");
-    const char *pid_hint = getenv("FO_GREMLIN_PROCESS_SCOPE_PID");
-    const char *start_hint = getenv("FO_GREMLIN_PROCESS_SCOPE_START");
-    state[0] = '\0';
-    if (state_hint && pid_hint && start_hint && atoi(pid_hint) == (int)owner &&
-        strcmp(start_hint, owner_start) == 0 && strlen(state_hint) < sizeof(state))
-        strcpy(state, state_hint);
-    if (snprintf(authority, sizeof(authority), "%s/authority", scope)
-        >= (int)sizeof(authority)) return ENAMETOOLONG;
-    /* The held directory pins the lane state's identity: a state directory
-       deleted and recreated at the same path (e.g. by a payload's mkdir -p)
-       is not the state the owner left behind. */
-    int state_fd = *state ? open(state, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
-    if (pipe(handshake) != 0) {
-        e = errno;
-        if (state_fd >= 0) close(state_fd);
-        return e;
-    }
-    pid_t pid = fork();
-    if (pid < 0) {
-        e = errno;
-        close(handshake[0]); close(handshake[1]);
-        if (state_fd >= 0) close(state_fd);
-        return e;
-    }
-    if (pid == 0) {
-        /* Ordinary owner cancellation must drain payloads before dropping their
-           reservation. The guardian is capacity bookkeeping, not payload, so
-           only an explicit TERM ends its wait early. */
-        signal(SIGTERM, admission_guard_terminate);
-        signal(SIGINT, SIG_IGN); signal(SIGHUP, SIG_IGN);
-        signal(SIGPIPE, SIG_IGN);
-        int detached = setsid() >= 0;
-        int detach_error = detached ? 0 : errno;
-        char stamp[64], marker_path[PATH_MAX];
-        int marker = -1;
-        e = detach_error ? detach_error : fo_sys_process_start_text(getpid(), stamp, sizeof(stamp));
-        if (e == 0) e = admission_guard_path((int)getpid(), stamp, marker_path,
-                                           sizeof(marker_path));
-        if (e == 0) {
-            marker = open(marker_path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
-            if (marker < 0) e = errno;
-            else if (flock(marker, LOCK_EX | LOCK_NB) != 0) e = errno;
-        }
-        if (e == 0) e = admission_guard_close_fds(fds, weight, handshake[1], marker,
-                                                  state_fd);
-        (void)write(handshake[1], &e, sizeof(e)); close(handshake[1]);
-        if (e) {
-            if (marker >= 0) { close(marker); unlink(marker_path); }
-            _exit(1);
-        }
-        struct timespec pause = {0, 20000000}, backoff = {1, 0};
-        for (;;) {
-            int alive = fo_gremlin_process_matches((int)owner, owner_start);
-            if (admission_guard_terminated) {
-                if (!alive && *state) (void)fo_c_recover_async_scope(state, (int)owner,
-                                                                    owner_start);
-                break;
-            }
-            struct stat st;
-            int observed = lstat(authority, &st);
-            int observation_error = observed < 0 ? errno : 0;
-            if (observation_error && observation_error != ENOENT) {
-                nanosleep(&pause, NULL);
-                continue;
-            }
-            int active = alive && observed == 0;
-            /* A deleted lane state directory holds no payload to drain. */
-            struct stat state_stat, held_stat;
-            int state_gone = 0;
-            if (*state && lstat(state, &state_stat) != 0) state_gone = errno == ENOENT;
-            else if (*state && state_fd >= 0 && fstat(state_fd, &held_stat) == 0)
-                state_gone = state_stat.st_dev != held_stat.st_dev ||
-                             state_stat.st_ino != held_stat.st_ino;
-            int payload_drained = alive || !*state || state_gone ||
-                fo_c_recover_async_scope(state, (int)owner, owner_start) == 0;
-            if (!active && payload_drained) {
-                int gate = -1;
-                e = 0;
-                /* A child may have validated the owner before its death but
-                   not yet locked its slot. Revoke under the same gate before
-                   checking drainage, keeping upstream capacity throughout. */
-                if (!alive) {
-                    /* A scope already collected needs no revocation. */
-                    gate = admission_gate(scope, 0);
-                    if (gate < 0) e = errno == ENOENT ? 0 : errno;
-                    else if (unlink(authority) != 0 && errno != ENOENT) e = errno;
-                }
-                if (!e) e = admission_children_busy(scope, weight);
-                if (gate >= 0) { fo_sys_unlock(gate); }
-                if (!e) break;
-            }
-            /* A dead owner's undrained scope is rescanned slowly, not 50 times
-               a second for as long as the failure lasts. */
-            nanosleep(!alive && !payload_drained ? &backoff : &pause, NULL);
-        }
-        /* Closing copies preserves any other live holder's flock. */
-        for (int i = 0; i < weight; ++i) close(fds[i]);
-        unlink(marker_path); close(marker);
-        if (!fo_gremlin_process_matches((int)owner, owner_start))
-            (void)fo_c_rm_rf(scope);
-        _exit(0);
-    }
-    close(handshake[1]);
-    if (state_fd >= 0) close(state_fd);
-    ssize_t n;
-    do { n = read(handshake[0], &e, sizeof(e)); } while (n < 0 && errno == EINTR);
-    close(handshake[0]);
-    if (n != sizeof(e)) e = EIO;
-    if (e) { (void)waitpid(pid, NULL, 0); return e; }
-    *guardian = (int)pid;
-    return 0;
-#endif
-}
-
 int fo_gremlin_host_lease_close(int fd) {
     if (fd < 0) return EINVAL;
-    return close(fd) == 0 ? 0 : errno;
+    int e = flock(fd, LOCK_UN) == 0 ? 0 : errno;
+    if (close(fd) != 0 && e == 0) e = errno;
+    return e;
 }
 
 static int admission_parent(const char *scope, uint64_t kind,
@@ -1071,30 +833,23 @@ static int admission_parent(const char *scope, uint64_t kind,
     struct stat st;
     if (snprintf(path, sizeof(path), "%s/authority", scope) >= (int)sizeof(path))
         return 0;
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    char retired[PATH_MAX];
-    if (snprintf(retired, sizeof(retired), "%s/retired", scope) >= (int)sizeof(retired))
-        return 0;
-    if (lstat(retired, &st) == 0 || errno != ENOENT) return 0;
-#endif
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
+    /* Only the live owner holds this lock, and only what it started inherits
+       the name of its scope. */
     int active = flock(fd, LOCK_EX | LOCK_NB) != 0 &&
                  (errno == EAGAIN || errno == EWOULDBLOCK);
     int valid = active && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
                 fo_private_fd(fd) &&
                 admission_read(fd, owner) == 0 && owner->kind == kind &&
-                fo_c_process_owned_by_scope(owner->state, owner->pid, owner->start);
+                owner->pid != (int)getpid();
     close(fd);
     return valid;
 }
 
 static int admission_publish(const char *base, uint64_t kind, int weight,
-                              char *scope, int cap, int *authority,
-                              const char *parent_scope,
-                              const struct admission_owner *parent) {
-    char directory[PATH_MAX], path[PATH_MAX], start[64], record[PATH_MAX+160];
-    const char *state = getenv("FO_GREMLIN_PROCESS_SCOPE_DIR");
+                              char *scope, int cap, int *authority) {
+    char directory[PATH_MAX], path[PATH_MAX], start[64], record[160];
     int n = snprintf(directory, sizeof(directory), "%s/scopes", base);
     if (n < 0 || n >= (int)sizeof(directory)) return ENAMETOOLONG;
     int e = fo_sys_mkdirs(directory, 0700);
@@ -1105,15 +860,6 @@ static int admission_publish(const char *base, uint64_t kind, int weight,
     int gate = admission_gate(scope, 1);
     if (gate < 0) { e = errno; goto failed; }
     close(gate);
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    /* Persist verified outer membership before arming the nested guardian. */
-    if (parent) {
-        e = admission_write_ancestor(scope, parent_scope, parent);
-        if (e) goto failed;
-    }
-#else
-    (void)parent_scope; (void)parent;
-#endif
     e = fo_sys_process_start_text(getpid(), start, sizeof(start));
     if (e) goto failed;
     n = snprintf(path, sizeof(path), "%s/authority", scope);
@@ -1121,49 +867,23 @@ static int admission_publish(const char *base, uint64_t kind, int weight,
     *authority = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
     if (*authority < 0) { e = errno; goto failed; }
     if (flock(*authority, LOCK_EX | LOCK_NB) != 0) { e = errno; goto failed; }
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    e = admission_bind_native_scope(scope, *authority);
-    if (e) goto failed;
-    state = getenv("FO_GREMLIN_PROCESS_SCOPE_DIR");
-    if (!state || !*state) { e = EIO; goto failed; }
-#endif
-    n = snprintf(record, sizeof(record), "%ld %s %d %llx\n%s\n",
-                 (long)getpid(), start, weight, (unsigned long long)kind,
-                 state && *state ? state : "-");
+    /* Older versions of fo expect the second line. */
+    n = snprintf(record, sizeof(record), "%ld %s %d %llx\n-\n",
+                 (long)getpid(), start, weight, (unsigned long long)kind);
     if (n < 0 || n >= (int)sizeof(record)) { e = ENAMETOOLONG; goto failed; }
     e = fo_sys_write_all(*authority, record, (size_t)n);
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (!e && fsync(*authority) != 0) e = errno;
-    if (!e) e = fo_sys_sync_dir(scope);
-#endif
     if (e == 0 && setenv("FO_GREMLIN_ADMISSION_SCOPE", scope, 1) != 0) e = errno;
     if (e == 0) return 0;
 failed:
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (*authority >= 0) (void)admission_unbind_native_scope(*authority);
-#endif
     if (*authority >= 0) { close(*authority); *authority = -1; }
     fo_c_rm_rf(scope); scope[0] = '\0'; return e;
 }
 
-int fo_gremlin_host_scope_retire(int *authority, int *guardian, const char *scope,
+int fo_gremlin_host_scope_retire(int *authority, const char *scope,
                                  const char *previous) {
     if (*authority < 0) return 0;
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    HANDLE machine_gate = admission_machine_gate();
-    if (!machine_gate) return errno;
-    char base[PATH_MAX];
-    int recovered = host_lease_base(base, sizeof(base));
-    if (!recovered) recovered = admission_recover_records(base);
-    if (recovered) { admission_machine_unlock(machine_gate); return recovered; }
-#endif
     int gate = admission_gate(scope, 0);
-    if (gate < 0) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-        admission_machine_unlock(machine_gate);
-#endif
-        return errno;
-    }
+    if (gate < 0) return errno;
     struct admission_owner owner;
     int e = admission_read(*authority, &owner);
     char path[PATH_MAX];
@@ -1171,25 +891,8 @@ int fo_gremlin_host_scope_retire(int *authority, int *guardian, const char *scop
         >= (int)sizeof(path)) e = ENAMETOOLONG;
     /* Revocation and child admission share this gate. Existing children retain
        their upstream reservation; no new sibling can enter a closing scope. */
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (e == 0) e = atomic_write_file(scope, "retired", "1\n", 2);
-#else
     if (e == 0 && unlink(path) != 0 && errno != ENOENT) e = errno;
-#endif
     if (e == 0) e = admission_children_busy(scope, owner.weight);
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (e == 0) e = admission_unbind_native_scope(*authority);
-    if (e == 0) e = admission_recover_records(base);
-    *guardian = 0;
-#else
-    if (e == 0 && *guardian > 0) {
-        pid_t done;
-        do { done = waitpid((pid_t)*guardian, NULL, 0); }
-        while (done < 0 && errno == EINTR);
-        if (done < 0 && errno != ECHILD) e = errno;
-        else *guardian = 0;
-    }
-#endif
     if (e == 0) {
         const char *current = getenv("FO_GREMLIN_ADMISSION_SCOPE");
         if (current && strcmp(current, scope) == 0) {
@@ -1203,45 +906,19 @@ int fo_gremlin_host_scope_retire(int *authority, int *guardian, const char *scop
         if (fo_c_rm_rf(scope) != 0) e = errno ? errno : EIO;
     }
     fo_sys_unlock(gate);
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    admission_machine_unlock(machine_gate);
-#endif
     return e;
 }
 
-#if !defined(_WIN32) || defined(__CYGWIN__)
-/* Remove admission entries whose owner is provably gone: a guardian marker
-   and a scope authority are held under flock while their owner lives, so an
-   entry is stale only when its recorded process identity no longer matches
-   and its lock can be taken (scopes also need drained children). Anything
-   unreadable, foreign or contended is left alone. */
+/* Remove scopes whose owner is provably gone: the owner keeps the authority
+   locked while it lives, so a scope is stale only when its recorded process
+   identity no longer matches, the lock can be taken and no child is left.
+   Anything unreadable, foreign or contended is left alone. */
 static void admission_collect_garbage(const char *base) {
     char directory[PATH_MAX], path[PATH_MAX], name[PATH_MAX];
     struct dirent *entry;
     struct stat st;
     DIR *dir;
 
-    if (snprintf(directory, sizeof(directory), "%s/guardians", base)
-        < (int)sizeof(directory) && (dir = opendir(directory)) != NULL) {
-        while ((entry = readdir(dir)) != NULL) {
-            int pid;
-            char start[64];
-            if (sscanf(entry->d_name, "%d-%63s", &pid, start) != 2 || pid <= 0)
-                continue;
-            if (snprintf(name, sizeof(name), "%d-%s", pid, start) >= (int)sizeof(name) ||
-                strcmp(name, entry->d_name) != 0 ||
-                fo_gremlin_process_matches(pid, start) ||
-                snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path))
-                continue;
-            int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-            if (fd < 0) continue;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-                flock(fd, LOCK_EX | LOCK_NB) == 0)
-                unlink(path);
-            close(fd);
-        }
-        closedir(dir);
-    }
     if (snprintf(directory, sizeof(directory), "%s/scopes", base)
         >= (int)sizeof(directory) || (dir = opendir(directory)) == NULL) return;
     while ((entry = readdir(dir)) != NULL) {
@@ -1264,7 +941,6 @@ static void admission_collect_garbage(const char *base) {
     }
     closedir(dir);
 }
-#endif
 
 /* An inherited scope delegates only within the admission domain that
    published it. A process whose FO_GREMLIN_ADMISSION_DIR names another domain,
@@ -1278,26 +954,15 @@ static int admission_scope_in_domain(const char *scope, const char *base) {
 
 int fo_gremlin_host_lease_acquire_weighted(const char *kind, int capacity,
                                            int weight, int *fds, int *slots,
-                                           int *authority, int *guardian, char *scope,
+                                           int *authority, char *scope,
                                            char *previous, int text_capacity) {
     char base[PATH_MAX], dir[PATH_MAX];
     const char *hint = getenv("FO_GREMLIN_ADMISSION_SCOPE");
     struct admission_owner parent;
     int e = host_lease_base(base, sizeof(base)), gate = -1, delegated = 0;
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    HANDLE machine_gate = NULL;
-#endif
-    *authority = -1; *guardian = 0; scope[0] = '\0'; previous[0] = '\0';
+    *authority = -1; scope[0] = '\0'; previous[0] = '\0';
     if (e) return e;
-#if !defined(_WIN32) || defined(__CYGWIN__)
     admission_collect_garbage(base);
-#endif
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    machine_gate = admission_machine_gate();
-    if (!machine_gate) return errno;
-    e = admission_recover_records(base);
-    if (e) goto done;
-#endif
     if (hint && *hint) {
         if (strlen(hint) >= (size_t)text_capacity) { e = ENAMETOOLONG; goto done; }
         strcpy(previous, hint);
@@ -1327,14 +992,9 @@ int fo_gremlin_host_lease_acquire_weighted(const char *kind, int capacity,
        wait for those holders, not a failure. */
     if (e == EBUSY) e = EAGAIN;
     if (e == 0) {
-        e = admission_publish(base, h, weight, scope, text_capacity, authority,
-                              previous, delegated ? &parent : NULL);
-        if (e == 0) e = admission_guard_start(scope, fds, weight, guardian);
+        e = admission_publish(base, h, weight, scope, text_capacity, authority);
         if (e != 0) {
             if (*authority >= 0) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-                (void)admission_unbind_native_scope(*authority);
-#endif
                 close(*authority); *authority = -1;
                 (void)fo_c_rm_rf(scope); scope[0] = '\0';
                 if (*previous) (void)setenv("FO_GREMLIN_ADMISSION_SCOPE", previous, 1);
@@ -1347,9 +1007,6 @@ int fo_gremlin_host_lease_acquire_weighted(const char *kind, int capacity,
     }
 done:
     if (gate >= 0) { fo_sys_unlock(gate); }
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    admission_machine_unlock(machine_gate);
-#endif
     return e;
 }
 

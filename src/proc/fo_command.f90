@@ -15,7 +15,7 @@ module fo_command
     implicit none
     private
 
-    public :: command_run, command_heartbeats
+    public :: command_run, command_heartbeats, command_prepare, command_report
 
     !! The limit that ended a command.
     integer, parameter, public :: LIMIT_NONE = 0, LIMIT_CPU = 1, LIMIT_WALL = 2, &
@@ -65,12 +65,12 @@ contains
         type(status_t) :: status, other
         logical :: has_ended
 
-        call prepare(command, job, status)
+        call command_prepare(command, job, status)
         if (status%ok()) call queue_open(queue, status)
         if (status%ok()) call program_start(run, job, status)
         if (.not. status%ok()) then
             outcome%exit_code = merge(127, 126, status%code == STD_ERR_NOT_FOUND)
-            call add_to_log(command, job, 'fo: '//status%message)
+            call command_report(job, 'fo: '//status%message)
         else
             call queue_program(queue, run, 1, status)
             call wait_within_limits(command, job, run, queue, outcome, has_ended)
@@ -92,7 +92,7 @@ contains
         call folder_close(job%folder, other)
     end subroutine command_run
 
-    recursive subroutine prepare(command, job, status)
+    recursive subroutine command_prepare(command, job, status)
         type(command_t), intent(in) :: command
         type(job_t), intent(out) :: job
         type(status_t), intent(out) :: status
@@ -126,7 +126,7 @@ contains
         job%output = stream_t(STREAM_FILE, append=.true.)
         call file_open(job%output%file, log, OPEN_WRITE, status, &
             merge(CREATE_IF_MISSING, CREATE_OR_EMPTY, command%append))
-    end subroutine prepare
+    end subroutine command_prepare
 
     recursive subroutine change_environment(changes, job)
         character(len=*), intent(in) :: changes
@@ -277,7 +277,7 @@ contains
         end if
         write (error_unit, '(a)') line
         ! Callers parse a log that is not appended to.
-        if (command%append) call add_to_log(command, job, line)
+        if (command%append) call command_report(job, line)
     end subroutine report_progress
 
     recursive subroutine report_stall(command, job, process, seconds)
@@ -299,7 +299,7 @@ contains
             'process may survive until that I/O returns. FO_IO_STALL_TIMEOUT sets this limit in '// &
             'seconds (0 disables it).'
         write (error_unit, '(a)') line
-        call add_to_log(command, job, line)
+        call command_report(job, line)
     contains
         function about(name) result(text)
             character(len=*), intent(in) :: name
@@ -312,8 +312,8 @@ contains
         end function about
     end subroutine report_stall
 
-    recursive subroutine add_to_log(command, job, line)
-        type(command_t), intent(in) :: command
+    recursive subroutine command_report(job, line)
+        !! Adds a line to the log of the command.
         type(job_t), intent(in) :: job
         character(len=*), intent(in) :: line
         type(file_info_t) :: info
@@ -324,7 +324,7 @@ contains
         text = line//new_line('a')
         call file_info(job%output%file, info, status)
         if (status%ok()) call file_write_at(job%output%file, info%size, text, len(text, int64), status)
-    end subroutine add_to_log
+    end subroutine command_report
 
     recursive integer function setting(name, default)
         !! A number of seconds from the environment.

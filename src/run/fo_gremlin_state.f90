@@ -5,6 +5,9 @@ module fo_gremlin_state
     use fx_immutable_store, only: IMMUTABLE_OK
     use fo_fs, only: fs_sleep_ms
     use fo_cache, only: cache_env_size
+    use fortstd_program, only: program_hold, program_let_go
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_t
     implicit none
     private
 
@@ -39,7 +42,7 @@ module fo_gremlin_state
     type, public :: gremlin_lease_group_t
         type(gremlin_lease_t) :: members(LEASE_GROUP_MAX) = gremlin_lease_t()
         integer :: count = 0
-        integer :: scope_fd = -1, guardian_pid = 0
+        integer :: scope_fd = -1
         character(len=PATH_LEN) :: scope = '', previous_scope = ''
         logical :: closing = .false.
     end type gremlin_lease_group_t
@@ -188,13 +191,13 @@ module fo_gremlin_state
         end function c_lease_acquire
 
         function c_host_lease_acquire_weighted(kind, capacity, weight, fds, slots, &
-                authority, guardian, scope, previous, text_capacity) &
+                authority, scope, previous, text_capacity) &
                 bind(C, name='fo_gremlin_host_lease_acquire_weighted') result(ierr)
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: kind(*)
             integer(c_int), value :: capacity, weight
             integer(c_int), intent(out) :: fds(*), slots(*)
-            integer(c_int), intent(out) :: authority, guardian
+            integer(c_int), intent(out) :: authority
             character(kind=c_char), intent(out) :: scope(*), previous(*)
             integer(c_int), value :: text_capacity
             integer(c_int) :: ierr
@@ -207,10 +210,10 @@ module fo_gremlin_state
             integer(c_int) :: ierr
         end function c_host_lease_close
 
-        function c_host_scope_retire(authority, guardian, scope, previous) &
+        function c_host_scope_retire(authority, scope, previous) &
                 bind(C, name='fo_gremlin_host_scope_retire') result(ierr)
             import :: c_char, c_int
-            integer(c_int), intent(inout) :: authority, guardian
+            integer(c_int), intent(inout) :: authority
             character(kind=c_char), intent(in) :: scope(*), previous(*)
             integer(c_int) :: ierr
         end function c_host_scope_retire
@@ -333,11 +336,11 @@ contains
         character(kind=c_char) :: start(START_LEN)
         integer(c_int) :: fd, is_owner, pid, c_error
         integer :: attempt
-        integer(c_int), parameter :: ENOENT_CODE = 2_c_int
+        integer(c_int), parameter :: ENOENT_CODE = 2_c_int, EBUSY_CODE = 16_c_int
 
-        ! Recovering a dead owner races its exiting descendants, whose records
-        ! and processes can vanish mid-scan (ENOENT). Recovery is idempotent and
-        ! releases the lane lock on failure, so retry such a transient failure.
+        ! Files of the previous owner can vanish while they are cleaned up
+        ! (ENOENT), and its lock is free a moment before it has ended (EBUSY).
+        ! Both release the lane lock and can be repeated.
         do attempt = 1, 5
             dir = c_null_char
             sid = c_null_char
@@ -350,7 +353,7 @@ contains
                 trim(lane_id)//c_null_char, dir, int(PATH_LEN, c_int), sid, &
                 int(ID_LEN, c_int), recovered, int(ID_LEN, c_int), fd, is_owner, &
                 pid, start, int(START_LEN, c_int))
-            if (c_error /= ENOENT_CODE) exit
+            if (c_error /= ENOENT_CODE .and. c_error /= EBUSY_CODE) exit
             call fs_sleep_ms(50)
         end do
         ierr = int(c_error)
@@ -367,7 +370,24 @@ contains
         session%lock_fd = int(fd)
         session%owner = is_owner /= 0
         session%attached = .not. session%owner
+        if (session%owner) call keep_lock(session%lock_fd)
     end subroutine gremlin_session_acquire
+
+    subroutine keep_lock(lock)
+        !! If this process crashes, the lock stays until the programs that it
+        !! started have ended. So the next owner finds none of them.
+        integer, intent(in) :: lock
+        type(status_t) :: status
+
+        call program_hold(file_t(handle=int(lock, int64)), status)
+    end subroutine keep_lock
+
+    subroutine let_lock_go(lock)
+        integer, intent(in) :: lock
+        type(status_t) :: status
+
+        call program_let_go(file_t(handle=int(lock, int64)), status)
+    end subroutine let_lock_go
 
     subroutine gremlin_session_recovery_complete(session, ierr, message)
         type(gremlin_session_t), intent(in) :: session
@@ -455,11 +475,14 @@ contains
             message = 'only the live session owner may release ownership'
             return
         end if
+        call let_lock_go(session%lock_fd)
         c_error = c_session_release(session%state_dir//c_null_char, &
             session%session_id//c_null_char, int(session%lock_fd, c_int))
         ierr = int(c_error)
         message = error_text(ierr)
-        if (ierr == 0) then
+        if (ierr /= 0) then
+            call keep_lock(session%lock_fd)
+        else
             session%lock_fd = -1
             session%owner = .false.
         end if
@@ -602,7 +625,7 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         integer(c_int) :: fds(LEASE_GROUP_MAX), slots(LEASE_GROUP_MAX), c_error
-        integer(c_int) :: authority, guardian
+        integer(c_int) :: authority
         character(kind=c_char) :: scope(PATH_LEN), previous(PATH_LEN)
         integer :: i
 
@@ -616,7 +639,7 @@ contains
         fds = -1_c_int
         slots = -1_c_int
         c_error = c_host_lease_acquire_weighted(trim(resource)//c_null_char, &
-            int(capacity, c_int), int(weight, c_int), fds, slots, authority, guardian, &
+            int(capacity, c_int), int(weight, c_int), fds, slots, authority, &
             scope, previous, int(PATH_LEN, c_int))
         ierr = int(c_error)
         busy = c_lease_is_busy(c_error) /= 0_c_int
@@ -625,13 +648,13 @@ contains
         ! A delegated child reservation is clamped to its parent's weight.
         group%count = count(fds(1:weight) >= 0_c_int)
         group%scope_fd = int(authority)
-        group%guardian_pid = int(guardian)
         group%scope = c_string(scope)
         group%previous_scope = c_string(previous)
         do i = 1, group%count
             group%members(i)%resource = trim(resource)
             group%members(i)%slot = int(slots(i))
             group%members(i)%lock_fd = int(fds(i))
+            call keep_lock(group%members(i)%lock_fd)
         end do
     end subroutine gremlin_host_lease_acquire_weighted
 
@@ -640,16 +663,14 @@ contains
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
         integer :: i, release_error
-        integer(c_int) :: c_error, authority, guardian
+        integer(c_int) :: c_error, authority
 
         ierr = 0
         message = ''
         authority = int(group%scope_fd, c_int)
-        guardian = int(group%guardian_pid, c_int)
-        c_error = c_host_scope_retire(authority, guardian, &
+        c_error = c_host_scope_retire(authority, &
             trim(group%scope)//c_null_char, trim(group%previous_scope)//c_null_char)
         group%scope_fd = int(authority)
-        group%guardian_pid = int(guardian)
         ! A closing ancestor retains its reservation until already admitted
         ! children finish. New descendants must reacquire ordinary capacity.
         if (c_lease_is_busy(c_error) /= 0_c_int) then
@@ -663,6 +684,7 @@ contains
         end if
         do i = 1, group%count
             if (group%members(i)%lock_fd < 0) cycle
+            call let_lock_go(group%members(i)%lock_fd)
             c_error = c_host_lease_close(int(group%members(i)%lock_fd, c_int))
             release_error = int(c_error)
             group%members(i)%lock_fd = -1

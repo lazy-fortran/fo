@@ -54,23 +54,21 @@ module fo_exec_service
 contains
 
     subroutine exec_start(job, cwd, packed, n_args, log_file, ierr, env, &
-            timeout_seconds)
+            timeout_seconds, stays)
         !! Start argv (argv_push packing) in an owned process session whose
-        !! output goes to log_file. ierr is the process setup error.
+        !! output goes to log_file. ierr is the process setup error. The job
+        !! ends with fo, unless it stays.
         type(exec_job_t), intent(out) :: job
         character(len=*), intent(in) :: cwd, packed, log_file
         integer, intent(in) :: n_args
         integer, intent(out) :: ierr
         character(len=*), intent(in), optional :: env
         integer, intent(in), optional :: timeout_seconds
+        logical, intent(in), optional :: stays
 
         job%log_file = log_file
-        if (present(env)) then
-            call process_start_argv_logged(cwd, packed, n_args, log_file, job%pid, &
-                ierr, env)
-        else
-            call process_start_argv_logged(cwd, packed, n_args, log_file, job%pid, ierr)
-        end if
+        call process_start_argv_logged(cwd, packed, n_args, log_file, job%pid, ierr, &
+            env, stays)
         if (ierr /= 0 .or. job%pid <= 0) then
             if (ierr == 0) ierr = 1
             job%pid = 0

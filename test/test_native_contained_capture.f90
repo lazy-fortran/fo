@@ -5,7 +5,7 @@ program test_native_contained_capture
     use fo_util, only: wall_time_seconds
     use fo_fs, only: fs_sleep_ms, fs_is_windows, fs_path_is_absolute, fs_realpath
     use fo_process, only: argv_push, process_getcwd, process_getpid, &
-        process_poll_pid, process_start_argv_logged, process_set_async_scope, &
+        process_poll_pid, process_start_argv_logged, &
         process_cancel_pid, process_exit
     use fo_gremlin_state, only: gremlin_session_t, gremlin_session_acquire, &
         gremlin_session_release
@@ -42,21 +42,11 @@ program test_native_contained_capture
             import :: c_int
         end function c_spawn_same_group_sentinel
 
-        integer(c_int) function c_containment_required() &
-                bind(C, name='fo_c_process_containment_required')
-            import :: c_int
-        end function c_containment_required
-
-        integer(c_int) function c_host_is_linux() bind(C, name='fo_test_host_is_linux')
-            import :: c_int
-        end function c_host_is_linux
-
     end interface
 
     character(len=4096) :: executable, cwd, mode, scratch_buffer
     character(:), allocatable :: scratch
     integer :: status
-    integer(c_int) :: containment_required
 
     status = test_os_initialize()
     if (status /= 162) error stop 'cannot initialize native binary test IO'
@@ -85,17 +75,8 @@ program test_native_contained_capture
         call outer_mode(trim(scratch_buffer))
     case default
         call make_scratch('fo-native-contained-capture', scratch)
-        containment_required = c_containment_required()
-        call assert_true(containment_required >= 0, &
-            'checks whether inherited containment is active')
-        if (containment_required < 0) then
-            call finish_assertions(retain_failed_scratch=.true.)
-        else if (containment_required == 1) then
-            call contained_mode(trim(scratch))
-        else
-            call run_oracle(trim(scratch))
-            call finish_assertions(retain_failed_scratch=.true.)
-        end if
+        call run_oracle(trim(scratch))
+        call finish_assertions(retain_failed_scratch=.true.)
     end select
 
 contains
@@ -205,13 +186,6 @@ contains
             call process_exit(70)
         end if
         call write_identity(trim(root)//'/outer.pid', process_getpid())
-        call process_set_async_scope(session%state_dir, session%owner_pid, &
-            session%owner_start, ierr)
-        if (ierr /= 0) then
-            call gremlin_session_release(session, status, message)
-            call process_exit(71)
-        end if
-
         packed = ''
         count = 0
         child_pid = -1
@@ -296,18 +270,6 @@ contains
         call assert_true(sentinel_running, 'same-group sentinel is initially running')
         call write_identity(trim(root)//'/sentinel.pid', sentinel_pid)
 
-        containment_required = c_containment_required()
-        if (c_host_is_linux() == 1) then
-            ! Since descendants may create native sessions, a nested launch runs
-            ! under the inherited async filter without the strict group mode.
-            call assert_equal_integer(seccomp_mode(), 2, &
-                'nested async launch runs under the inherited async filter')
-            call assert_equal_integer(int(containment_required), 0, &
-                'nested async launch keeps native process groups available')
-        else
-            call assert_equal_integer(int(containment_required), 0, &
-                'nested launch uses the available standard process boundary')
-        end if
         async_args = ''
         async_count = 0
         call argv_push(async_args, async_count, trim(executable))
@@ -633,25 +595,6 @@ contains
         call process_exit(82)
     end subroutine signal_helper
 
-    integer function seccomp_mode() result(mode)
-        !! The Seccomp field of /proc/self/status, or -1 when unavailable.
-        character(len=256) :: line
-        integer :: unit, ios
-
-        mode = -1
-        open (newunit=unit, file='/proc/self/status', status='old', action='read', &
-            iostat=ios)
-        if (ios /= 0) return
-        do
-            read (unit, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            if (index(line, 'Seccomp:') /= 1) cycle
-            read (line(9:), *, iostat=ios) mode
-            if (ios /= 0) mode = -1
-            exit
-        end do
-        close (unit)
-    end function seccomp_mode
 
     subroutine timeout_helper()
         character(len=4096) :: target_path, ready_path, descendant_path, heartbeat_path
