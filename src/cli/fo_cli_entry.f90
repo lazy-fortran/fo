@@ -131,7 +131,11 @@ contains
             end if
         case ('test')
             call process_export_self_driver()
-            call cmd_test()
+            if (first_option() == '--users') then
+                call cmd_pins(users=.true.)
+            else
+                call cmd_test()
+            end if
         case ('verify')
             call cmd_verify()
         case ('gremlin')
@@ -155,7 +159,11 @@ contains
         case ('clean')
             call cmd_clean()
         case ('update')
-            call cmd_update()
+            if (first_option() == '--pins') then
+                call cmd_pins(users=.false.)
+            else
+                call cmd_update()
+            end if
         case ('install')
             call cmd_install()
         case ('lock')
@@ -419,7 +427,7 @@ contains
             write (output_unit, '(a)') '  lint --guard [BASE]      weakened contracts, new unsafe markers since BASE'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
-            write (output_unit, '(a)') '  update     re-fetch git/registry dependencies on the next build'
+            write (output_unit, '(a)') '  update     re-fetch git/registry dependencies on the next build (--pins: raise pins)'
             write (output_unit, '(a)') &
                 '  install    install release app executables into prefix/bin'
             write (output_unit, '(a)') '  lock       write fo.lock for current compiler, flags, and deps'
@@ -535,6 +543,15 @@ contains
                 call print_gremlin_usage(output_unit, 'help')
             case ('doc')
                 call doc_print_usage(output_unit)
+            case ('update')
+                write (output_unit, '(a)') 'usage: fo update'
+                write (output_unit, '(a)') '  re-fetch git and registry dependencies on the next build'
+                write (output_unit, '(a)') 'usage: fo update --pins [--only NAME,...] [--then COMMAND] [DIR ...]'
+                write (output_unit, '(a)') '  raise pinned commits to the head of their repositories, then run fo test'
+                write (output_unit, '(a)') '  DIR             projects, done in the order of their dependencies'
+                write (output_unit, '(a)') '  --only NAME,... these repositories; default: those of the same owner'
+                write (output_unit, '(a)') '  --then COMMAND  run in each project that passed, such as a commit'
+                write (output_unit, '(a)') '  The first failure stops. The next run continues there.'
             case ('fmt')
                 write (output_unit, '(a)') 'usage: fo fmt [--changed] [--check] [paths...]'
                 write (output_unit, '(a)') '  -h, --help  show this help without formatting files'
@@ -567,6 +584,8 @@ contains
             write (out, '(a)') 'Run project tests from fpm.toml or CTest.'
             write (out, '(a)') ''
             write (out, '(a)') 'options:'
+            write (out, '(a)') '  --users DIR ... run the tests of these projects with this one in'
+            write (out, '(a)') '                  place of the commit they pin; has to come first'
             write (out, '(a)') '  --only-changed  cases affected by changes since Git HEAD'
             write (out, '(a)') '  --since REF     cases affected by changes since Git revision REF'
             write (out, '(a)') '  --all           include slow tests'
@@ -2659,6 +2678,36 @@ contains
             write (output_unit, '(a,i0,a)') 'dropped cached sources and objects for ', &
                 n_deps, ' external dependency(ies); the next build re-fetches them'
         end subroutine cmd_update
+
+        function first_option() result(option)
+            character(len=:), allocatable :: option
+            character(len=16) :: arg
+
+            arg = ''
+            if (command_argument_count() > 1) call get_command_argument(2, arg)
+            option = trim(arg)
+        end function first_option
+
+        subroutine cmd_pins(users)
+            use fo_pins, only: pins_command, users_command
+            use fortstd_string, only: string_list_t
+            use fortstd_program, only: program_arguments
+            logical, intent(in) :: users
+            type(string_list_t) :: all, rest
+            integer :: i
+            logical :: failed
+
+            call program_arguments(all)
+            do i = 3, all%n
+                call rest%push(all%items(i)%s)
+            end do
+            if (users) then
+                call users_command(rest, failed)
+            else
+                call pins_command(rest, failed)
+            end if
+            if (failed) call process_exit(1)
+        end subroutine cmd_pins
 
         subroutine cmd_info()
             character(len=:), allocatable :: text
