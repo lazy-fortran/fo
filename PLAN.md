@@ -11,11 +11,11 @@ failure detection. The workspace master plan, when present, owns delivery order.
 
 fo reaches the operating system only through the [system interface](https://github.com/lazy-fortran/fortstd/blob/main/SYSTEM.md) of fortstd, on Linux, macOS and
 Windows. Watching, the environment, finding sources and all programs are done: programs of a crashed fo end by
-themselves, and a lane or a host slot is free only when they have ended. All sources of fo are Fortran.
+themselves, and a lane or a host slot is free only when they have ended. All sources of fo are Fortran and
+declare no function of the C library.
 `fo_input_tree` alone decides what a frozen copy of a project contains, and `fo_driver` keeps the copy of fo that a
 session runs with.
 
-- [ ] `fo_remote_cache` and `fo_stat_memo` still declare functions of the C library.
 - [ ] The Windows test support calls removed C functions of fo and moves to fortstd (#139, #142). fo on Windows also needs
       a file `fo.exe.manifest` with `activeCodePage` UTF-8 beside the program, so that `open` accepts all names.
 
