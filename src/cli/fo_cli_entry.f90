@@ -412,6 +412,7 @@ contains
             write (output_unit, '(a)') '  lint --unsafe-inventory  marked and unmarked unsafe sites per kind'
             write (output_unit, '(a)') '  lint --possible=CODES    also report possible findings 802,804,...'
             write (output_unit, '(a)') '  lint --all               report every possible finding'
+            write (output_unit, '(a)') '  lint --strict            fail on everything neither proven nor marked unsafe'
             write (output_unit, '(a)') '  lint --guard [BASE]      weakened contracts, new unsafe markers since BASE'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
@@ -2233,6 +2234,10 @@ contains
             deep = has_arg('--deep')
             fix = has_arg('--fix')
             safety = .not. has_arg('--no-safety')
+            if (has_arg('--strict') .and. .not. safety) then
+                write (error_unit, '(a)') 'fo lint: --strict cannot combine with --no-safety'
+                call process_exit(2)
+            end if
             roots = has_arg('--library-roots')
             inventory = has_arg('--unsafe-inventory')
             possible = ''
@@ -2256,7 +2261,8 @@ contains
                 call get_command_argument(i, argument)
                 select case (trim(argument))
                 case ('--deep', '--fix', '--json', '--json=compact', '--json=full', &
-                      '--no-safety', '--library-roots', '--unsafe-inventory', '--all')
+                      '--no-safety', '--library-roots', '--unsafe-inventory', '--all', &
+                      '--strict')
                     cycle
                 case default
                     if (index(argument, '--possible=') == 1) then
@@ -2295,7 +2301,8 @@ contains
                 call process_exit(2)
             end if
             call command_lint('.', selected(:n_selected), deep, fix, json_mode, text, &
-                deep_report, tail, err_text, exitcode, safety, roots, inventory, possible)
+                deep_report, tail, err_text, exitcode, safety, roots, inventory, possible, &
+                has_arg('--strict'))
             if (len(text) > 0) write (output_unit, '(a)', advance='no') text
             if (len(deep_report) > 0) call lint_deep_print(deep_report)
             call emit_command(tail, err_text, exitcode)

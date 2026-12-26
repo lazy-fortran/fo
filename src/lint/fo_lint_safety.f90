@@ -27,6 +27,8 @@ module fo_lint_safety
         character(len=:), allocatable :: file, message, category
         integer :: line = 0, column = 0, code = 0
         logical :: definite = .false.
+        !! A possible finding of a kind the file marks with !$fo unsafe(kind).
+        logical :: marked = .false.
     end type safety_finding_t
 
     type :: unsafe_inventory_t
@@ -35,6 +37,8 @@ module fo_lint_safety
         integer :: marked(4) = 0, unmarked(4) = 0
         character(len=:), allocatable :: reasons
         integer :: files = 0, parsed = 0
+        !! Procedures with goto, entry and similar, about which nothing is reported.
+        integer :: unsound = 0
     end type unsafe_inventory_t
 
     character(len=12), parameter :: ffi_tokens(4) = [character(len=12) :: &
@@ -167,6 +171,12 @@ contains
                 findings(n_findings)%definite = mod(res%diagnostics(j)%code, 2) == 1
                 findings(n_findings)%message = res%diagnostics(j)%message
                 findings(n_findings)%category = safety_code_name(res%diagnostics(j)%code)
+                select case (res%diagnostics(j)%code)
+                case (812)
+                    findings(n_findings)%marked = index(res%summary, 'omp:') > 0
+                case (816)
+                    findings(n_findings)%marked = index(res%summary, 'pointer:') > 0
+                end select
             end do
         end subroutine collect
 
@@ -360,6 +370,7 @@ contains
             findings(n_findings)%definite = definite
             findings(n_findings)%code = merge(831, 832, definite)
             findings(n_findings)%category = 'ffi'
+            findings(n_findings)%marked = .not. definite
             findings(n_findings)%message = message
         end subroutine add
     end subroutine ffi_convention
@@ -634,6 +645,7 @@ contains
             call add_marks(set%mods(i)%unsafe_kinds, marked)
             do j = 1, set%mods(i)%nproc
                 associate (q => set%mods(i)%procs(j))
+                    if (.not. q%sound) inventory%unsound = inventory%unsound + 1
                     if (allocated(q%unsafe_kinds)) call add_marks(q%unsafe_kinds, &
                         marked)
                     if (index(set%mods(i)%unsafe_kinds, 'global:') > 0) cycle

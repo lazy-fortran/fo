@@ -21,6 +21,7 @@ app/main.f90:6:5: warning [802 allocation] m_e may not be allocated when update 
 | (default) | definite findings are errors and fail `fo lint`; possible findings of codes that meet the precision target are warnings |
 | `--possible=CODES` | also report possible findings 802, 804, 806, 808, 810 and 812 (comma-separated codes); off by default until their sampled precision reaches 90 % |
 | `--all` | report every possible finding |
+| `--strict` | report every possible finding and fail unless everything is proven or marked, see below |
 | `--no-safety` | skip the safety checks |
 | `--library-roots` | public module procedures are also entry points |
 | `--unsafe-inventory` | count marked and unmarked unsafe sites per kind, with reasons |
@@ -36,6 +37,20 @@ subroutine bump()
     hits = hits + 1
 end subroutine bump
 ```
+
+`fo lint --strict` fails on everything the analysis leaves open:
+
+- every definite and possible finding, except possible races and pointer lifetimes in files marked `unsafe(omp)` or
+  `unsafe(pointer)`,
+- every unsafe site without a marker, as counted by `--unsafe-inventory`,
+- every file or procedure the analysis cannot read, such as one with `goto` or `entry`.
+
+Passing is not yet a proof: an index, substring or product about which the analysis knows nothing is not reported
+([fortfront#3175](https://github.com/lazy-fortran/fortfront/issues/3175)).
+
+It is meant for code written for it from the start, such as a kernel or a compiler. A possible finding that is a false alarm is
+settled by a contract or by a clearer program. The [levels](https://github.com/lazy-fortran/standard/blob/main/docs/safe-fortran.md)
+say which code uses which mode.
 
 Contracts are comments as well, checked by the analysis and, when it cannot
 decide them, by z3 if it is on `PATH`:

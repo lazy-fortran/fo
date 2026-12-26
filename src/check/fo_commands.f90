@@ -454,7 +454,7 @@ contains
     end subroutine frontend_report
 
     subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
-            err_text, exitcode, safety, library_roots, inventory_report, possible)
+            err_text, exitcode, safety, library_roots, inventory_report, possible, strict)
         !! `sources` are absolute normalized paths; none selects the project.
         !! Human output is text, then the deep diagnostics in `deep_report`
         !! (rendered by fo_lint_deep, which writes to stdout), then tail.
@@ -469,6 +469,8 @@ contains
         !! Possible findings shown besides the default ones: codes separated
         !! by commas, or 'all'.
         character(len=*), intent(in), optional :: possible
+        !! Fails unless every site is proven safe or marked with a reason.
+        logical, intent(in), optional :: strict
         character(len=:), allocatable, intent(out) :: text, deep_report, tail, err_text
         integer, intent(out) :: exitcode
 
@@ -482,7 +484,8 @@ contains
         type(builder_t) :: out
         integer :: n_findings, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
-        logical :: matched, run_safety, roots, show_inventory
+        logical :: matched, run_safety, roots, show_inventory, is_strict
+        integer :: n_open
         type(safety_finding_t), allocatable :: safety_findings(:)
         type(unsafe_inventory_t) :: inventory
         character(len=:), allocatable :: safety_error
@@ -557,6 +560,9 @@ contains
         if (present(library_roots)) roots = library_roots
         show_inventory = .false.
         if (present(inventory_report)) show_inventory = inventory_report
+        is_strict = .false.
+        if (present(strict)) is_strict = strict
+        n_open = 0
         n_safety = 0
         n_hidden = 0
         n_safety_errors = 0
@@ -577,13 +583,16 @@ contains
             ! are reported only on request.
             j = 0
             do i = 1, n_safety
-                if (.not. gated(safety_findings(i)%code, possible)) then
+                if (is_strict .or. .not. gated(safety_findings(i)%code, possible)) then
                     j = j + 1
                     safety_findings(j) = safety_findings(i)
                 end if
             end do
             n_hidden = n_safety - j
             n_safety = j
+            if (is_strict) n_open = count(.not. safety_findings(:n_safety)%marked) + &
+                sum(inventory%unmarked) + inventory%unsound + inventory%files - &
+                inventory%parsed
         end if
         if (show_inventory) then
             text = safety_inventory_text(inventory)
@@ -642,10 +651,17 @@ contains
             tail = out%str()
             if (n_hidden > 0) tail = tail//hidden_note(n_hidden)
         end if
+        if (n_open > 0 .and. .not. json) then
+            write (scratch, '(a,i0,a,i0,a,i0,a)') 'strict: ', sum(inventory%unmarked), &
+                ' unsafe site(s) without a marker, ', inventory%unsound, &
+                ' procedure(s) and ', inventory%files - inventory%parsed, &
+                ' file(s) that cannot be analysed'
+            tail = tail//trim(scratch)//LF
+        end if
         if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_findings + n_warnings + n_safety_errors > 0 .or. &
+        else if (n_findings + n_warnings + n_safety_errors + n_open > 0 .or. &
             deep_status == 1) then
             exitcode = 1
         end if
