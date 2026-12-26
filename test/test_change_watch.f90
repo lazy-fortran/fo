@@ -1,212 +1,169 @@
 program test_change_watch
-    use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_associated, c_char, &
-        c_null_char
-    use fx_watch, only: watcher_init
-    use fo_change_watch, only: change_watch_t, change_watch_poll, change_watch_close
+    !! New folders, lost changes, retired and closed roots.
+    use, intrinsic :: iso_c_binding, only: c_int
+    use, intrinsic :: iso_fortran_env, only: int64
+    use fortstd_system, only: time_steady
+    use fo_change_watch, only: change_watch_t, change_watch_add_context, change_watch_add_root, &
+        change_watch_close, change_watch_init, change_watch_poll, CHANGE_DELETE, CHANGE_MODIFY, &
+        CHANGE_RECONCILE
     use fo_fs, only: fs_make_dir, fs_remove_file, fs_remove_tree
+    use fo_gremlin_generation, only: generation_context_t
     use fo_util, only: make_tmpfile
     implicit none
     interface
-        function native_open(ierr) bind(C, name='fo_change_native_open') result(handle)
-            import :: c_ptr, c_int
-            integer(c_int), intent(out) :: ierr
-            type(c_ptr) :: handle
-        end function native_open
-        subroutine native_close(handle) bind(C, name='fo_change_native_close')
-            import :: c_ptr
-            type(c_ptr), value :: handle
-        end subroutine native_close
-        subroutine native_clear(handle) bind(C, name='fo_change_native_clear_roots')
-            import :: c_ptr
-            type(c_ptr), value :: handle
-        end subroutine native_clear
-        integer(c_int) function native_root(handle, path) &
-                bind(C, name='fo_change_native_root')
-            import :: c_ptr, c_char, c_int
-            type(c_ptr), value :: handle
-            character(c_char), intent(in) :: path(*)
-        end function native_root
-        integer(c_int) function native_reconcile(handle) &
-                bind(C, name='fo_change_native_reconcile')
-            import :: c_ptr, c_int
-            type(c_ptr), value :: handle
-        end function native_reconcile
-        integer(c_int) function native_poll(handle, timeout, path, capacity, kind) &
-                bind(C, name='fo_change_native_poll')
-            import :: c_ptr, c_int, c_char
-            type(c_ptr), value :: handle
-            integer(c_int), value :: timeout, capacity
-            character(c_char), intent(out) :: path(*)
-            integer(c_int), intent(out) :: kind
-        end function native_poll
-        integer(c_int) function native_pending(handle) &
-                bind(C, name='fo_change_native_pending')
-            import :: c_ptr, c_int
-            type(c_ptr), value :: handle
-        end function native_pending
         integer(c_int) function close_fd(fd) bind(C, name='close')
             import :: c_int
             integer(c_int), value :: fd
         end function close_fd
-        integer(c_int) function chmod(path, mode) bind(C, name='chmod')
-            import :: c_char, c_int
-            character(c_char), intent(in) :: path(*)
-            integer(c_int), value :: mode
-        end function chmod
     end interface
-    character(len=4096) :: root, directory, file, event, line
-    character(len=64) :: fdinfo
-    type(c_ptr) :: watch
-    integer(c_int) :: ierr, kind
-    integer :: unit, ios, limit, i, stage, descriptor
+    integer(int64), parameter :: SECOND = 1000000000_int64
+    type(change_watch_t) :: watch
+    type(generation_context_t) :: context
+    character(len=4096) :: root, other, directory, file, event
+    integer :: ierr, kind, i, stage
+    logical :: got, quiet
 
-    call test_fx_timeout_contract()
-    watch = native_open(ierr)
-    if (.not. c_associated(watch)) then
-        if (ierr /= 0) error stop 'cannot initialize native watcher'
-        print *, 'native Linux fixture skipped'
-        stop
-    end if
-    open (newunit=unit, file='/proc/sys/fs/inotify/max_queued_events', &
-        status='old', action='read', iostat=ios)
-    if (ios /= 0) then
-        call native_close(watch)
-        print *, 'native inotify stress skipped; portable provider fixture runs separately'
-        stop
-    end if
-    close (unit)
-    call make_tmpfile('fo-change-provider', root)
-    call fs_make_dir(trim(root))
-    directory = trim(root)//'/nested'
-    file = trim(directory)//'/input'
+    call make_tmpfile('fo-change', root)
+    call fs_make_dir(trim(root)//'/project')
+    call fs_make_dir(trim(root)//'/other')
+
     stage = 1
-    kind = 0
-    ierr = native_root(watch, trim(root)//c_null_char)
+    call change_watch_init(watch, trim(root)//'/project', ierr)
     if (ierr /= 0) call fail()
-    ierr = native_reconcile(watch)
-    if (ierr /= 0) call fail()
+    root = watch%roots(1)(:len_trim(watch%roots(1)) - len('/project'))
+    other = trim(root)//'/other'
+    directory = trim(root)//'/project/nested'
+    file = trim(directory)//'/input'
+    call settle()
 
-    ! Populate a new subtree before polling its creation notification. The
-    ! reconciler must include its contents, then observe subsequent edits.
+    ! A new folder with contents is one reconciliation, and later changes in it
+    ! are seen.
     stage = 2
     call fs_make_dir(trim(directory))
-    call write_input()
-    if (native_pending(watch) /= 1) call fail()
-    ierr = native_poll(watch, 100, event, len(event), kind)
-    if (ierr /= 0 .or. kind /= 4) call fail()
-    call write_input()
-    ierr = native_poll(watch, 100, event, len(event), kind)
-    if (ierr /= 0 .or. kind /= 1) call fail()
-    if (event(:len_trim(file)) /= trim(file)) call fail()
+    call write_file(trim(file))
+    call expect(CHANGE_RECONCILE, '')
+    call settle()
+    call write_file(trim(file))
+    call expect(CHANGE_MODIFY, trim(file))
+    call settle()
 
-    ! Pending buffers and kernel notifications cannot be certified quiet.
-    do i = 1, 100
-        ierr = native_poll(watch, 0, event, len(event), kind)
-        if (ierr /= 0) call fail()
-        if (kind == 0 .and. native_pending(watch) == 0) exit
-    end do
-    if (i > 100) call fail()
-
-    ! Alternate create/delete to overflow the actual kernel queue. There are
-    ! no directory events here, so reconciliation can only mean queue loss.
+    ! More changes than the system remembers. No folder is involved, so a
+    ! reconciliation can only mean that some were lost. macOS may keep all.
     stage = 3
-    limit = 16384
-    open (newunit=unit, file='/proc/sys/fs/inotify/max_queued_events', &
-        status='old', action='read', iostat=ios)
-    if (ios == 0) then
-        read (unit, *, iostat=ios) limit
-        close (unit)
-    end if
-    if (limit < 1 .or. limit > 262144) call fail()
-    do i = 1, limit + 1
-        call write_input()
+    do i = 1, 20000
+        call write_file(trim(file))
         call fs_remove_file(trim(file))
     end do
-    do i = 1, limit + 64
-        ierr = native_poll(watch, 100, event, len(event), kind)
+    kind = 0
+    do i = 1, 100000
+        call change_watch_poll(watch, 200, event, kind, got, ierr)
         if (ierr /= 0) call fail()
-        if (kind == 4) exit
+        if (.not. got .or. kind == CHANGE_RECONCILE) exit
     end do
-    if (kind /= 4) call fail()
-    call write_input()
-    ierr = native_poll(watch, 100, event, len(event), kind)
-    if (ierr /= 0 .or. kind == 0) call fail()
+    if (kind /= CHANGE_RECONCILE .and. is_linux()) call fail()
+    call settle()
+    call write_file(trim(file))
+    call expect(CHANGE_MODIFY, trim(file))
+    call fs_remove_file(trim(file))
+    call expect(CHANGE_DELETE, trim(file))
 
-    ! Retiring a closure root drops its subscriptions.
+    ! A root that no context declares any more is silent.
     stage = 4
-    call native_clear(watch)
-    ierr = native_reconcile(watch)
+    call change_watch_add_root(watch, trim(other), ierr)
     if (ierr /= 0) call fail()
-    call write_input()
-    ierr = native_poll(watch, 0, event, len(event), kind)
-    if (ierr /= 0 .or. kind /= 0) call fail()
+    call write_file(trim(other)//'/first')
+    call expect(CHANGE_MODIFY, trim(other)//'/first')
+    call change_watch_add_context(watch, context, ierr)
+    if (ierr /= 0) call fail()
+    call write_file(trim(other)//'/second')
+    call settle(silent=trim(other))
 
-    ! Permission failures propagate instead of appearing as an idle poll.
+    ! A single file as root, not its neighbour.
     stage = 5
-    ierr = chmod(trim(directory)//c_null_char, 0)
+    call change_watch_add_root(watch, trim(other)//'/first', ierr)
     if (ierr /= 0) call fail()
-    ierr = native_root(watch, trim(directory)//c_null_char)
-    if (ierr /= 0) call fail()
-    ierr = native_reconcile(watch)
-    if (ierr /= 13) call fail()
-    ierr = chmod(trim(directory)//c_null_char, int(o'700'))
-    ! Closing the kernel descriptor must report a polling error. Find it using
-    ! Linux's public fdinfo view rather than depending on provider struct layout.
+    call write_file(trim(other)//'/second')
+    call write_file(trim(other)//'/first')
+    call expect(CHANGE_MODIFY, trim(other)//'/first', not_this=trim(other)//'/second')
+    call settle()
+
+    ! A root whose parents are missing too.
     stage = 6
-    descriptor = -1
-    do i = 3, 64
-        write (fdinfo, '(a,i0)') '/proc/self/fdinfo/', i
-        open (newunit=unit, file=trim(fdinfo), status='old', &
-            action='read', iostat=ios)
-        if (ios /= 0) cycle
-        do
-            read (unit, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            if (index(line, 'inotify wd:') /= 1) cycle
-            descriptor = i
-            exit
-        end do
-        close (unit)
-        if (descriptor >= 0) exit
-    end do
-    if (descriptor < 0) call fail()
-    ierr = close_fd(descriptor)
+    call change_watch_add_root(watch, trim(other)//'/x/y', ierr)
     if (ierr /= 0) call fail()
-    ierr = native_poll(watch, 0, event, len(event), kind)
-    if (ierr == 0) call fail()
-    call native_close(watch)
+    call fs_make_dir(trim(other)//'/x')
+    call expect(CHANGE_RECONCILE, '')
+    call fs_make_dir(trim(other)//'/x/y')
+    call expect(CHANGE_RECONCILE, '')
+    call write_file(trim(other)//'/x/y/z')
+    call expect(CHANGE_MODIFY, trim(other)//'/x/y/z')
+
+    ! A failure of the system does not look like silence.
+    stage = 7
+    if (is_linux()) then
+        ierr = close_fd(int(watch%queue%watcher, c_int))
+        call change_watch_poll(watch, 0, event, kind, got, ierr)
+        if (ierr /= 9) call fail()
+    end if
+    call change_watch_close(watch)
     call fs_remove_tree(trim(root))
-    print *, 'change provider: subtree catch-up, overflow, pruning, error verified'
+    print '(a)', 'change watch: folders, lost changes, roots and errors passed'
+
 contains
-    subroutine test_fx_timeout_contract()
-        type(change_watch_t) :: fallback
-        character(len=4096) :: changed
-        integer :: error, event_kind
-        logical :: got_event
 
-        ! Exercise the shared fx fallback on every host using a real backend fd.
-        call watcher_init(fallback%watcher, error)
-        if (error /= 0) error stop 'cannot initialize fx fallback'
-        call change_watch_poll(fallback, 0, changed, event_kind, got_event, error)
-        if (error /= 0 .or. got_event) error stop 'fallback timeout contract'
-        call change_watch_close(fallback)
-    end subroutine test_fx_timeout_contract
+    logical function is_linux()
+        inquire (file='/proc/sys/fs/inotify/max_queued_events', exist=is_linux)
+    end function is_linux
 
-    subroutine write_input()
-        integer :: output, status
+    subroutine expect(wanted, path, not_this)
+        integer, intent(in) :: wanted
+        character(len=*), intent(in) :: path
+        character(len=*), intent(in), optional :: not_this
+        integer(int64) :: start
 
-        open (newunit=output, file=trim(file), status='replace', iostat=status)
+        start = time_steady()
+        do while (time_steady() - start < 10*SECOND)
+            call change_watch_poll(watch, 200, event, kind, got, ierr)
+            if (ierr /= 0) call fail()
+            if (got .and. kind == wanted .and. event == path) return
+            if (present(not_this) .and. got) then
+                if (event == not_this) call fail()
+            end if
+        end do
+        call fail()
+    end subroutine expect
+
+    subroutine settle(silent)
+        !! macOS tells many changes in batches with pauses, and some twice.
+        character(len=*), intent(in), optional :: silent
+        integer(int64) :: start
+
+        start = time_steady()
+        do while (time_steady() - start < 30*SECOND)
+            call change_watch_poll(watch, 200, event, kind, got, ierr, quiet)
+            if (ierr /= 0) call fail()
+            if (present(silent) .and. got) then
+                if (index(event, silent) == 1) call fail()
+            end if
+            if (quiet) return
+        end do
+        call fail()
+    end subroutine settle
+
+    subroutine write_file(path)
+        character(len=*), intent(in) :: path
+        integer :: unit, status
+
+        open (newunit=unit, file=path, status='replace', iostat=status)
         if (status /= 0) call fail()
-        write (output, '(a)') 'input'
-        close (output)
-    end subroutine write_input
+        write (unit, '(a)') 'input'
+        close (unit)
+    end subroutine write_file
 
     subroutine fail()
-        integer :: ignored
-
-        print *, 'change provider failed stage:', stage, 'error:', ierr, 'kind:', kind
-        ignored = chmod(trim(directory)//c_null_char, int(o'700'))
-        call native_close(watch)
+        print '(a,i0,a,i0,a,i0,3a,l1)', 'stage ', stage, ' error ', ierr, ' kind ', kind, &
+            ' path "', trim(event), '" got ', got
+        call change_watch_close(watch)
         call fs_remove_tree(trim(root))
         error stop 1
     end subroutine fail

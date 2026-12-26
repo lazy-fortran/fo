@@ -102,6 +102,13 @@ program test_change_watch_provider
     call fs_make_dir(trim(latency_dir))
     call fs_sleep_ms(50)
     call assert_zero_poll_latency('pending directory event')
+    ! macOS may take longer to tell it. Its quiet time then ends.
+    do attempt = 1, 1000
+        call change_watch_poll(watch, 0, changed, kind, got_event, ierr, provider_quiet)
+        call require(ierr == 0 .and. .not. got_event, 'pending directory event is only noted')
+        if (.not. provider_quiet) exit
+        call fs_sleep_ms(10)
+    end do
     call fs_sleep_ms(150)
     call system_clock(count=clock_start, count_rate=clock_rate)
     call change_watch_poll(watch, 0, changed, kind, got_event, ierr, provider_quiet)
@@ -208,7 +215,7 @@ program test_change_watch_provider
 
     call change_watch_close(watch)
     call custom_output_roots()
-    if (.not. linux_inotify) call verify_root_diagnostic()
+    call verify_root_diagnostic()
     call fs_remove_tree(trim(scratch))
     print '(a)', 'shared change provider: roots, events, idle and recovery passed'
 
@@ -252,60 +259,35 @@ contains
     end subroutine custom_output_roots
 
     subroutine verify_root_diagnostic()
-        character(len=4096) :: bad_root, diagnostic, recovered, event
-        integer :: status, event_kind, tries, quiet
-        logical :: observed, is_quiet
+        !! A root that cannot be watched is named, and the next start works.
+        character(len=4096) :: closed_root, diagnostic, event
+        integer :: status, event_kind, tries
+        logical :: observed
 
-        ! Darwin cannot represent byte FF in a UTF-8 CFString. This injects an
-        ! actual failing path conversion, without mocking FSEvents or errno.
         project = trim(scratch)//'/diagnostic-root'
+        closed_root = trim(scratch)//'/closed'
         call fs_make_dir(trim(project))
-        recovered = trim(project)//'/diagnostic-recovered.f90'
-        call fs_write_text(trim(recovered), 'program recovery_before_error')
-        bad_root = trim(project)//'/invalid-'//achar(255)
+        call fs_make_dir(trim(closed_root))
+        call execute_command_line('chmod 0 "'//trim(closed_root)//'"')
         call change_watch_init(diagnostic_watch, trim(project), status, diagnostic)
         call require(status == 0, 'diagnostic fixture init: '//trim(diagnostic))
-        call change_watch_add_root(diagnostic_watch, trim(bad_root), status, diagnostic)
-        call require(status == 92, 'Darwin invalid root did not return EILSEQ')
-        call require(index(diagnostic, 'decode declared root') > 0, &
-            'Darwin diagnostic lost the exact operation')
-        call require(index(diagnostic, "root '"//trim(bad_root)//"':") > 0, &
-            'Darwin diagnostic lost the exact failing root')
-        call require(index(diagnostic, '(92)') > 0, &
-            'Darwin diagnostic lost the exact OS error')
-        print '(a)', 'Darwin injected diagnostic: '//trim(diagnostic)
+        call change_watch_add_root(diagnostic_watch, trim(closed_root), status, diagnostic)
+        call execute_command_line('chmod 700 "'//trim(closed_root)//'"')
+        call require(status == 13, 'closed root did not return EACCES')
+        call require(index(diagnostic, 'root "'//trim(closed_root)//'":') > 0, &
+            'diagnostic lost the exact failing root: '//trim(diagnostic))
         call change_watch_close(diagnostic_watch)
         call change_watch_init(diagnostic_watch, trim(project), status, diagnostic)
-        call require(status == 0, 'Darwin diagnostic recovery: '//trim(diagnostic))
-        ! Pump the restarted run loop before introducing the recovery event.
-        ! Earlier fixture-directory events may conservatively request a rescan.
-        quiet = 0
-        do tries = 1, 20
-            call change_watch_poll(diagnostic_watch, 300, event, event_kind, &
-                observed, status, is_quiet)
-            call require(status == 0, 'Darwin restarted provider poll failed')
-            if (is_quiet) then
-                quiet = quiet + 1
-            else
-                quiet = 0
-            end if
-            if (quiet == 3) exit
-            call fs_sleep_ms(50)
-        end do
-        call require(tries <= 20, 'Darwin restarted provider did not become idle')
-        call fs_write_text(trim(recovered), 'program recovered')
+        call require(status == 0, 'diagnostic recovery: '//trim(diagnostic))
+        call fs_write_text(trim(project)//'/recovered.f90', 'program recovered')
         do tries = 1, 40
             call change_watch_poll(diagnostic_watch, 100, event, event_kind, &
                 observed, status)
-            call require(status == 0, 'Darwin recovered provider poll failed')
-            if (observed) then
-                if (trim(event) == trim(recovered)) exit
-            end if
-            call fs_sleep_ms(50)
+            call require(status == 0, 'recovered provider poll failed')
+            if (observed .and. trim(event) == trim(project)//'/recovered.f90') exit
         end do
-        call require(tries <= 40, 'Darwin diagnostic recovery lost file-change event')
+        call require(tries <= 40, 'recovery lost file-change event')
         call change_watch_close(diagnostic_watch)
-        print '(a)', 'Darwin injected root error recovered with exact file-change event'
     end subroutine verify_root_diagnostic
 
     subroutine canonicalize_fixture()
@@ -349,9 +331,9 @@ contains
         if (ierr == 0) error stop 'descriptor exhaustion did not fail provider initialization'
         if (index(trim(error_text), 'initialize declared root "."') == 0) &
             error stop 'provider diagnostic lost its declared root context'
-        if (index(trim(error_text), 'open inotify provider') == 0) &
+        if (index(trim(error_text), 'open queue') == 0) &
             error stop 'provider diagnostic lost its open operation: '//trim(error_text)
-        if (index(trim(error_text), 'errno 24') == 0) &
+        if (ierr /= 24 .or. index(trim(error_text), 'Too many open files') == 0) &
             error stop 'provider diagnostic lost the exact OS error'
     end subroutine verify_open_diagnostic
 
