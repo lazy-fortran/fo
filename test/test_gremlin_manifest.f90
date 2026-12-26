@@ -108,12 +108,13 @@ end module generation_blob_freshen_oracle
 program test_gremlin_manifest
     use generation_blob_freshen_oracle, only: initialize_freshen_oracle, &
         arm_freshen_oracle, freshen_observed
+    use fo_input_tree, only: tree_freeze
     use fo_util, only: temporary_root
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long, c_null_char, &
         c_size_t, c_long_long
     use, intrinsic :: iso_fortran_env, only: int64, error_unit
     use fo_cache, only: HASH_LEN, cache_file_digest, cache_digest
-    use fo_fs, only: fs_make_dir, fs_stat_key, fs_write_text
+    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_stat_key, fs_write_text
     use fo_input_inventory, only: input_inventory_t, input_declaration_t, &
         input_inventory_discover, INPUT_FILE
     use fo_gremlin_generation, only: generation_context_t, generation_t, &
@@ -154,11 +155,6 @@ program test_gremlin_manifest
             character(kind=c_char), intent(in) :: path(*)
             integer(c_int), value :: mode
         end function c_chmod
-        integer(c_long) function copy_sync_count(reset) &
-                bind(C, name='fo_c_generation_copy_sync_count')
-            import :: c_int, c_long
-            integer(c_int), value :: reset
-        end function copy_sync_count
         integer(c_int) function c_symlink(target, path) bind(C, name='symlink')
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: target(*), path(*)
@@ -170,16 +166,6 @@ program test_gremlin_manifest
             character(kind=c_char), intent(out) :: target(*)
             integer(c_size_t), value :: capacity
         end function c_readlink
-        integer(c_int) function remove_tree(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function remove_tree
-        integer(c_int) function freeze_tree(path) &
-                bind(C, name='fo_c_generation_freeze_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function freeze_tree
         integer(c_int) function c_unlink(path) bind(C, name='unlink')
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
@@ -284,12 +270,9 @@ program test_gremlin_manifest
     call require(.not. file_exists(trim(cache)//'-undeclared/gremlin'), &
         'missing inventory publishes no generation or staging directory')
     context%input_inventory = inventory
-    status = int(copy_sync_count(1_c_int), c_int)
     call generation_capture(trim(project), trim(cache), &
         context, first, ierr, message)
     call require(ierr == 0, 'canonical manifest generation capture: '//trim(message))
-    call require(copy_sync_count(0_c_int) == 0_c_long, &
-        'manifest capture payloads perform no per-file sync')
     if (ierr == 0) then
         first_file = trim(first%project_root)//'/fixture.dat'
         call require(file_equals(trim(first_file), 'source-one'), &
@@ -864,14 +847,14 @@ contains
             mt, ct, sz, dev, ino)
         call require(local_status == 0, 'stat verified payload before freezing')
         before_ct = ct
-        local_status = freeze_tree(trim(bundle_root)//c_null_char)
+        call tree_freeze(trim(bundle_root), local_status)
         call require(local_status == 0, 'freeze verified bundle')
         local_status = fs_stat_key(trim(payload_path), &
             mt, ct, sz, dev, ino)
         call require(local_status == 0 .and. ct == before_ct, &
             'freezing a verified payload preserves its content fingerprint')
 
-        remove_status = remove_tree(trim(bundle_root)//c_null_char)
+        call fs_remove_tree(trim(bundle_root), remove_status)
         call require(remove_status == 0, 'remove rebuildable bundle')
         call fs_make_dir(trim(bundle_root))
         call generation_manifest_materialize(trim(generation%store_root), &
@@ -884,7 +867,7 @@ contains
             'recovered bundle contains the manifest payload bytes')
         call require(c_access(trim(payload_path)//c_null_char, 1_c_int) == 0, &
             'recovered bundle preserves the manifest executable mode')
-        remove_status = remove_tree(trim(bundle_root)//c_null_char)
+        call fs_remove_tree(trim(bundle_root), remove_status)
         call require(remove_status == 0, 'remove temporary rebuilt bundle')
 
         call immutable_store_init(store, generation%store_root, local_status)
@@ -905,7 +888,7 @@ contains
             'freshened blob materializes the expected bytes')
         call require(c_access(trim(payload_path)//c_null_char, 2_c_int) /= 0, &
             'freshened payload remains read-only')
-        remove_status = remove_tree(trim(bundle_root)//c_null_char)
+        call fs_remove_tree(trim(bundle_root), remove_status)
         call require(remove_status == 0, 'remove freshened rebuilt bundle')
     end subroutine verify_bundle_rebuild
 
@@ -959,8 +942,7 @@ contains
 
     subroutine remove_fixture(path)
         character(len=*), intent(in) :: path
-        integer(c_int) :: rc
-        rc = remove_tree(trim(path)//c_null_char)
+        call fs_remove_tree(trim(path))
     end subroutine remove_fixture
 
     subroutine require(condition, label)

@@ -1,21 +1,28 @@
+module fo_sync_count
+    !! Counts fsync in this test program in place of the C library.
+    use, intrinsic :: iso_c_binding, only: c_int
+    implicit none
+    integer :: syncs = 0
+contains
+    integer(c_int) function counted_fsync(file) bind(C, name='fsync')
+        integer(c_int), value :: file
+        if (file >= 0) syncs = syncs + 1
+        counted_fsync = 0
+    end function counted_fsync
+end module fo_sync_count
+
 program test_gremlin_copy_tree_modes
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_write_all
+    use fo_input_tree, only: tree_copy
+    use fo_sync_count, only: syncs
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_write_text
     use fo_process, only: process_getpid
     use fo_util, only: read_text_file, temporary_root
     implicit none
 
     interface
-        integer(c_int) function copy_tree_ephemeral(root, destination, manifest) &
-                bind(C, name='fo_c_generation_copy_tree_ephemeral')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*), destination(*), manifest(*)
-        end function copy_tree_ephemeral
-        integer(c_long) function copy_sync_count(reset) &
-                bind(C, name='fo_c_generation_copy_sync_count')
-            import :: c_int, c_long
-            integer(c_int), value :: reset
-        end function copy_sync_count
         integer(c_int) function c_chmod(path, mode) bind(C, name='chmod')
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
@@ -34,7 +41,8 @@ program test_gremlin_copy_tree_modes
 
     character(len=512) :: root, ephemeral, text, pid_text
     integer(c_int) :: rc
-    integer :: pid
+    integer :: pid, code
+    type(status_t) :: status
 
     pid = process_getpid()
     write(pid_text, '(i0)') pid
@@ -51,13 +59,13 @@ program test_gremlin_copy_tree_modes
         (trim(root)//'/source/allowed-link')//c_null_char)
     call check(rc == 0, 'prepare allowed relative symlink')
 
-    rc = int(copy_sync_count(1_c_int), c_int)
+    syncs = 0
     ephemeral = trim(root)//'/ephemeral'
-    rc = copy_tree_ephemeral((trim(root)//'/source')//c_null_char, &
-        trim(ephemeral)//c_null_char, (trim(root)//'/ephemeral.manifest')//c_null_char)
-    call check(rc == 0, 'ephemeral tree copy succeeds')
-    call check(copy_sync_count(1_c_int) == 0_c_long, &
-        'ephemeral tree copy performs zero per-file syncs')
+    call tree_copy(trim(root)//'/source', trim(ephemeral), code)
+    call check(code == 0, 'ephemeral tree copy succeeds')
+    call check(syncs == 0, 'ephemeral tree copy performs zero per-file syncs')
+    call file_write_all(trim(root)//'/kept', 'x', status, permanent=.true.)
+    call check(syncs > 0, 'the count sees the syncs of a permanent file')
     call read_text_file(trim(ephemeral)//'/nested/data', text)
     call check(index(text, 'nested bytes') > 0, 'ephemeral copy preserves nested bytes')
     call check(c_access((trim(ephemeral)//'/executable')//c_null_char, 1_c_int) == 0, &

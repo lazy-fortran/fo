@@ -2,8 +2,7 @@ module fo_fs
     !! Shell-free filesystem operations on fortstd's system interface, never
     !! execute_command_line, so nothing forks /bin/sh and nothing is corrupted
     !! from an OpenMP region.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
-        c_long_long
+    use, intrinsic :: iso_c_binding, only: c_null_char, c_long_long
     use fortstd_containers, only: sort_index
     use fortstd_hash, only: fnv1a_string
     use fortstd_status, only: status_t, STD_ERR_NOT_FOUND, STD_ERR_EXISTS
@@ -860,46 +859,5 @@ contains
             items(j + 1) = tmp
         end do
     end subroutine sort_items
-
-    ! For the C sources of fo. They return 0 or the number of the system error.
-
-    integer(c_int) function fo_f_remove_tree(path) bind(C, name='fo_f_remove_tree') &
-            result(number)
-        character(kind=c_char), intent(in) :: path(*)
-        type(status_t) :: status
-        call folder_remove_tree(text_of(path), status)
-        number = number_of(status)
-    end function fo_f_remove_tree
-
-    integer(c_int) function fo_f_make_dir(path) bind(C, name='fo_f_make_dir') &
-            result(number)
-        character(kind=c_char), intent(in) :: path(*)
-        type(status_t) :: status
-        call folder_create(text_of(path), status, parents=.true.)
-        number = number_of(status)
-    end function fo_f_make_dir
-
-    pure integer(c_int) function number_of(status) result(number)
-        type(status_t), intent(in) :: status
-        number = 0
-        if (.not. status%ok()) number = int(max(1, status%system_error), c_int)
-    end function number_of
-
-    pure integer function length_of(path) result(n)
-        character(kind=c_char), intent(in) :: path(*)
-        n = 0
-        do while (path(n + 1) /= c_null_char)
-            n = n + 1
-        end do
-    end function length_of
-
-    pure function text_of(path) result(text)
-        character(kind=c_char), intent(in) :: path(*)
-        character(len=length_of(path)) :: text
-        integer :: i
-        do i = 1, len(text)
-            text(i:i) = path(i)
-        end do
-    end function text_of
 
 end module fo_fs

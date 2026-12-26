@@ -1,13 +1,15 @@
 module fo_gremlin_execution_view
     !! Private per-invocation working directories over frozen Gremlin inputs.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_execution_scratch, only: scratch_create, scratch_release
     use fo_fs, only: fs_collect_files, fs_copy_exec, fs_make_dir, &
         fs_mkdir_excl, fs_remove_tree, fs_rename, fs_write_text, fs_remove_file
+    use fo_input_tree, only: tree_copy, input_copy
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_set_permissions
     use fo_input_inventory, only: input_inventory_t, INPUT_FILE, &
         INPUT_DIRECTORY, safe_relative_path
     use fo_process, only: process_getpid
-    use fo_util, only: make_tmpfile, delete_tmpfile, temporary_root
+    use fo_util, only: temporary_root
     implicit none
     private
 
@@ -30,29 +32,6 @@ module fo_gremlin_execution_view
 
     public :: execution_view_create, execution_view_release
     public :: execution_view_copy_app_outputs, execution_view_update
-
-    interface
-        integer(c_int) function generation_copy_tree_ephemeral( &
-                source, destination, manifest) &
-                bind(C, name='fo_c_generation_copy_tree_ephemeral')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: source(*), destination(*), manifest(*)
-        end function generation_copy_tree_ephemeral
-
-        integer(c_int) function restore_private_mode(path, mode) &
-                bind(C, name='fo_c_generation_restore_private_mode')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), value :: mode
-        end function restore_private_mode
-
-        integer(c_int) function copy_declared_file(source, destination, writable) &
-                bind(C, name='fo_c_generation_copy_declared_file')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: source(*), destination(*)
-            integer(c_int), value :: writable
-        end function copy_declared_file
-    end interface
 
 contains
 
@@ -134,9 +113,10 @@ contains
         character(len=*), optional, intent(in) :: candidate_bundle_root
 
         character(len=PATH_LEN) :: source, destination, alias_root, bundle_path
-        character(len=PATH_LEN) :: candidate, published, copy_manifest
+        character(len=PATH_LEN) :: candidate, published
         integer :: root_index, i, j, attempt, copy_rc, clock_count, serial
-        integer(c_int) :: writable, tree_rc
+        integer :: tree_rc
+        type(status_t) :: status
         logical :: already_materialized
 
         view = execution_view_t()
@@ -216,11 +196,7 @@ contains
                     ierr, message)
                 return
             end if
-            call make_tmpfile('fo-build-view-manifest', copy_manifest)
-            tree_rc = generation_copy_tree_ephemeral( &
-                trim(candidate_bundle_root)//c_null_char, &
-                trim(view%root)//c_null_char, trim(copy_manifest)//c_null_char)
-            call delete_tmpfile(copy_manifest)
+            call tree_copy(trim(candidate_bundle_root), trim(view%root), tree_rc)
             if (tree_rc /= 0) then
                 call reject_view(view, &
                     'cannot copy frozen generation into candidate build view', &
@@ -237,9 +213,9 @@ contains
                     destination = trim(view%root)//'/'// &
                         trim(inventory%roots(root_index)%bundle_paths(j))//'/'// &
                         trim(inventory%entries(i)%relative_path)
-                    tree_rc = restore_private_mode(trim(destination)//c_null_char, &
-                        int(inventory%entries(i)%mode, c_int))
-                    if (tree_rc /= 0) then
+                    call file_set_permissions(trim(destination), &
+                        inventory%entries(i)%mode, status)
+                    if (.not. status%ok()) then
                         call reject_view(view, 'cannot restore private input mode: '// &
                             trim(inventory%entries(i)%relative_path), ierr, message)
                         return
@@ -386,10 +362,8 @@ contains
                 return
             end if
             call make_parent_directory(trim(destination))
-            writable = 0_c_int
-            if (inventory%entries(i)%writable_at_execution) writable = 1_c_int
-            copy_rc = copy_declared_file(trim(source)//c_null_char, &
-                trim(destination)//c_null_char, writable)
+            call input_copy(trim(source), trim(destination), &
+                inventory%entries(i)%writable_at_execution, copy_rc)
             if (copy_rc /= 0) then
                 call reject_view(view, &
                     'cannot materialize declared runtime fixture: '// &
@@ -414,6 +388,7 @@ contains
         character(len=*), intent(out) :: message
         character(len=PATH_LEN) :: relative, source, destination
         integer :: i, j, root_index, rc
+        type(status_t) :: status
 
         ierr = 1
         message = 'incompatible incremental build inventory'
@@ -437,10 +412,11 @@ contains
                     destination = trim(view%root)//'/'//trim(relative)
                     ! Replace from the frozen bundle, never the live checkout.
                     call fs_remove_file(trim(destination))
-                    rc = copy_declared_file(trim(source)//c_null_char, &
-                        trim(destination)//c_null_char, 1_c_int)
-                    if (rc == 0) rc = restore_private_mode( &
-                        trim(destination)//c_null_char, int(entry%mode, c_int))
+                    call input_copy(trim(source), trim(destination), .true., rc)
+                    if (rc == 0) then
+                        call file_set_permissions(trim(destination), entry%mode, status)
+                        if (.not. status%ok()) rc = 1
+                    end if
                     if (rc /= 0) then
                         message = 'cannot update idle build input: '//trim(relative)
                         return

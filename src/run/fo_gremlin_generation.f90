@@ -1,9 +1,14 @@
 module fo_gremlin_generation
     !! Immutable, content-addressed input snapshots for Gremlin campaigns.
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_cache, only: HASH_LEN, cache_digest, cache_store_root
-    use fo_fs, only: fs_make_dir, fs_mkdir_excl
+    use fo_fs, only: fs_make_dir, fs_mkdir_excl, fs_remove_tree
+    use fo_gremlin_paths, only: state_code
+    use fo_input_tree, only: tree_freeze
+    use fo_state_files, only: open_locked
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_t, file_info_t, file_info, file_close, &
+        file_set_permissions, folder_remove, name_rename, KIND_FOLDER
     use fo_process, only: process_getpid
     use fx_immutable_store, only: immutable_store_t, immutable_store_init, &
         IMMUTABLE_OK
@@ -77,50 +82,6 @@ module fo_gremlin_generation
     public :: generation_toolchain_key
     public :: generation_capture, generation_driver_identity, &
         generation_load_inventory, generation_model_key
-
-    interface
-        integer(c_int) function fo_c_generation_validate_root(root) &
-                bind(C, name='fo_c_generation_validate_root')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-        end function fo_c_generation_validate_root
-
-        integer(c_int) function fo_c_generation_freeze_tree(root) &
-                bind(C, name='fo_c_generation_freeze_tree')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: root(*)
-        end function fo_c_generation_freeze_tree
-
-        integer(c_int) function fo_c_generation_lock(path) &
-                bind(C, name='fo_c_generation_lock')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_generation_lock
-
-        subroutine fo_c_generation_unlock(fd) &
-                bind(C, name='fo_c_generation_unlock')
-            import :: c_int
-            integer(c_int), value :: fd
-        end subroutine fo_c_generation_unlock
-
-        integer(c_int) function fo_c_generation_publish(stage, target) &
-                bind(C, name='fo_c_generation_publish')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: stage(*), target(*)
-        end function fo_c_generation_publish
-
-        integer(c_int) function fo_c_generation_remove_stage(path) &
-                bind(C, name='fo_c_generation_remove_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_generation_remove_stage
-
-        integer(c_int) function fo_c_generation_remove_empty_stage(path) &
-                bind(C, name='fo_c_generation_remove_empty_stage')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fo_c_generation_remove_empty_stage
-    end interface
 
 contains
 
@@ -211,6 +172,8 @@ contains
         type(generation_t), intent(out) :: generation
         integer, intent(out) :: ierr
         character(len=*), intent(out) :: message
+        type(file_info_t) :: info
+        type(status_t) :: status
 
         ierr = 1
         message = ''
@@ -235,7 +198,8 @@ contains
             message = 'generation paths cannot contain a null byte'
             return
         end if
-        if (fo_c_generation_validate_root(trim(project_root)//c_null_char) /= 0) then
+        call file_info(trim(project_root), info, status, follow=.false.)
+        if (.not. status%ok() .or. info%kind /= KIND_FOLDER) then
             message = 'generation project root must be a directory, not a symlink'
             return
         end if
@@ -276,8 +240,9 @@ contains
         character(len=PATH_LEN) :: owner_path(1)
         character(len=HASH_LEN) :: manifest_id, root_owner
         character(len=32) :: clock_text
-        integer :: status, attempt, clock_count, fd
-        integer(c_int) :: crc
+        integer :: status, attempt, clock_count, crc
+        type(file_t) :: lock
+        type(status_t) :: locked, closing
         logical :: exists
 
         generation = generation_t()
@@ -319,8 +284,8 @@ contains
         call fs_make_dir(trim(base))
         call fs_make_dir(trim(base)//'/.capture')
         call fs_make_dir(trim(base)//'/.locks')
-        fd = int(fo_c_generation_lock(trim(lock_path)//c_null_char))
-        if (fd < 0) then
+        call open_locked(lock, trim(lock_path), locked)
+        if (.not. locked%ok()) then
             message = 'cannot acquire manifest generation publication lock'
             return
         end if
@@ -330,7 +295,7 @@ contains
             call read_manifest_store(trim(cache)//'/store.root', store_root, &
                 status, message)
             if (status /= 0) then
-                call fo_c_generation_unlock(int(fd, c_int))
+                call file_close(lock, closing)
                 return
             end if
             manifest_path = trim(cache)//'/manifest.id'
@@ -370,20 +335,20 @@ contains
                 generation%patch_digest = metadata%patch_digest
                 ierr = 0
             end if
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
 
         call immutable_store_init(store, trim(store_root), status)
         if (status /= IMMUTABLE_OK) then
             message = 'cannot initialize the shared immutable object store'
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
         if (len_trim(store%root_dir) == 0 .or. &
             len_trim(store%root_dir) >= PATH_LEN) then
             message = 'canonical immutable object store path is invalid'
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
         store_root = trim(store%root_dir)
@@ -391,7 +356,7 @@ contains
         call generation_manifest_capture(trim(store_root), root_owner, metadata, &
             context%input_inventory, manifest_id, status, message)
         if (status /= 0) then
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
         call system_clock(clock_count)
@@ -406,17 +371,17 @@ contains
             message = 'cannot allocate manifest generation staging directory'
             call release_failed_manifest(store_root, generation%identity, &
                 root_owner, message)
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
         stage = trim(capture_dir)//'/generation'
         status = fs_mkdir_excl(trim(stage))
         if (status /= 0) then
             message = 'cannot create manifest generation stage'
-            crc = fo_c_generation_remove_stage(trim(capture_dir)//c_null_char)
+            call fs_remove_tree(trim(capture_dir), crc)
             if (crc == 0) call release_failed_manifest(store_root, &
                 generation%identity, root_owner, message)
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
         call fs_make_dir(trim(stage)//'/bundle')
@@ -442,35 +407,17 @@ contains
         if (status == 0) then
             ! Keep the staging directory writable until its atomic rename.
             ! The publisher freezes that directory after publication.
-            crc = fo_c_generation_freeze_tree( &
-                trim(stage)//'/bundle'//c_null_char)
-            if (crc /= 0) status = int(crc)
-            if (status == 0) then
-                crc = fo_c_generation_freeze_tree( &
-                    trim(stage)//'/manifest.id'//c_null_char)
-                if (crc /= 0) status = int(crc)
-            end if
-            if (status == 0) then
-                crc = fo_c_generation_freeze_tree( &
-                    trim(stage)//'/store.root'//c_null_char)
-                if (crc /= 0) status = int(crc)
-            end if
-            if (status == 0) then
-                crc = fo_c_generation_freeze_tree( &
-                    trim(stage)//'/root.owner'//c_null_char)
-                if (crc /= 0) status = int(crc)
-            end if
-            if (status == 0) then
-                crc = fo_c_generation_freeze_tree( &
-                    trim(stage)//'/identity.txt'//c_null_char)
-                if (crc /= 0) status = int(crc)
-            end if
+            call tree_freeze(trim(stage)//'/bundle', status)
+            if (status == 0) call tree_freeze(trim(stage)//'/manifest.id', status)
+            if (status == 0) call tree_freeze(trim(stage)//'/store.root', status)
+            if (status == 0) call tree_freeze(trim(stage)//'/root.owner', status)
+            if (status == 0) call tree_freeze(trim(stage)//'/identity.txt', status)
             if (status /= 0) message = 'cannot freeze manifest generation content'
         end if
         if (status == 0) then
-            crc = fo_c_generation_publish(trim(stage)//c_null_char, &
-                trim(cache)//c_null_char)
-            if (crc /= 0) status = int(crc)
+            call name_rename(trim(stage), trim(cache), locked, replace=.false.)
+            if (locked%ok()) call file_set_permissions(trim(cache), int(o'555'), locked)
+            status = state_code(locked)
             if (status /= 0) message = &
                 'cannot publish manifest generation stage ('// &
                 trim(int_text(status))//')'
@@ -478,20 +425,20 @@ contains
         if (status /= 0) then
             if (len_trim(message) == 0) &
                 message = 'cannot publish immutable manifest generation'
-            crc = fo_c_generation_remove_stage(trim(capture_dir)//c_null_char)
+            call fs_remove_tree(trim(capture_dir), crc)
             inquire (file=trim(cache), exist=exists)
             if (crc == 0 .and. .not. exists) call release_failed_manifest( &
                 store_root, generation%identity, root_owner, message)
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
-        crc = fo_c_generation_remove_empty_stage(trim(capture_dir)//c_null_char)
-        if (crc /= 0) then
+        call folder_remove(trim(capture_dir), locked)
+        if (.not. locked%ok()) then
             message = 'cannot remove published manifest generation staging directory'
-            call fo_c_generation_unlock(int(fd, c_int))
+            call file_close(lock, closing)
             return
         end if
-        call fo_c_generation_unlock(int(fd, c_int))
+        call file_close(lock, closing)
         generation%manifest_id = manifest_id
         generation%store_root = store_root
         generation%input_inventory = context%input_inventory
