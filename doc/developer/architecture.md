@@ -14,7 +14,7 @@ cache, not a general-purpose Nix store or scientific object store.
 
 Run records, scientific data and their caches belong to
 [dat](https://github.com/lazy-fortran/dat), the bootstrapped operating system to
-Logos. fo keeps compiled code and test results only, because it alone knows when
+FortOS. fo keeps compiled code and test results only, because it alone knows when
 these are valid.
 
 Compiler identity/version, effective flags, linker policy and declared project
