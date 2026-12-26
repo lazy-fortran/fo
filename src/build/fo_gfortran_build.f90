@@ -17,6 +17,8 @@ module fo_gfortran_build
     use fo_link_resolve, only: resolve_link_token, build_lib_search_dirs, is_macos
     use fo_stat_memo, only: memo_save, memo_hash_file
     use fo_link_graph, only: link_graph_record
+    use fo_link_members, only: link_members_current, link_members_names, &
+        link_members_state, link_members_record
     use fo_build_tree, only: native_output_dir, native_profiles_dir, &
         native_record_profile
     use fo_gremlin_execution_view, only: execution_view_copy_app_outputs
@@ -51,7 +53,7 @@ module fo_gfortran_build
         process_start_argv_logged, process_poll_pid, process_cancel_pid
     use fo_lock, only: lock_check
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_append_file, &
-        fs_delete_suffix, fs_collect_files, fs_collect_mod_dirs, fs_copy_exec, &
+        fs_collect_files, fs_collect_mod_dirs, fs_copy_exec, &
         fs_find_executable, fs_rename, fs_mkdir_excl, fs_identity, fs_path_is_absolute, &
         fs_is_windows, fs_realpath, fs_archive_matches
     use fo_progress, only: progress_begin, progress_step, progress_end, &
@@ -101,6 +103,9 @@ module fo_gfortran_build
         character(len=512), allocatable :: objects(:)
         character(len=:), allocatable :: flags
         character(len=HASH_LEN) :: digest = ''
+        !! The same without the content of the library's members, '' when it is
+        !! not linked as an archive.
+        character(len=HASH_LEN) :: fixed_digest = ''
     end type test_link_inputs_t
 
     type, private :: current_test_t
@@ -2574,13 +2579,12 @@ contains
         logical :: has_cycle
         logical :: allow_cache
         character(len=512) :: obj_path
-        character(len=512) :: c_line
         character(len=512), allocatable :: cfiles(:)
         character(len=MAX_PATH), allocatable :: compdb_sources(:)
         character(len=512), allocatable :: compdb_objects(:)
         character(len=4096), allocatable :: source_flags(:), compdb_flags(:)
         character(len=4096), allocatable :: source_key_flags(:)
-        integer :: n_cfiles, ic
+        integer :: n_cfiles, n_fortran_objs
         integer :: n_compdb
         type(resolved_src_t), allocatable :: deps(:)
         integer :: n_deps_resolved
@@ -2899,22 +2903,12 @@ contains
         if (present(declared_units)) return
         call collect_c_family(trim(project_dir)//'/'//trim(src_dir), &
             cfiles, n_cfiles)
-        do ic = 1, n_cfiles
-            c_line = cfiles(ic)
-            if (len_trim(c_line) == 0) cycle
-            call make_obj_path(trim(c_line), project_dir, obj_dir, obj_path)
-            call compile_c_family(trim(c_line), obj_path, &
-                project_dir, log_file, exitcode, .true.)
-            if (exitcode /= 0) then
-                deallocate (cfiles)
-                return
-            end if
-            n_src_objs = n_src_objs + 1
-            call reserve(src_objs, n_src_objs)
-            call reserve(is_prog_arr, n_src_objs)
-            src_objs(n_src_objs) = obj_path
-            is_prog_arr(n_src_objs) = .false.
-        end do
+        n_fortran_objs = n_src_objs
+        call compile_c_family(cfiles, n_cfiles, project_dir, project_dir, obj_dir, &
+            log_file, src_objs, n_src_objs, exitcode, .true.)
+        if (exitcode /= 0) return
+        call reserve(is_prog_arr, n_src_objs)
+        is_prog_arr(n_fortran_objs + 1:n_src_objs) = .false.
         deallocate (cfiles)
 
         call compile_dep_c_sources(deps, n_deps_resolved, project_dir, obj_dir, &
@@ -3470,25 +3464,17 @@ contains
         logical, allocatable, intent(inout), optional :: is_prog_arr(:)
 
         character(len=512), allocatable :: cfiles(:)
-        character(len=512) :: source, object_path
-        integer :: d, i, n_cfiles
+        integer :: d, first, n_cfiles
 
         do d = 1, n_deps
             call collect_c_family(trim(deps(d)%src_dir), cfiles, n_cfiles)
-            do i = 1, n_cfiles
-                source = cfiles(i)
-                if (len_trim(source) == 0) cycle
-                call make_obj_path(trim(source), project_dir, obj_dir, object_path)
-                call compile_c_family(trim(source), object_path, &
-                    trim(deps(d)%dir), log_file, exitcode, .false.)
-                if (exitcode /= 0) return
-                n_objects = n_objects + 1
-                call reserve(objects, n_objects)
-                objects(n_objects) = object_path
-                if (.not. present(is_prog_arr)) cycle
-                call reserve(is_prog_arr, n_objects)
-                is_prog_arr(n_objects) = .false.
-            end do
+            first = n_objects + 1
+            call compile_c_family(cfiles, n_cfiles, trim(deps(d)%dir), project_dir, &
+                obj_dir, log_file, objects, n_objects, exitcode, .false.)
+            if (exitcode /= 0) return
+            if (.not. present(is_prog_arr)) cycle
+            call reserve(is_prog_arr, n_objects)
+            is_prog_arr(first:n_objects) = .false.
         end do
     end subroutine compile_dep_c_sources
 
@@ -3835,19 +3821,23 @@ contains
     end subroutine get_interface_key
 
     subroutine remove_shadow_mods(project_dir, dag)
+        !! Remove module files of this build that lie among the dependencies.
         character(len=*), intent(in) :: project_dir
         type(dag_t), intent(in) :: dag
-        character(len=MAX_NAME) :: lower_label
-        integer :: i, j
+        character(len=512), allocatable :: files(:)
+        character(len=512) :: name
+        character(len=MAX_NAME) :: label
+        integer :: i, j, n_files
 
-        do i = 1, dag%n_nodes
-            lower_label = dag%nodes(i)%label
-            do j = 1, len_trim(lower_label)
-                if (lower_label(j:j) >= 'A' .and. lower_label(j:j) <= 'Z') &
-                    lower_label(j:j) = achar(iachar(lower_label(j:j)) + 32)
+        call fs_collect_files(trim(project_dir)//'/build/dependencies', '', '.mod', '', &
+            files, n_files)
+        do j = 1, n_files
+            name = files(j)(index(files(j), '/', back=.true.) + 1:)
+            do i = 1, dag%n_nodes
+                label = dag%nodes(i)%label
+                call lowercase_inplace(label)
+                if (trim(name) == trim(label)//'.mod') call fs_remove_file(trim(files(j)))
             end do
-            call fs_delete_suffix(trim(project_dir)//'/build/dependencies', &
-                trim(lower_label)//'.mod', .true.)
         end do
     end subroutine remove_shadow_mods
 
@@ -3917,7 +3907,7 @@ contains
         character(len=:), allocatable :: link_flags
         type(cache_t) :: c
         integer :: cache_ierr
-        character(len=HASH_LEN) :: base_digest
+        character(len=HASH_LEN) :: base_digest, fixed_digest
         logical :: allow_cache
 
         link_flags = ''
@@ -3964,6 +3954,10 @@ contains
             n_link_inputs = 1
             link_inputs(1) = archive_path
         end if
+        fixed_digest = ''
+        if (len_trim(base_digest) > 0) call link_fixed_digest(project_dir, &
+            lib_objs(:n_lib), link_inputs, 0, dep_objs, n_dep_objs, config%link_libs, &
+            config%n_link_libs, fixed_digest)
 
         do i = 1, n_src_objs
             if (.not. is_prog_arr(i)) cycle
@@ -3972,7 +3966,8 @@ contains
             bin_path = trim(bin_dir)//'/'//trim(prog_name)
             call link_binary(project_dir, prog_obj, link_inputs, n_link_inputs, &
                 dep_objs, n_dep_objs, config%link_libs, config%n_link_libs, bin_path, &
-                log_file, exitcode, link_flags, c, base_digest)
+                log_file, exitcode, link_flags, c, base_digest, &
+                fixed_digest=fixed_digest, members=lib_objs(:n_lib))
             if (exitcode /= 0) then
                 if (len_trim(base_digest) == 0 .and. len_trim(archive_path) > 0) &
                     call remove_ephemeral_link_artifact(archive_path)
@@ -4473,17 +4468,15 @@ contains
         character(len=512), allocatable, intent(out) :: inputs(:)
         integer, intent(out) :: exitcode
         character(len=512), allocatable :: files(:), objects(:)
-        character(len=512) :: object_path, main_source
-        integer :: slash, n_files, n_objects, i, j
+        character(len=512) :: main_source
+        integer :: slash, n_files, n_kept, n_objects, i, j
         logical :: is_main
 
         ! fpm links non-module helpers below each executable's own directory.
         ! Registered C/C++ mains belong to their executable, never its neighbours.
         slash = index(trim(source), '/', back=.true.)
         call collect_c_family(source(:slash - 1), files, n_files)
-        allocate (objects(n_files))
-        n_objects = 0
-        exitcode = 0
+        n_kept = 0
         do i = 1, n_files
             is_main = .false.
             do j = 1, config%n_tests
@@ -4492,13 +4485,14 @@ contains
                 if (trim(files(i)) == trim(main_source)) is_main = .true.
             end do
             if (is_main) cycle
-            call make_obj_path(trim(files(i)), project_dir, obj_dir, object_path)
-            call compile_c_family(trim(files(i)), object_path, project_dir, &
-                log_file, exitcode, .true.)
-            if (exitcode /= 0) return
-            n_objects = n_objects + 1
-            objects(n_objects) = object_path
+            n_kept = n_kept + 1
+            files(n_kept) = files(i)
         end do
+        allocate (objects(0))
+        n_objects = 0
+        call compile_c_family(files, n_kept, project_dir, project_dir, obj_dir, &
+            log_file, objects, n_objects, exitcode, .true.)
+        if (exitcode /= 0) return
         allocate (inputs(size(library_inputs) + n_objects))
         inputs(:size(library_inputs)) = library_inputs
         inputs(size(library_inputs) + 1:) = objects(:n_objects)
@@ -4558,7 +4552,7 @@ contains
         character(len=256) :: compiler
         character(len=HASH_LEN), allocatable :: dep_keys(:)
         character(len=HASH_LEN) :: output_key
-        character(len=HASH_LEN) :: link_base
+        character(len=HASH_LEN) :: link_base, link_fixed
         integer :: n_dep, n_test_includes
         character(len=512), allocatable :: test_includes(:)
         character(len=1024) :: test_flags, compile_flags
@@ -4771,6 +4765,7 @@ contains
         ! A test object depends on the interfaces the test uses. What the library
         ! does with them belongs to the link and to the verdict.
         allocate (test_links(n_run), compiles(n_run))
+        link_fixed = ''
         do i = 1, n_run
             if (run_build_indices(i) /= i) cycle
             node_id = run_nodes(i)
@@ -4788,6 +4783,21 @@ contains
                 call link_base_digest(project_dir, test_links(i)%objects, &
                     size(test_links(i)%objects), test_dep_objs, n_link_dep_objs, &
                     link_libs, n_link_libs, test_links(i)%digest)
+            end if
+            test_links(i)%fixed_digest = ''
+            if (cache_ierr == 0 .and. .not. manifest_config%link_shared) then
+                if (size(test_links(i)%objects) == n_link_inputs .and. &
+                    len_trim(link_fixed) > 0) then
+                    test_links(i)%fixed_digest = link_fixed
+                else
+                    call link_fixed_digest(project_dir, all_lib_objs(:n_all_lib), &
+                        test_links(i)%objects(n_link_inputs + 1:), &
+                        size(test_links(i)%objects) - n_link_inputs, test_dep_objs, &
+                        n_link_dep_objs, link_libs, n_link_libs, &
+                        test_links(i)%fixed_digest)
+                    if (size(test_links(i)%objects) == n_link_inputs) &
+                        link_fixed = test_links(i)%fixed_digest
+                end if
             end if
             n_dep = 0
             call add_external_dep_keys(tunits, n_tests, filenames(node_id), &
@@ -4839,7 +4849,9 @@ contains
                     size(test_links(i)%objects), test_dep_objs, n_link_dep_objs, &
                     link_libs, n_link_libs, bin_path, log_local, run_exits(i), &
                     test_links(i)%flags, c, test_links(i)%digest, &
-                    compiler_identity=compiler)
+                    compiler_identity=compiler, &
+                    fixed_digest=test_links(i)%fixed_digest, &
+                    members=all_lib_objs(:n_all_lib))
             end if
         end do
         !$omp end parallel do
@@ -7025,46 +7037,94 @@ contains
         flags = trim(cxx_runtime)
     end function cxx_runtime_flags
 
-    subroutine compile_c_family(source, objfile, package_dir, log_file, exitcode, &
-            include_dev_deps)
-        character(len=*), intent(in) :: source, objfile, package_dir, log_file
+    subroutine compile_c_family(sources, n_sources, package_dir, project_dir, obj_dir, &
+            log_file, objects, n_objects, exitcode, include_dev_deps)
+        !! Compile the C and C++ sources of one package in parallel and append
+        !! their objects. An object on disk stays when its command, its source
+        !! and the headers the compiler read for it are unchanged.
+        character(len=512), intent(in) :: sources(:)
+        integer, intent(in) :: n_sources
+        character(len=*), intent(in) :: package_dir, project_dir, obj_dir, log_file
+        character(len=512), allocatable, intent(inout) :: objects(:)
+        integer, intent(inout) :: n_objects
         integer, intent(out) :: exitcode
         logical, intent(in) :: include_dev_deps
         type(fpm_config_t), allocatable :: config
-        character(len=512), allocatable :: directories(:), objects(:)
-        character(:), allocatable :: packed
-        integer :: n_args, n_directories, n_objects, i
+        type(source_interfaces_t) :: no_modules
+        type(node_text_t) :: commands(n_sources)
+        character(len=512) :: outputs(n_sources), logs(n_sources)
+        character(len=HASH_LEN) :: command_keys(n_sources), key, headers, no_interface
+        character(len=512), allocatable :: directories(:), dep_objects(:)
+        integer :: n_args(n_sources), exits(n_sources)
+        integer :: n_directories, n_dep_objects, i, j, team_size
+        character(len=8) :: tool
 
+        exitcode = 0
+        if (n_sources == 0) return
         call fpm_config_allocate(config)
         call fpm_config_parse(package_dir, config, exitcode)
         if (exitcode /= 0) return
         ! Dependency libraries consume their regular closure. Only sources
         ! owned by the root may receive that root's development headers.
         call find_dep_artifacts(package_dir, config, directories, n_directories, &
-            objects, n_objects, include_dev_deps)
-        n_args = 0
-        if (is_cxx_source(source)) then
-            call argv_push(packed, n_args, 'g++')
-            call argv_push(packed, n_args, '-std=c++17')
-            call argv_push(packed, n_args, '-fPIC')
-        else
-            call argv_push(packed, n_args, 'gcc')
-        end if
-        call argv_push(packed, n_args, '-c')
-        do i = 1, n_directories
-            call argv_push(packed, n_args, '-I')
-            call argv_push(packed, n_args, trim(directories(i)))
+            dep_objects, n_dep_objects, include_dev_deps)
+        allocate (no_modules%modules(0), no_modules%submodules(0))
+        do i = 1, n_sources
+            call make_obj_path(trim(sources(i)), project_dir, obj_dir, outputs(i))
+            n_args(i) = 0
+            tool = 'gcc'
+            if (is_cxx_source(sources(i))) tool = 'g++'
+            call argv_push(commands(i)%s, n_args(i), trim(tool))
+            if (tool == 'g++') then
+                call argv_push(commands(i)%s, n_args(i), '-std=c++17')
+                call argv_push(commands(i)%s, n_args(i), '-fPIC')
+            end if
+            call argv_push(commands(i)%s, n_args(i), '-c')
+            do j = 1, n_directories
+                call argv_push(commands(i)%s, n_args(i), '-I')
+                call argv_push(commands(i)%s, n_args(i), trim(directories(j)))
+            end do
+            call argv_push(commands(i)%s, n_args(i), '-MD')
+            call argv_push(commands(i)%s, n_args(i), '-MF')
+            call argv_push(commands(i)%s, n_args(i), trim(outputs(i))//'.d')
+            call argv_push(commands(i)%s, n_args(i), '-o')
+            call argv_push(commands(i)%s, n_args(i), trim(outputs(i)))
+            call argv_push(commands(i)%s, n_args(i), trim(sources(i)))
+            call text_digest(memo_tool_key(trim(tool))//compiler_environment_key()// &
+                commands(i)%s, command_keys(i))
+            call make_tmpfile('fo_c_compile', logs(i))
         end do
-        call argv_push(packed, n_args, '-o')
-        call argv_push(packed, n_args, objfile)
-        call argv_push(packed, n_args, source)
-        call process_run_argv_logged('', packed, n_args, log_file, .true., &
-            build_timeout_seconds(), exitcode)
+        exits = 0
+        team_size = max(1, min(n_sources, native_jobs()))
+        !$omp parallel do if(n_sources > 1) num_threads(team_size) schedule(dynamic) &
+        !$omp& private(key, headers, no_interface)
+        do i = 1, n_sources
+            call depfile_digest(trim(outputs(i))//'.d', headers)
+            key = cache_digest([command_keys(i), headers], 2)
+            if (ledger_hit(outputs(i), key, no_modules, '', no_interface)) cycle
+            call process_run_argv_logged('', commands(i)%s, n_args(i), trim(logs(i)), &
+                .true., build_timeout_seconds(), exits(i))
+            if (exits(i) /= 0) cycle
+            ! The list of headers is new now. Without one nothing is recorded.
+            call depfile_digest(trim(outputs(i))//'.d', headers)
+            if (headers == 'no-depfile') cycle
+            key = cache_digest([command_keys(i), headers], 2)
+            call ledger_write(outputs(i), key, no_modules, '', '')
+        end do
+        !$omp end parallel do
+        do i = 1, n_sources
+            call append_log_file(trim(logs(i)), log_file)
+            if (exits(i) /= 0 .and. exitcode == 0) exitcode = exits(i)
+        end do
+        if (exitcode /= 0) return
+        call reserve(objects, n_objects + n_sources)
+        objects(n_objects + 1:n_objects + n_sources) = outputs
+        n_objects = n_objects + n_sources
     end subroutine compile_c_family
 
     subroutine link_binary(project_dir, prog_obj, lib_objs, n_lib_objs, dep_objs, n_dep_objs, &
             link_libs, n_link_libs, output, log_file, exitcode, flags, &
-            cache, base_digest, exact_flags, compiler_identity)
+            cache, base_digest, exact_flags, compiler_identity, fixed_digest, members)
         character(len=*), intent(in) :: project_dir
         character(len=*), intent(in) :: prog_obj, output, log_file
         character(len=512), intent(in) :: lib_objs(:)
@@ -7086,14 +7146,23 @@ contains
         character(len=*), intent(in), optional :: base_digest
         logical, intent(in), optional :: exact_flags
         character(len=*), intent(in), optional :: compiler_identity
+        !! The archive that is the first of lib_objs holds members, and
+        !! fixed_digest stands for all other shared inputs. An executable stays
+        !! while the members it was linked from are unchanged.
+        character(len=*), intent(in), optional :: fixed_digest
+        character(len=512), intent(in), optional :: members(:)
 
         character(len=:), allocatable :: packed
         character(len=8) :: debug_links
         integer :: debug_status
         integer :: n_args
-        logical :: do_cache, restored, use_lld
-        character(len=HASH_LEN) :: action_id, prog_key
-        character(len=512) :: key_parts(8), lld_log, compiler
+        logical :: do_cache, restored, use_lld, by_members, needs_execstack, traced
+        character(len=HASH_LEN) :: action_id, prog_key, members_key
+        character(len=HASH_LEN) :: step_key, member_digest
+        character(len=512) :: key_parts(8), step_parts(3), lld_log, compiler
+        character(len=1024) :: step_file
+        character(len=:), allocatable :: known_names, member_state
+        character(len=:), allocatable :: link_flags
         character(len=1024) :: stage_dir, staged_output, restore_bin
         character(len=:), allocatable :: flags_str, command, lib_flags, display
         integer :: store_ierr, reserve_rc, copy_rc, rename_rc
@@ -7108,6 +7177,8 @@ contains
             if (exact_flags) use_lld = .false.
         end if
 
+        by_members = .false.
+        member_digest = ''
         do_cache = present(cache) .and. present(base_digest)
         if (do_cache) do_cache = len_trim(base_digest) > 0
         if (do_cache) then
@@ -7134,6 +7205,18 @@ contains
             end if
             key_parts(8) = compiler
             action_id = cache_digest(key_parts, 8)
+            by_members = present(fixed_digest) .and. present(members) .and. &
+                n_lib_objs > 0
+            if (by_members) by_members = len_trim(fixed_digest) > 0
+            if (by_members) then
+                key_parts(6) = 'members '//trim(fixed_digest)
+                members_key = cache_digest(key_parts, 8)
+                if (link_members_current(project_dir, output, members_key)) then
+                    exitcode = 0
+                    return
+                end if
+                call find_members()
+            end if
             ! Fast path: the output is already the binary this action produces.
             ! Leave it untouched - no relink, no copy. This is what keeps warm
             ! builds cheap when outputs are large (2.4 GB of static binaries).
@@ -7141,6 +7224,7 @@ contains
             if (restored) then
                 call native_image_valid(output, valid_image)
                 if (valid_image) then
+                    if (by_members) call record_members()
                     exitcode = 0
                     return
                 end if
@@ -7167,6 +7251,7 @@ contains
                     if (valid_image) then
                         rename_rc = fs_rename(trim(staged_output), trim(output))
                         if (rename_rc == 0) then
+                            if (by_members) call record_members()
                             call fs_remove_tree(trim(stage_dir))
                             exitcode = 0
                             return
@@ -7196,13 +7281,42 @@ contains
             call argv_display_into(packed, display)
             write (error_unit, '(a)') 'fo link: '//display
         end if
-        if (use_lld) then
+        traced = use_lld .or. (by_members .and. is_macos())
+        if (traced) then
+            link_flags = flags_str
+            if (by_members) then
+                ! With -t Apple's linker names every member, taken or not.
+                if (is_macos()) then
+                    link_flags = link_flags//' -Wl,-v,-why_load'
+                else
+                    link_flags = link_flags//' -Wl,-t'
+                end if
+            end if
             call make_tmpfile('fo_lld_link', lld_log)
+            call make_link_argv(project_dir, prog_obj, lib_objs, n_lib_objs, dep_objs, &
+                n_dep_objs, link_libs, n_link_libs, staged_output, link_flags, use_lld, &
+                packed, n_args, exact_flags=exact_flags)
             call process_run_argv_logged('', packed, n_args, lld_log, .true., &
                 build_timeout_seconds(), exitcode)
-            call delete_tmpfile(lld_log)
+            if (exitcode /= 0 .and. use_lld) then
+                ! GNU ld grants what the objects ask for, lld wants to be told.
+                call file_mentions(lld_log, 'requires an executable stack', &
+                    needs_execstack)
+                if (needs_execstack) then
+                    call truncate_file(lld_log)
+                    call make_link_argv(project_dir, prog_obj, lib_objs, n_lib_objs, &
+                        dep_objs, n_dep_objs, link_libs, n_link_libs, staged_output, &
+                        link_flags//' -Wl,-z,execstack', use_lld, packed, n_args, &
+                        exact_flags=exact_flags)
+                    call process_run_argv_logged('', packed, n_args, lld_log, .true., &
+                        build_timeout_seconds(), exitcode)
+                end if
+            end if
         end if
-        if (.not. use_lld .or. exitcode /= 0) then
+        if (.not. traced .or. exitcode /= 0) then
+            if (traced) call delete_tmpfile(lld_log)
+            traced = .false.
+            member_digest = ''
             call fs_remove_file(trim(staged_output))
             call make_link_argv(project_dir, prog_obj, lib_objs, n_lib_objs, dep_objs, &
                 n_dep_objs, link_libs, n_link_libs, staged_output, flags_str, .false., &
@@ -7225,9 +7339,14 @@ contains
         if (.not. valid_image) then
             call append_artifact_error(log_file, &
                 'fo: linker output is not a valid executable image')
+            if (traced) call delete_tmpfile(lld_log)
             call fs_remove_tree(trim(stage_dir))
             exitcode = 1
             return
+        end if
+        if (traced) then
+            if (by_members) call keep_members()
+            call delete_tmpfile(lld_log)
         end if
         ! Cache only this producer's private bytes. Once published, output may
         ! immediately be replaced by a different action's complete binary.
@@ -7237,12 +7356,140 @@ contains
         if (rename_rc /= 0) then
             call append_artifact_error(log_file, &
                 'fo: could not atomically publish executable')
-            call fs_remove_tree(trim(stage_dir))
             exitcode = 1
-            return
+        else if (by_members) then
+            call record_members()
         end if
         call fs_remove_tree(trim(stage_dir))
+
+    contains
+
+        subroutine find_members()
+            !! The cached executable for the present members, whatever else is
+            !! in the library. A key leads to the names of the members of the
+            !! link first seen with it, the names and their present content to
+            !! the next key. Names that come twice are complete: the key covers
+            !! the content of all of them, and action_id becomes that of the
+            !! executable. step_key is where the way ends.
+            character(len=:), allocatable :: names
+            integer :: status
+            logical :: found
+
+            step_key = members_key
+            known_names = ''
+            member_state = ''
+            do
+                call make_tmpfile('fo_link_members', step_file)
+                call cache_restore_binary(cache, step_action('names'), step_file, found)
+                status = 1
+                if (found) call read_text_file_alloc(trim(step_file), names, status)
+                call delete_tmpfile(step_file)
+                if (status /= 0) exit
+                if (names == known_names) then
+                    action_id = step_action('executable')
+                    return
+                end if
+                call next_step(names, found)
+                if (.not. found) exit
+            end do
+            member_digest = ''
+        end subroutine find_members
+
+        subroutine keep_members()
+            !! Continues the way of find_members with the members of this link.
+            character(len=:), allocatable :: names
+            logical :: found
+
+            call link_members_names(lld_log, lib_objs(1), names)
+            member_digest = ''
+            if (len(names) == 0) return
+            if (names /= known_names) then
+                call store_names(names)
+                call next_step(names, found)
+                if (.not. found) return
+            else
+                call link_members_state(names, members, member_state, member_digest)
+            end if
+            call store_names(names)
+            action_id = step_action('executable')
+        end subroutine keep_members
+
+        subroutine next_step(names, found)
+            character(len=*), intent(in) :: names
+            logical, intent(out) :: found
+
+            call link_members_state(names, members, member_state, member_digest)
+            found = len_trim(member_digest) > 0
+            if (.not. found) return
+            known_names = names
+            step_parts(1) = 'fo-link-step-1'
+            step_parts(2) = step_key
+            step_parts(3) = member_digest
+            step_key = cache_digest(step_parts, 3)
+        end subroutine next_step
+
+        subroutine store_names(names)
+            character(len=*), intent(in) :: names
+            integer :: unit, status
+
+            step_file = trim(stage_dir)//'/members'
+            open (newunit=unit, file=trim(step_file), status='replace', &
+                action='write', access='stream', form='unformatted', iostat=status)
+            if (status /= 0) return
+            write (unit, iostat=status) names
+            close (unit)
+            if (status == 0) call cache_store_binary(cache, step_action('names'), &
+                step_file, status)
+        end subroutine store_names
+
+        character(len=HASH_LEN) function step_action(what)
+            character(len=*), intent(in) :: what
+
+            step_parts(1) = 'fo-link-'//what//'-1'
+            step_parts(2) = step_key
+            step_action = cache_digest(step_parts, 2)
+        end function step_action
+
+        subroutine record_members()
+            if (len_trim(member_digest) > 0) call link_members_record(project_dir, &
+                output, members_key, member_state)
+        end subroutine record_members
     end subroutine link_binary
+
+    subroutine file_mentions(path, words, found)
+        character(len=*), intent(in) :: path, words
+        logical, intent(out) :: found
+        character(len=:), allocatable :: text
+        integer :: ierr
+
+        call read_text_file_alloc(trim(path), text, ierr)
+        found = .false.
+        if (ierr == 0) found = index(text, words) > 0
+    end subroutine file_mentions
+
+    subroutine link_fixed_digest(project_dir, members, objects, n_objects, dep_objs, n_dep, &
+            link_libs, n_link, digest)
+        !! Digest of the shared link inputs without the content of the archive
+        !! members: which members there are, the objects linked beside the
+        !! archive, the dependency objects and the external libraries.
+        character(len=*), intent(in) :: project_dir
+        character(len=512), intent(in) :: members(:), objects(:), dep_objs(:)
+        integer, intent(in) :: n_objects, n_dep, n_link
+        character(len=128), intent(in) :: link_libs(*)
+        character(len=HASH_LEN), intent(out) :: digest
+        character(len=:), allocatable :: text
+        integer :: i
+
+        call link_base_digest(project_dir, objects, n_objects, dep_objs, n_dep, &
+            link_libs, n_link, digest)
+        if (len_trim(digest) == 0) return
+        text = digest//new_line('a')
+        do i = 1, size(members)
+            text = text//trim(members(i)(index(members(i), '/', back=.true.) + 1:))// &
+                new_line('a')
+        end do
+        digest = text_content_key(text)
+    end subroutine link_fixed_digest
 
     subroutine reserve_link_stage(output, stage_dir, staged_output, reserve_rc)
         character(len=*), intent(in) :: output
