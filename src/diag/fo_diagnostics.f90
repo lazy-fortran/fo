@@ -284,6 +284,8 @@ contains
                 index(clean, 'Cannot open file') > 0) then
             priority = 5
         else if (index(clean, 'undefined reference') > 0 .or. &
+                index(clean, 'multiple definition of') > 0 .or. &
+                index(clean, 'duplicate symbol') > 0 .or. &
                 index(clean, 'ld: cannot find') > 0 .or. &
                 index(clean, 'cannot find -l') > 0 .or. &
                 index(clean, 'library not found') > 0) then
