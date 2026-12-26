@@ -133,7 +133,7 @@ program test_gremlin_manifest
         immutable_store_tree_path, immutable_store_file_info, &
         IMMUTABLE_OK, IMMUTABLE_MISSING
     use fx_immutable_tree, only: immutable_store_verify_tree
-    use fx_immutable_gc, only: immutable_store_collect
+    use fx_store_evict, only: store_evict, evict_limits_t, evict_stats_t, EVICT_OK
     use fo_process, only: process_getpid
     use fortstd_hash, only: sha256_string, sha256_file
     implicit none
@@ -515,8 +515,9 @@ contains
         character(len=:), allocatable :: prefix
         integer :: local_status, unit, read_status, root_rows, compact_rows
         integer :: tree_children
-        integer :: scanned, deleted, entry
-        integer(int64) :: snapshot_bytes, allocated_bytes, reclaimed_bytes
+        integer :: entry
+        integer(int64) :: snapshot_bytes
+        type(evict_stats_t) :: stats
 
         isolated_root = trim(root)//'/isolated-tree-store'
         metadata%toolchain = context%toolchain
@@ -578,10 +579,9 @@ contains
             'TREE ROOT METADATA: children=', tree_children, &
             ' durable_rows=', root_rows, ' compact_rows=', compact_rows, &
             ' snapshot_bytes=', snapshot_bytes
-        call immutable_store_collect(isolated_store, 10000, 10000, &
-            0_int64, 0_int64, 0, scanned, allocated_bytes, deleted, &
-            reclaimed_bytes, local_status)
-        call require(local_status == IMMUTABLE_OK, 'rooted tree survives GC')
+        call store_evict(isolated_store%root_dir, evict_limits_t(most=0), stats, &
+            local_status)
+        call require(local_status == EVICT_OK, 'rooted tree survives GC')
         call require(file_exists(immutable_store_tree_path(isolated_store, tree_id)), &
             'durable generation tree survives GC')
         call require(file_exists( &
@@ -608,10 +608,9 @@ contains
             metadata%execution_identity, owner, local_status)
         call require(local_status == IMMUTABLE_OK, &
             'isolated generation tree root releases')
-        call immutable_store_collect(isolated_store, 10000, 10000, &
-            0_int64, 0_int64, 0, scanned, allocated_bytes, deleted, &
-            reclaimed_bytes, local_status)
-        call require(local_status == IMMUTABLE_OK, 'released tree is collected')
+        call store_evict(isolated_store%root_dir, evict_limits_t(most=0), stats, &
+            local_status)
+        call require(local_status == EVICT_OK, 'released tree is collected')
         call require(.not. file_exists( &
             immutable_store_tree_path(isolated_store, tree_id)), &
             'released generation tree is reclaimed')

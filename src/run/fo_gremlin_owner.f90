@@ -6,7 +6,7 @@ module fo_gremlin_owner
     !! run_owner is its event loop over the build child, the case children
     !! and the input watcher.
     use, intrinsic :: iso_fortran_env, only: int64, error_unit
-    use fo_cache, only: HASH_LEN, cache_store_root, cache_digest
+    use fo_cache, only: HASH_LEN, cache_digest
     use fo_change_watch, only: change_watch_t, change_watch_init, change_watch_poll, &
         change_watch_close
     use fo_driver, only: driver_pin_t, driver_pin_current
@@ -57,11 +57,8 @@ module fo_gremlin_owner
     use fo_gremlin_status_json, only: gremlin_status_json, gremlin_simple_response, &
         gremlin_error_response
     use fo_util, only: int_text
-    use fx_action_result_store, only: action_result_store_t, &
-        action_result_store_init, action_result_maintenance_tick, ACTION_RESULT_OK
+    use fx_action_result_store, only: action_result_run_maintenance
     use fo_reserve, only: reserve
-    use fx_immutable_root_compact, only: immutable_store_compact_generation_roots
-    use fx_immutable_store, only: IMMUTABLE_OK
     implicit none
     private
 
@@ -115,12 +112,10 @@ module fo_gremlin_owner
         integer :: n_selected = 0, index = 0, seed = 0, number = 0
         integer :: completed = 0, sequence = 0
         integer(int64) :: campaign_started_ms = 0_int64
-        !! Loop state: the lane state name, capture debounce and maintenance.
+        !! Loop state: the lane state name and capture debounce.
         character(len=32) :: state = 'starting'
         integer(int64) :: debounce_ms = 0_int64
-        integer(int64) :: maintained_ms = 0_int64
-        integer :: cache_cursor = 0
-        logical :: cache_warned = .false., stop_requested = .false.
+        logical :: stop_requested = .false.
         logical :: failed = .false.
         character(len=PATH_LEN) :: message = '', fatal_message = ''
     end type owner_t
@@ -238,12 +233,6 @@ contains
                 return
             end if
         end if
-        call maintain_fo_cache(o%cache_cursor, status)
-        if (status /= 0) then
-            write (error_unit, '(a,i0)') 'Gremlin cache maintenance: ', status
-            o%cache_warned = .true.
-        end if
-        o%maintained_ms = exec_clock_ms()
         call gremlin_recover_owner_journal(project_dir, o%session, ierr, o%message)
         if (ierr /= 0) then
             call release_if_owner(o%session)
@@ -487,20 +476,12 @@ contains
     end subroutine start_build
 
     subroutine maintain_idle(o)
-        !! With no child running: tick the cache.
-        type(owner_t), intent(inout) :: o
-        integer(int64) :: now_ms
-        integer :: status
+        !! A lane may run for days, so it does not leave the size limit of the
+        !! cache to its end. This does nothing unless a publication found it due.
+        type(owner_t), intent(in) :: o
 
         if (o%build%job%pid > 0 .or. running_count(o) > 0) return
-        now_ms = exec_clock_ms()
-        if (o%state /= 'quiescent' .and. now_ms - o%maintained_ms >= 5000_int64) then
-            call maintain_fo_cache(o%cache_cursor, status)
-            if (status /= 0 .and. .not. o%cache_warned) &
-                write (error_unit, '(a,i0)') 'Gremlin cache maintenance: ', status
-            o%cache_warned = status /= 0
-            o%maintained_ms = now_ms
-        end if
+        if (o%state /= 'quiescent') call action_result_run_maintenance()
     end subroutine maintain_idle
 
     subroutine poll_build(o)
@@ -1323,9 +1304,6 @@ contains
             end do
         end block
         o%active%build_project_root = ''
-        call maintain_fo_cache(o%cache_cursor, status)
-        if (status /= 0) write (error_unit, '(a,i0)') &
-            'Gremlin cache maintenance at stop: ', status
         outcome = 'NONE'
         if (o%stop_requested) outcome = 'CANCELLED'
         call publish(o, 'stopped', '', outcome, 0, publish_error, o%message, &
@@ -1489,26 +1467,6 @@ contains
         if (present(message)) message = local_message
         if (present(status_text_out)) status_text_out = status_text
     end subroutine publish_state
-
-    subroutine maintain_fo_cache(scan_cursor, ierr)
-        integer, intent(inout) :: scan_cursor
-        integer, intent(out) :: ierr
-        type(action_result_store_t) :: store
-        character(len=PATH_LEN) :: root
-        integer :: scanned, retired, deleted, scanned_rows, compacted
-        integer :: action_status, compact_status
-
-        call cache_store_root(root)
-        call action_result_store_init(store, trim(root), ierr)
-        if (ierr /= ACTION_RESULT_OK) return
-        call action_result_maintenance_tick(store, scanned, retired, deleted, &
-            action_status)
-        call immutable_store_compact_generation_roots(store%objects, &
-            4096, 1, 4096, scanned_rows, compacted, compact_status, scan_cursor)
-        ierr = action_status
-        if (ierr == ACTION_RESULT_OK .and. compact_status /= IMMUTABLE_OK) &
-            ierr = compact_status
-    end subroutine maintain_fo_cache
 
     subroutine publish_lifecycle_transition(session, path, state, active, candidate, &
             current_case, last_outcome, readiness, coverage, have_coverage, diagnostic, &
