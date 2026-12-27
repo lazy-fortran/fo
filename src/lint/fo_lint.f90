@@ -5,14 +5,12 @@ module fo_lint
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_collect_files, &
         fs_collect_mod_dirs, fs_collect_git_checkouts
     use fo_process, only: process_run_argv_logged, argv_push, argv_push_split
-    use fo_lint_testfail, only: testfail_scan_file
     use fo_fpm_config, only: fpm_config_t, fpm_config_init, fpm_config_parse
     use fo_compiler_flags, only: ARRAY_TEMPORARY_WARNING_FLAG
     use fortstd_json_build, only: json_escape_string
     use fortstd_map, only: str_map_t
     use fortstd_string, only: string_list_t, to_lower
     use fortstd_system, only: file_exists
-    use fo_lint_lex, only: is_ident_char
     use fo_lint_key, only: warning_keys
     use fo_cache, only: cache_t, cache_init, cache_store_binary, cache_restore_binary, &
         HASH_LEN
@@ -21,7 +19,7 @@ module fo_lint
     implicit none
     private
     public :: lint_warning_t, lint_compiler, lint_all_json
-    public :: lint_testfail_files
+    public :: is_test_source, project_test_dir
     public :: lint_dedup_warnings
     public :: collect_dependency_sources, project_sources
     public :: skip_generated_source
@@ -183,7 +181,6 @@ contains
         character(len=512) :: moddir
         character(len=512), allocatable :: files(:), folders(:)
         character(len=:), allocatable :: mod_flags, search_flags, options
-        character(len=256) :: test_dir
         character(len=HASH_LEN), allocatable :: keys(:)
         type(cache_t) :: cache
         integer :: n_files, i, n_removed, k, local_n, status
@@ -192,7 +189,6 @@ contains
         n_warnings = 0
         call reserve(warnings, 0)
         call find_mod_include_flags(dir, mod_flags, folders)
-        call project_test_dir(dir, test_dir)
 
         ! Defence in depth: clear any stray root .mod/.smod/.o before linting, the
         ! same sweep the build does, so lint leaves the project root clean.
@@ -234,8 +230,6 @@ contains
                 call lint_file_compiler(trim(files(i)), options, mod_flags, cache, &
                     keys(i), local_w, local_n)
                 call lint_file_lengths(trim(files(i)), local_w, local_n)
-                if (is_test_source(dir, files(i), test_dir)) &
-                    call lint_file_testfail(trim(files(i)), local_w, local_n)
                 !$omp critical (lint_merge)
                 call reserve(warnings, n_warnings + local_n)
                 do k = 1, local_n
@@ -408,63 +402,6 @@ contains
         end if
     end function warning_after
 
-    subroutine lint_file_testfail(filepath, warnings, n_warnings)
-        !! Append the finding for a test program with no failure path.
-        character(len=*), intent(in) :: filepath
-        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
-        integer, intent(inout) :: n_warnings
-
-        integer :: hit_line(1), n_hits
-        character(len=512) :: hit_msg(1)
-
-        n_hits = 0
-        call testfail_scan_file(filepath, hit_line, hit_msg, n_hits, 1)
-        if (n_hits > 0) call add_warning(warnings, n_warnings, filepath, &
-            hit_line(1), 0, hit_msg(1))
-    end subroutine lint_file_testfail
-
-    subroutine lint_testfail_files(dir, selected, n_selected, warnings, n_warnings)
-        !! Scan a caller-supplied file list for test programs that cannot fail.
-        !!
-        !! This is text-only: no compile, no -fsyntax-only pass, no build
-        !! artifacts. It exists separately from lint_compiler so the staged
-        !! pipeline can run the rule on every invocation without paying for the
-        !! per-file compile that lint_compiler does. A cheap-tier rule that can
-        !! only be reached through the expensive path is a rule that never runs.
-        character(len=*), intent(in) :: dir
-        character(len=*), intent(in) :: selected(:)
-        integer, intent(in) :: n_selected
-        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
-        integer, intent(out) :: n_warnings
-
-        character(len=64) :: test_dir
-        integer :: i, j
-        logical :: already
-
-        n_warnings = 0
-        call reserve(warnings, 0)
-        call project_test_dir(dir, test_dir)
-        do i = 1, n_selected
-            if (len_trim(selected(i)) == 0) cycle
-            if (.not. is_test_source(dir, selected(i), test_dir)) cycle
-
-            ! The caller's list can name the same path more than once: the
-            ! staged pipeline unions `git diff`, `git diff --cached` and the
-            ! untracked set, and a file can appear in two of those at once.
-            ! Reporting it twice would inflate the count in the failure line.
-            already = .false.
-            do j = 1, i - 1
-                if (trim(selected(j)) == trim(selected(i))) then
-                    already = .true.
-                    exit
-                end if
-            end do
-            if (already) cycle
-
-            call lint_file_testfail(trim(selected(i)), warnings, n_warnings)
-        end do
-    end subroutine lint_testfail_files
-
     subroutine project_test_dir(dir, test_dir)
         !! Name of the project's test source directory, from fpm.toml when the
         !! project has one, else fpm's default.
@@ -632,13 +569,15 @@ contains
         character(len=*), intent(in) :: line
         integer, intent(in) :: pos
 
+        character(len=*), parameter :: LETTERS = &
+            'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
         character(len=1) :: before_ch, kind_prefix
 
         is_symbol_boundary_before = .true.
         if (pos <= 1) return
 
         before_ch = line(pos - 1:pos - 1)
-        if (.not. is_ident_char(before_ch)) return
+        if (verify(before_ch, LETTERS) > 0) return
 
         is_symbol_boundary_before = .false.
         if (before_ch /= '_' .or. pos <= 2) return

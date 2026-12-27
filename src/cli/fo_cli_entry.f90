@@ -265,12 +265,12 @@ contains
                 write (output_unit, '(a)') 'Tests: OK'
             end if
 
-            ! 4. lint: unused imports (skip compiler warnings in pipeline)
+            ! 4. lint: the rules that read only the source, without the warnings of
+            ! the compiler.
             block
-                use fo_language, only: language_check, message_t, message_text
-                use fo_unused_imports, only: is_import
+                use fo_language, only: is_urgent, language_check, message_t, message_text
                 use fortstd_string, only: string_list_t
-                type(message_t), allocatable :: mistakes(:), imports(:)
+                type(message_t), allocatable :: mistakes(:), advice(:)
                 type(string_list_t) :: checked
                 character(len=:), allocatable :: reason
                 logical :: is_complete
@@ -308,46 +308,23 @@ contains
                 call delete_tmpfile(lint_list_file)
 
                 do li = 1, n_lint_files
-                    call checked%push(trim(lint_files_list(li)))
+                    if (.not. checked%has(trim(lint_files_list(li)))) &
+                        call checked%push(trim(lint_files_list(li)))
                 end do
                 call language_check(trim(b%project_dir), checked, mistakes, &
-                    is_complete, reason, imports)
-                imports = pack(imports, is_import(imports))
+                    is_complete, reason, advice)
+                advice = pack(advice, is_urgent(advice))
                 do li = 1, size(mistakes)
                     write (error_unit, '(a)', advance='no') message_text(mistakes(li))
                 end do
-                do li = 1, size(imports)
-                    write (error_unit, '(a)', advance='no') message_text(imports(li))
+                do li = 1, size(advice)
+                    write (error_unit, '(a)', advance='no') message_text(advice(li))
                 end do
-                if (size(mistakes) + size(imports) > 0) then
-                    write (error_unit, '(a,i0,a,i0,a)') 'Lint: FAIL (', &
-                        size(mistakes), ' errors, ', size(imports), ' unused imports)'
+                if (size(mistakes) + size(advice) > 0) then
+                    write (error_unit, '(2(a,i0),a)') 'Lint: FAIL (', &
+                        size(mistakes), ' errors, ', size(advice), ' advice)'
                     stop 1
                 end if
-
-                ! Test programs that cannot fail the build. Text-only, so it runs
-                ! here rather than in lint_compiler: a rule reachable only through
-                ! the compile-based deep lint would never run in this pipeline,
-                ! which is the path the project mandates before every commit.
-                block
-                    use fo_lint, only: lint_warning_t, lint_testfail_files
-                    type(lint_warning_t), allocatable :: tf(:)
-                    integer :: n_tf, ti
-
-                    call lint_testfail_files(trim(b%project_dir), lint_files_list, &
-                        n_lint_files, tf, n_tf)
-                    if (n_tf > 0) then
-                        do ti = 1, n_tf
-                            write (error_unit, '(a,a,i0,a,a)') &
-                                trim(tf(ti)%file), ':', tf(ti)%line, ': ', &
-                                trim(tf(ti)%message)
-                        end do
-                        write (error_unit, '(a,i0,a)') &
-                            'Lint: FAIL (', n_tf, ' test programs cannot fail)'
-                        stop 1
-                    end if
-                    deallocate (tf)
-                end block
             end block
             write (output_unit, '(a)') 'Lint: OK'
 

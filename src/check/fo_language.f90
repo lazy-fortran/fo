@@ -3,7 +3,7 @@ module fo_language
     !! run, also those that gfortran lets pass. A file is checked together with
     !! the sources of the modules it uses.
     use fo_fmt, only: declares_generated_source
-    use fo_lint, only: collect_dependency_sources
+    use fo_lint, only: collect_dependency_sources, is_test_source, project_test_dir
     use fo_scan, only: scan_file_cached, scan_source, scan_unit_t
     use fo_source_files, only: source_files
     use fortcheck, only: check_files, check_options_t, message_t, message_text
@@ -14,7 +14,7 @@ module fo_language
     use fortcheck_worker, only: run_worker
     implicit none
     private
-    public :: language_check, language_check_document, language_work, message_t, message_text
+    public :: is_urgent, language_check, language_check_document, language_work, message_t, message_text
 
     character(len=*), parameter :: WORK = '__check-language'
 
@@ -47,6 +47,14 @@ contains
         if (present(advice)) advice = pack(all, all%is_advice)
     end subroutine language_check
 
+    elemental logical function is_urgent(advice)
+        !! Stops the short check too. Conditions that rely on the order of
+        !! evaluation do not, because our projects have many of them.
+        type(message_t), intent(in) :: advice
+
+        is_urgent = advice%rule /= 'short-circuit'
+    end function is_urgent
+
     subroutine language_check_document(root, file, text, messages, reason)
         !! The file as an editor has it. The messages contain the advice.
         character(len=*), intent(in) :: root, file, text
@@ -73,10 +81,12 @@ contains
         type(string_list_t) :: all, missing, unread
         type(message_t), allocatable :: found(:)
         type(status_t) :: status
+        character(len=256) :: test_folder
         integer :: i
 
         chosen = options
         chosen%input%language = 'gnu'           ! what the compiler accepts too
+        chosen%are_tests = .true.
         reason = ''
         is_complete = .false.
         call program_own(chosen%program, status)
@@ -93,10 +103,16 @@ contains
         end do
         allocate (messages(0))
         if (.not. allocated(found)) return
+        call project_test_dir(root, test_folder)
         do i = 1, size(found)
             if (.not. files%has(found(i)%file)) cycle
             if (found(i)%is_advice) then
                 if (declares_generated_source(found(i)%file)) cycle
+                if (found(i)%rule == 'cannot-fail') then
+                    ! Benchmarks only measure.
+                    if (index(found(i)%reason, ': bench_') > 0) cycle
+                    if (.not. is_test_source(root, found(i)%file, test_folder)) cycle
+                end if
             end if
             messages = [messages, found(i)]
         end do

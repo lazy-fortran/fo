@@ -256,12 +256,12 @@ contains
         call json_parse(child%stdout, output, parsed, parse_error)
         call assert_true(parsed, 'CMake lint returns its JSON diagnostic')
         if (parsed) then
-            warnings = json_member(output, 'warnings')
+            warnings = json_member(output, 'advice')
             call assert_equal_integer(json_size(warnings), 1, &
                 'CMake lint uses default test/ and ignores the src/ tool')
             warning = json_element(warnings, 1)
             value = json_member(warning, 'message')
-            call assert_contains(json_string_value(value), 'cannot fail the build', &
+            call assert_contains(json_string_value(value), 'ends without an error', &
                 'CMake lint reaches actual Fortran failure-path analysis')
             value = json_member(warning, 'file')
             call fs_realpath(test_source, canonical_source, resolved)
