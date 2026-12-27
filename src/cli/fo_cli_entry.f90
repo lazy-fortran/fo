@@ -268,7 +268,7 @@ contains
             ! 4. lint: unused imports (skip compiler warnings in pipeline)
             block
                 use fo_language, only: language_check, message_t, message_text
-                use fo_unused_imports, only: imported_name
+                use fo_unused_imports, only: is_import
                 use fortstd_string, only: string_list_t
                 type(message_t), allocatable :: mistakes(:), imports(:)
                 type(string_list_t) :: checked
@@ -312,13 +312,12 @@ contains
                 end do
                 call language_check(trim(b%project_dir), checked, mistakes, &
                     is_complete, reason, imports)
+                imports = pack(imports, is_import(imports))
                 do li = 1, size(mistakes)
                     write (error_unit, '(a)', advance='no') message_text(mistakes(li))
                 end do
                 do li = 1, size(imports)
-                    write (error_unit, '(2a,i0,a,i0,2a)') imports(li)%file, ':', &
-                        imports(li)%line, ':', imports(li)%column, &
-                        ': unused import ', imported_name(imports(li))
+                    write (error_unit, '(a)', advance='no') message_text(imports(li))
                 end do
                 if (size(mistakes) + size(imports) > 0) then
                     write (error_unit, '(a,i0,a,i0,a)') 'Lint: FAIL (', &

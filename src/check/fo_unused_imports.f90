@@ -8,13 +8,19 @@ module fo_unused_imports
     use fortstd_system, only: file_read_all, file_write_all
     implicit none
     private
-    public :: fix_unused_imports, imported_name
+    public :: fix_unused_imports, is_import
 
     character(len=1), parameter :: NL = achar(10)
     character(len=*), parameter :: LETTERS = &
         'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
 
 contains
+
+    elemental logical function is_import(advice)
+        type(message_t), intent(in) :: advice
+
+        is_import = advice%rule == 'unused-import'
+    end function is_import
 
     pure function imported_name(message) result(name)
         type(message_t), intent(in) :: message
@@ -37,6 +43,7 @@ contains
         n_remaining = 0
         call source_files(root, checked, status)
         call language_check(root, checked, mistakes, is_complete, reason, advice)
+        advice = pack(advice, is_import(advice))
         if (size(mistakes) + size(advice) == 0 .and. .not. is_complete) &
             reason = 'the files cannot be read, see fo lint'
         first = 1
