@@ -89,6 +89,8 @@ jobs:
             PREVIOUS="$RUNNER_TEMP/previous/bin/fo" PREFIX="$RUNNER_TEMP/fo" sh -euc '
               "$PREVIOUS" install --prefix "$PREFIX" ||
                 "$FPM" install --profile release --prefix "$PREFIX"
+              # The new one has to be able to build fo too. All is in the cache.
+              "$PREFIX/bin/fo" build
               cd "$PREFIX" && bin/fo --version'
           # A check script of a repository can need fpm itself.
           cp "$FPM" "$RUNNER_TEMP/fo/bin/fpm"
