@@ -1,7 +1,7 @@
 module fo_lsp
     use fo_language, only: language_check_document, message_t
     use fortstd_system, only: file_exists
-    use fx_diag, only: diag_t, DIAG_ERROR
+    use fx_diag, only: diag_t, DIAG_ERROR, DIAG_WARNING
     use fx_lsp, only: lsp_server_t, lsp_server_init, lsp_server_run, lsp_uri_to_path
     implicit none
     private
@@ -42,7 +42,7 @@ contains
                 diag%col = utf16_column(text, message%line, message%column)
                 diag%end_col = utf16_column(text, message%line, &
                     message%column + word_length(message%source, message%column))
-                diag%severity = DIAG_ERROR
+                diag%severity = merge(DIAG_WARNING, DIAG_ERROR, message%is_advice)
                 diag%message = message%reason
             end associate
         end do

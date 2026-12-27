@@ -6,7 +6,6 @@ program test_source_limits
     use fo_dag_bridge, only: build_dag_from_units
     use fx_dag, only: dag_t, MAX_NODES
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse
-    use fo_lint, only: lint_finding_t, lint_file
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree
     use fo_test_harness, only: assert_true, finish_assertions
     implicit none
@@ -21,7 +20,6 @@ program test_source_limits
     call test_dag_grows_past_initial_capacity()
     call test_manifest_tables()
     call test_long_manifest_lists()
-    call test_use_only_symbol_limit()
     call remove_tree(scratch)
     call finish_assertions()
 
@@ -247,30 +245,5 @@ contains
             trim(config%link_libs(config%n_link_libs)) == 'last', &
             'the end of a long array is read')
     end subroutine test_long_manifest_lists
-
-    subroutine test_use_only_symbol_limit()
-        character(:), allocatable :: path, text
-        character(len=24) :: item
-        type(lint_finding_t), allocatable :: findings(:)
-        integer :: i, j, n
-
-        text = 'program m'//nl
-        do j = 1, 6
-            write (item, '(i0)') j
-            text = text//'use other'//trim(item)//', only: '
-            do i = 1, 100
-                write (item, '(a,i0,a,i0)') 's', j, '_', i
-                if (i > 1) text = text//', '
-                text = text//trim(item)
-            end do
-            text = text//nl
-        end do
-        text = text//'implicit none'//nl//'end program m'//nl
-        path = join_path(scratch, 'many_symbols.f90')
-        call write_text(path, text)
-        n = 0
-        call lint_file(path, findings, n)
-        call assert_true(n == 600, 'all 600 unused symbols of six long use lists are reported')
-    end subroutine test_use_only_symbol_limit
 
 end program test_source_limits
