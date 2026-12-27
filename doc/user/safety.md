@@ -11,6 +11,10 @@ the diagnostic codes and the Rust and Go comparison are in FortFront's
 [safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
 gfortran, flang or ifx build the code as before; directives are comments.
 
+Values that are missing, memory that is not there and indices outside the bounds are also checked by
+[fortcheck](https://github.com/lazy-fortran/fortcheck), within one file and only if they are wrong each time. These are errors without a
+code, `--no-safety` does not turn them off, and they stand for the finding 801 to 806 on the same line.
+
 ```text
 app/main.f90:6:5: warning [802 allocation] m_e may not be allocated when update uses it at physics.f90:9 (call chain main > update)
 0 safety error(s), 1 safety warning(s)
