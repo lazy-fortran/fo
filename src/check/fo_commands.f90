@@ -20,7 +20,6 @@ module fo_commands
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_warning_t, lint_compiler, &
         lint_dedup_warnings, project_sources, lint_all_json
-    use fo_lint_deep, only: lint_deep_run
     use fo_progress, only: progress_suppress
     use fo_project_load, only: project_has_model, project_affected
     use fo_project_model, only: model_request_t, model_selection_t, project_model_t, &
@@ -434,17 +433,16 @@ contains
         end do
     end subroutine language_report
 
-    subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
-            err_text, exitcode, strict)
+    subroutine command_lint(dir, sources, fix, json, text, tail, err_text, &
+            exitcode, strict)
         !! `sources` are absolute normalized paths; none selects the project.
-        !! Human output is text, then the deep diagnostics in `deep_report`
-        !! (rendered by fo_lint_deep, which writes to stdout), then tail.
+        !! Human output is text, then tail.
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: sources(:)
-        logical, intent(in) :: deep, fix, json
+        logical, intent(in) :: fix, json
         !! Reports every place that is neither proven nor marked unsafe.
         logical, intent(in), optional :: strict
-        character(len=:), allocatable, intent(out) :: text, deep_report, tail, err_text
+        character(len=:), allocatable, intent(out) :: text, tail, err_text
         integer, intent(out) :: exitcode
 
         type(backend_t) :: b
@@ -452,11 +450,11 @@ contains
         type(lint_warning_t), allocatable :: warnings(:)
         character(len=512), allocatable :: files(:), selected(:)
         logical, allocatable :: wanted(:)
-        character(len=:), allocatable :: root, deep_json, deep_error, candidate
+        character(len=:), allocatable :: root, candidate
         character(len=512) :: scratch
         type(builder_t) :: out
         integer :: n_advice, n_imports, n_warnings, i, j, n_files, n_selected
-        integer :: n_removed, n_remaining, deep_count, deep_status
+        integer :: n_removed, n_remaining
         logical :: matched, is_complete
         integer :: n_mistakes
         type(string_list_t) :: checked
@@ -464,7 +462,6 @@ contains
         character(len=:), allocatable :: language_reason
 
         text = ''
-        deep_report = ''
         tail = ''
         err_text = ''
         exitcode = 0
@@ -532,25 +529,13 @@ contains
         n_mistakes = size(mistakes)
         n_imports = count(is_import(advice))
         n_advice = size(advice)
-        deep_count = 0
-        deep_status = 0
-        deep_json = '[]'
-        deep_error = ''
-        if (deep) call lint_deep_run(root, selected, n_selected, deep_json, &
-            deep_count, deep_status, deep_error)
         if (json) then
-            if (deep) then
-                text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings, &
-                    deep_json, deep_count, deep_error)
-            else
-                text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings)
-            end if
+            text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings)
             text = text(1:len(text) - 1)//',"advice":'// &
                 language_json(pack(advice, .not. is_import(advice)))// &
                 ',"language":'//language_json(mistakes)//'}'
             text = text//LF
-        else if (n_advice + n_warnings + n_mistakes + deep_count == 0 .and. &
-            deep_status == 0) then
+        else if (n_advice + n_warnings + n_mistakes == 0) then
             text = 'no issues found'//LF
         else
             call out%clear()
@@ -567,8 +552,6 @@ contains
                 call add_line(out, trim(scratch))
             end do
             text = out%str()
-            if (deep_count > 0) deep_report = deep_json
-            if (len(deep_error) > 0) err_text = deep_error//LF
             call out%clear()
             if (any_unused_dummy(warnings, n_warnings)) call add_line(out, &
                 'hint: an intentionally unused dummy argument (e.g. an interface'// &
@@ -578,20 +561,11 @@ contains
                 ' unused import(s), ', n_advice - n_imports, ' other advice, ', &
                 n_warnings, ' warning(s)'
             call add_line(out, trim(scratch))
-            if (deep) then
-                write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
-                call add_line(out, trim(scratch))
-            end if
             tail = out%str()
         end if
         if (len(language_reason) > 0) err_text = err_text// &
             'fo lint: not checked:'//LF//language_reason//LF
-        if (deep_status > 1) then
-            exitcode = 2
-        else if (n_advice + n_warnings + n_mistakes > 0 .or. &
-            deep_status == 1) then
-            exitcode = 1
-        end if
+        if (n_advice + n_warnings + n_mistakes > 0) exitcode = 1
         call strip_dir(text, dir)
     end subroutine command_lint
 

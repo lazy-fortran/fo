@@ -32,7 +32,7 @@ contains
         !! Read the variable the way a shard child does: through a new process,
         !! so the assertion is about the environment block, not this image.
         character(len=*), intent(in) :: name
-        character(len=:), allocatable :: out
+        character(len=:), allocatable, intent(out) :: out
         integer, intent(out) :: rc
 
         character(:), allocatable :: text

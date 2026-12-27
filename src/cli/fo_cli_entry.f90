@@ -336,7 +336,7 @@ contains
                 do i = 1, n_changed
                     changed_files(i) = filenames(changed_ids(i))
                 end do
-                call fmt_sources(trim(b%project_dir), FMT_SELECT_CHANGED, .true., .false., &
+                call fmt_sources(trim(b%project_dir), FMT_SELECT_CHANGED, .true., &
                     changed_files, n_changed, fmt_out, fmt_exit)
                 if (len_trim(fmt_out) > 0) write (error_unit, '(a)') trim(fmt_out)
                 if (fmt_exit /= 0) write (error_unit, '(a)') 'Fmt: WARN'
@@ -2201,7 +2201,6 @@ contains
         end subroutine graph_layers
 
         subroutine cmd_lint()
-            use fo_lint_deep, only: lint_deep_print
             use fo_process, only: process_getcwd
             use fo_fs, only: fs_realpath
             use fx_path, only: path_normalize, path_is_absolute
@@ -2209,15 +2208,14 @@ contains
             integer :: i, n_selected, arg_length, status
             character(len=512) :: argument
             character(len=4096) :: resolved, cwd
-            character(len=:), allocatable :: text, deep_report, tail, err_text, normalized
+            character(len=:), allocatable :: text, tail, err_text, normalized
             integer :: exitcode
-            logical :: ok, deep, fix, json_mode
+            logical :: ok, fix, json_mode
 
             if (has_arg('--guard')) then
                 call run_guard()
                 return
             end if
-            deep = has_arg('--deep')
             fix = has_arg('--fix')
             json_mode = has_arg('--json') .or. has_arg('--json=compact') .or. &
                 has_arg('--json=full')
@@ -2237,7 +2235,7 @@ contains
                 end if
                 call get_command_argument(i, argument)
                 select case (trim(argument))
-                case ('--deep', '--fix', '--json', '--json=compact', '--json=full', &
+                case ('--fix', '--json', '--json=compact', '--json=full', &
                       '--strict')
                     cycle
                 case default
@@ -2266,15 +2264,14 @@ contains
                 end select
             end do
 
-            if (fix .and. (deep .or. n_selected > 0)) then
+            if (fix .and. n_selected > 0) then
                 write (error_unit, '(a)') &
-                    'fo lint: --fix cannot combine with --deep or selected sources'
+                    'fo lint: --fix cannot combine with selected sources'
                 call process_exit(2)
             end if
-            call command_lint('.', selected(:n_selected), deep, fix, json_mode, text, &
-                deep_report, tail, err_text, exitcode, has_arg('--strict'))
+            call command_lint('.', selected(:n_selected), fix, json_mode, text, &
+                tail, err_text, exitcode, has_arg('--strict'))
             if (len(text) > 0) write (output_unit, '(a)', advance='no') text
-            if (len(deep_report) > 0) call lint_deep_print(deep_report)
             call emit_command(tail, err_text, exitcode)
         end subroutine cmd_lint
 
@@ -2304,17 +2301,15 @@ contains
             character(len=MAX_PATH) :: arg
             character(len=MAX_PATH), allocatable :: fmt_files(:)
             character(len=8192) :: fmt_output
-            character(len=16) :: suffix, deep_flag
-            logical :: check_mode, changed_mode, deep_mode
+            logical :: check_mode, changed_mode
 
             if (has_arg('--help') .or. has_arg('-h')) then
-                write (output_unit, '(a)') 'usage: fo fmt [--check] [--changed] [--deep] [path ...]'
+                write (output_unit, '(a)') 'usage: fo fmt [--check] [--changed] [path ...]'
                 write (output_unit, '(a)') ''
                 write (output_unit, '(a)') 'Formats project Fortran sources.'
                 write (output_unit, '(a)') 'With paths, formats only the listed Fortran sources.'
                 write (output_unit, '(a)') 'With --changed, formats Git-dirty Fortran sources only.'
                 write (output_unit, '(a)') 'With --check, checks formatting without modifying files.'
-                write (output_unit, '(a)') 'With --deep, uses fluff AST formatter (requires fluff on PATH).'
                 write (output_unit, '(a)') 'Reads compatible .fprettify settings with fo native formatting.'
                 write (output_unit, '(a)') 'Falls back to fo native formatting when no fprettify config exists.'
                 return
@@ -2322,13 +2317,12 @@ contains
 
             check_mode = has_arg('--check')
             changed_mode = has_arg('--changed')
-            deep_mode = has_arg('--deep')
             n_fmt_files = 0
             call reserve(fmt_files, command_argument_count())
             do i = 2, command_argument_count()
                 call get_command_argument(i, arg)
                 select case (trim(arg))
-                case ('--check', '--changed', '--deep')
+                case ('--check', '--changed')
                     cycle
                 case default
                     if (len_trim(arg) > 0) then
@@ -2360,7 +2354,7 @@ contains
             else
                 selection = FMT_SELECT_ALL
             end if
-            call fmt_sources('.', selection, check_mode, deep_mode, fmt_files, n_fmt_files, &
+            call fmt_sources('.', selection, check_mode, fmt_files, n_fmt_files, &
                 fmt_output, exitcode)
 
             if (check_mode) then
@@ -2370,31 +2364,23 @@ contains
                 return
             end if
 
-            suffix = ''
-            deep_flag = ''
-            if (deep_mode) then
-                suffix = ' (deep)'
-                deep_flag = ' --deep'
-            end if
             if (exitcode /= 0) then
                 if (len_trim(fmt_output) > 0) then
                     write (error_unit, '(a)') trim(fmt_output)
                 else if (changed_mode) then
-                    write (error_unit, '(a)') 'fo fmt'//trim(deep_flag)// &
-                        ' --changed: no Git worktree'
+                    write (error_unit, '(a)') 'fo fmt --changed: no Git worktree'
                 else
-                    write (error_unit, '(a)') 'fo fmt'//trim(deep_flag)// &
-                        ': formatting failed'
+                    write (error_unit, '(a)') 'fo fmt: formatting failed'
                 end if
                 call process_exit(1)
             end if
             select case (selection)
             case (FMT_SELECT_CHANGED)
-                write (output_unit, '(a)') 'formatted changed sources'//trim(suffix)
+                write (output_unit, '(a)') 'formatted changed sources'
             case (FMT_SELECT_FILES)
-                write (output_unit, '(a)') 'formatted selected sources'//trim(suffix)
+                write (output_unit, '(a)') 'formatted selected sources'
             case default
-                write (output_unit, '(a)') 'formatted'//trim(suffix)
+                write (output_unit, '(a)') 'formatted'
             end select
         end subroutine cmd_fmt
 

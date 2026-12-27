@@ -57,5 +57,5 @@ owner's final state and diagnostic.
 
 - [fpm](https://github.com/fortran-lang/fpm): the manifest format fo reads
 - [ffc](https://github.com/lazy-fortran/ffc): compiler used by `--native` mode
-- [fluff](https://github.com/lazy-fortran/fluff): optional backend for `fo lint --deep`
+- [fortcheck](https://github.com/lazy-fortran/fortcheck) and [fortfmt](https://github.com/lazy-fortran/fortfmt): the checks and the formatter in fo
 - [fdoc](https://github.com/lazy-fortran/fdoc): documentation generator used by `fo doc`

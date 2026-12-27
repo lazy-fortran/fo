@@ -264,11 +264,6 @@ contains
         call assert_true(valid, 'large MCP lint output is valid JSON')
         if (valid) call assert_equal_integer(json_size(json_member(report, &
             'unused_imports')), n_imports, 'MCP lint reports every finding')
-        call cli(many, 'lint', '--json', '--deep')
-        call mcp('{"action":"lint","deep":true'//dir_of(many)//'}', mcp_text, mcp_err, &
-            is_error)
-        call same_result('lint --deep', is_error)
-        call assert_contains(mcp_text, '"deep_', 'MCP lint reaches the deep analysis')
     end subroutine test_lint
 
     subroutine test_check()

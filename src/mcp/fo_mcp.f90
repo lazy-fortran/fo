@@ -367,7 +367,7 @@ contains
         end if
         select case (trim(action))
         case ('lint')
-            message = first_bad_member(arguments, ['fix ', 'deep'], 'b')
+            message = first_bad_member(arguments, ['fix'], 'b')
         case ('graph')
             message = first_bad_member(arguments, ['dot'], 'b')
         case ('clean')
@@ -404,7 +404,7 @@ contains
         case ('lint')
             call handle_lint(arguments, id_str, dir, response)
         case ('fmt')
-            call fmt_sources(trim(dir), FMT_SELECT_ALL, .false., .false., &
+            call fmt_sources(trim(dir), FMT_SELECT_ALL, .false., &
                 [character(len=1) ::], 0, fmt_output, exitcode)
             text = 'formatted'
             if (exitcode /= 0) text = 'fo fmt: formatting failed'
@@ -863,11 +863,11 @@ contains
         character(len=*), intent(in) :: line, id_str, dir
         character(len=:), allocatable, intent(out) :: response
 
-        character(len=:), allocatable :: text, deep_report, tail, err_text
+        character(len=:), allocatable :: text, tail, err_text
         integer :: exitcode
 
-        call command_lint(dir, [character(len=1) ::], bool_option(line, 'deep'), &
-            bool_option(line, 'fix'), .true., text, deep_report, tail, err_text, exitcode)
+        call command_lint(dir, [character(len=1) ::], bool_option(line, 'fix'), .true., text, &
+            tail, err_text, exitcode)
         call command_response(id_str, text, err_text, exitcode, response)
     end subroutine handle_lint
 
@@ -1587,8 +1587,6 @@ contains
         call schema_property(jb, 'prefix', 'string', 'install: destination prefix')
         call schema_property(jb, 'fix', 'boolean', &
             'lint: remove unused imports in place')
-        call schema_property(jb, 'deep', 'boolean', &
-            'lint: add the fluff deep diagnostics')
         call schema_property(jb, 'rerun', 'boolean', &
             'test: run every selected case; reuse no recorded PASS')
         do i = 1, N_GREMLIN_OPTIONS

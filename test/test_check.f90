@@ -762,10 +762,10 @@ contains
         close (u)
 
         before_count = count_fmt_markers()
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
         after_first = count_fmt_markers()
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
         after_second = count_fmt_markers()
 
@@ -797,7 +797,7 @@ contains
         write (u, '(a)') 'end module generated'
         close (u)
 
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
 
         call assert(exitcode == 0, 'format check skips _skbuild trees')
@@ -836,7 +836,7 @@ contains
         write (u, '(a)') 'end module lib'
         close (u)
 
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
 
         call assert(exitcode == 0, 'format check honors .fprettify')
@@ -878,20 +878,20 @@ contains
         close (u)
 
         files(1) = trim(src_dir)//'/good.f90'
-        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., .false., files, 1, &
+        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., files, 1, &
             output, exitcode)
         call assert(exitcode == 0, 'format file list ignores unlisted files')
         call assert(len_trim(output) == 0, &
             'format file list keeps clean output for selected files')
 
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
         call assert(exitcode /= 0, 'full format check still scans project')
         call assert(index(output, 'bad.f90') > 0, &
             'full format check reports the unformatted file')
 
         files(1) = trim(src_dir)//'/bad.f90'
-        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., .false., files, 1, &
+        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., files, 1, &
             output, exitcode)
         call assert(exitcode /= 0, 'format check of a listed unformatted file fails')
         call assert(index(output, 'bad.f90:2: needs formatting') > 0, &
@@ -935,17 +935,17 @@ contains
         close (u)
 
         files(1) = trim(src_dir)//'/selected.f90'
-        call fmt_sources(project_dir, FMT_SELECT_FILES, .false., .false., files, 1, &
+        call fmt_sources(project_dir, FMT_SELECT_FILES, .false., files, 1, &
             output, exitcode)
         call assert(exitcode == 0, 'format file list formats selected file')
 
-        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., .false., files, 1, &
+        call fmt_sources(project_dir, FMT_SELECT_FILES, .true., files, 1, &
             output, exitcode)
         call assert(exitcode == 0, 'format file list leaves selected file clean')
         call assert(len_trim(output) == 0, &
             'format file list reports no selected file changes')
 
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
         call assert(exitcode /= 0, 'full format check still scans unlisted files')
         call assert(index(output, 'unlisted.f90') > 0, &
@@ -1005,13 +1005,13 @@ contains
         close (u)
 
         fallback_files(1) = trim(src_dir)//'/bad.f90'
-        call fmt_sources(project_dir, FMT_SELECT_CHANGED, .true., .false., &
+        call fmt_sources(project_dir, FMT_SELECT_CHANGED, .true., &
             fallback_files, 1, output, exitcode)
         call assert(exitcode == 0, 'changed format check uses git dirty files')
         call assert(len_trim(output) == 0, &
             'changed format check ignores clean unformatted baseline files')
 
-        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., .false., no_files, 0, &
+        call fmt_sources(project_dir, FMT_SELECT_ALL, .true., no_files, 0, &
             output, exitcode)
         call assert(exitcode /= 0, 'full format check still sees baseline file')
 

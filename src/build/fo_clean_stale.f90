@@ -554,7 +554,7 @@ contains
         !! `build/compile_commands.json`, one piece of reference evidence, or
         !! unallocated.
         character(len=*), intent(in) :: project_dir
-        character(len=:), allocatable :: text
+        character(len=:), allocatable, intent(out) :: text
 
         character(len=4096) :: line
         integer :: unit, ios

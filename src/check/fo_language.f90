@@ -115,8 +115,8 @@ contains
             if (.not. files%has(found(i)%file)) cycle
             if (found(i)%is_advice) then
                 if (declares_generated_source(found(i)%file)) cycle
-                ! A test compares what comes out.
-                if (found(i)%rule == 'ignored-status' .and. &
+                ! A test compares what comes out, and its arrays are small.
+                if (any(found(i)%rule == [character(len=14) :: 'ignored-status', 'loop-order']) .and. &
                     is_test_source(root, found(i)%file, test_folder)) cycle
                 if (found(i)%rule == 'cannot-fail') then
                     ! Benchmarks only measure.
