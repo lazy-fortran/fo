@@ -958,7 +958,7 @@ contains
         type(project_model_t) :: model
         character(len=:), allocatable :: message
         type(string_t), allocatable :: widen_reasons(:)
-        logical :: only_changed, rerun
+        logical :: only_changed, rerun, is_built
         integer :: changed_count, changed_error
         character(len=1024) :: filter_text
         integer :: filter_count, filter_error, rerun_count, rerun_error, rerun_len
@@ -1062,10 +1062,11 @@ contains
                 call make_tool_text_response(id_str, output_text, 1, response)
                 return
             end if
+            is_built = .false.
             if (.not. only_changed .and. selection%status /= SELECT_EMPTY) &
                 call project_list_expand(b, '', request, model, selection, ierr, &
-                message, build=.true.)
-            call test_cache_run(b, model, selection%cases, '', .false., tmpfile, &
+                message, build=.true., built=is_built)
+            call test_cache_run(b, model, selection%cases, '', is_built, tmpfile, &
                 exitcode, rerun, selection)
         end if
 
