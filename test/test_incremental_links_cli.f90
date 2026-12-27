@@ -7,7 +7,8 @@ program test_incremental_links_cli
     !!  - a program is found in the cache by its members, whatever else is in
     !!    the library;
     !!  - a C source is compiled when it, its header or its object changed;
-    !!  - a program with an executable stack is linked and runs.
+    !!  - a program with an executable stack is linked and runs;
+    !!  - a `use` of a module whose source was removed is an error.
     use fo_fs, only: fs_find_executable
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree, set_mode
@@ -121,6 +122,12 @@ program test_incremental_links_cli
     call assert_contains(read_text(log), 'seven.c', 'a header edit compiles its includer')
     call assert_equal_integer(lines_with('other.c'), 0, 'and no other C source')
 
+    call write_text(join_path(project, 'src/user.f90'), 'module user'//nl// &
+        '    use three, only: value_three'//nl//'    implicit none'//nl//'end module'//nl)
+    call run('')
+    call remove_path(join_path(project, 'src/three.f90'))
+    call run('build failed')
+
     call remove_tree(scratch)
     call finish_assertions()
 
@@ -185,7 +192,7 @@ contains
 
         call write_text(log, '')
         call run_fo(driver, args, project, cache, result, environment, 120000)
-        if (index(expected, 'FAIL') == 0) call assert_equal_integer(result%exit_code, 0, &
+        if (index(expected, 'FAIL') + index(expected, 'failed') == 0) call assert_equal_integer(result%exit_code, 0, &
             'fo test: '//result%stdout//result%stderr)
         call assert_contains(result%stdout//result%stderr, expected, &
             expected//' among the verdicts of fo test: '//result%stdout//result%stderr)
