@@ -10,7 +10,7 @@ module fo_cmake_native_snapshot
         json_parser_next, PARSE_OBJECT_START => JSON_OBJECT_START, &
         PARSE_OBJECT_END => JSON_OBJECT_END, PARSE_ARRAY_START => JSON_ARRAY_START, &
         PARSE_ARRAY_END => JSON_ARRAY_END, PARSE_KEY => JSON_KEY, &
-        JSON_STRING, JSON_ERROR, JSON_END_OF_INPUT
+        JSON_STRING, JSON_END_OF_INPUT
     implicit none
     private
     public :: native_snapshot_read, native_snapshot_write

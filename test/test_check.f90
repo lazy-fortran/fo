@@ -18,7 +18,7 @@ program test_check
     use fo_test_harness, only: run_git
     use fo_util, only: make_tmpfile
     use fo_test_results, only: test_result_entry_t, parse_test_results, &
-        format_test_results_text, MAX_TEST_RESULTS_ENTRIES
+        format_test_results_text
     implicit none
 
     character(len=1), parameter :: no_files(0) = [character(len=1) ::]

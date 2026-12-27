@@ -6,7 +6,7 @@ program test_gremlin_quiescence
     use, intrinsic :: iso_c_binding, only: c_long_long
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: write_text, make_directory, assert_true
-    use fo_test_harness, only: assert_equal_string, finish_assertions
+    use fo_test_harness, only: finish_assertions
     use fo_test_gremlin_oracle, only: gremlin_setup, gremlin_json
     use fo_test_gremlin_oracle, only: gremlin_field, gremlin_wait_ms
     use fo_test_gremlin_oracle, only: gremlin_start_args, gremlin_stop_lane

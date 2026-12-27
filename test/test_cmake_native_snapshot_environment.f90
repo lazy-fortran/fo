@@ -7,7 +7,7 @@ program test_cmake_native_snapshot_environment
         remove_tree, assert_true, assert_equal_string, assert_equal_integer, &
         finish_assertions
     use fo_cmake_context, only: cmake_context_t, cmake_context_init
-    use fo_cmake_native_model, only: cm_plan_t, cm_variable_t
+    use fo_cmake_native_model, only: cm_plan_t
     use fo_cmake_native_snapshot, only: native_snapshot_read, &
         native_snapshot_write
     implicit none

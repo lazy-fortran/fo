@@ -3,7 +3,7 @@ module fo_check
     use fo_util, only: make_tmpfile, delete_tmpfile, wall_time_seconds
     use fo_scan, only: scan_unit_t, scan_dir, MAX_NAME, MAX_PATH, &
         scan_provides_name
-    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_affected_set
+    use fx_dag, only: dag_t, dag_topo_sort, dag_affected_set
     use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider
     use fo_process, only: process_run_argv_logged, argv_push
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &

@@ -1,7 +1,7 @@
 module fo_cmake_native_config
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use fo_cmake_native_model, only: cm_plan_t, cm_word_t, cm_target_t, cm_test_t, &
-                          cm_variable_t, cm_set, cm_get, cm_defined, cm_add, cm_words, &
+                          cm_variable_t, cm_set, cm_get, cm_defined, cm_add, &
                                      cm_lower, cm_path, &
                                      cm_expand, cm_next
     use fo_cmake_context, only: cmake_context_t, cmake_context_build_path

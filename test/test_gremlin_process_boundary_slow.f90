@@ -2,7 +2,7 @@ program test_gremlin_process_boundary_slow
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use, intrinsic :: iso_fortran_env, only: real64
     use fo_gremlin_paths, only: process_is
-    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_sleep_ms
+    use fo_fs, only: fs_remove_tree, fs_sleep_ms
     use fo_test_cli, only: resolve_driver
     use fo_util, only: wall_time_seconds
     use fo_process, only: process_getpid

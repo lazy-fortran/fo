@@ -84,8 +84,6 @@ contains
 
             call run_check()
         end do
-
-        call change_watch_close(w)
     end subroutine watch_loop
 
     subroutine format_reconciled_tree(watch)

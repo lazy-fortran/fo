@@ -19,7 +19,7 @@ program test_mcp_gremlin
     use fo_test_json, only: json_boolean_value, json_object, json_array
     use fo_gremlin_session, only: gremlin_get_session_journal_path
     use fortstd_hash, only: sha256_file
-    use fo_test_gremlin_oracle, only: gremlin_gate_read_source, gremlin_pid_binding
+    use fo_test_gremlin_oracle, only: gremlin_gate_read_source
     implicit none
 
     character(:), allocatable :: driver, scratch, project, cache, state, owner

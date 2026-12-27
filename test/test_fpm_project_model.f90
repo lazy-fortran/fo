@@ -17,7 +17,7 @@ program test_fpm_project_model
         model_selection_t, model_plan_t, model_select, model_plan, &
         model_selected_names, model_find_case, model_find_target, &
         model_find_artifact, TARGET_LIBRARY, TARGET_EXECUTABLE, &
-        ORIGIN_DEPENDENCY, MAP_EXACT, SELECT_OK, SELECT_NAMED_EXCLUDED, SELECT_EMPTY
+        MAP_EXACT, SELECT_OK, SELECT_NAMED_EXCLUDED, SELECT_EMPTY
     implicit none
 
     integer :: n_pass, n_fail

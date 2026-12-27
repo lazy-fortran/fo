@@ -3,7 +3,7 @@ program test_lint
     !! them out. fortcheck tests which imports are unused.
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_scratch, make_directory, join_path, write_text, &
-        read_text, assert_true, assert_equal_integer, assert_contains, &
+        read_text, remove_path, assert_true, assert_equal_integer, assert_contains, &
         assert_not_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo
     implicit none
@@ -32,6 +32,8 @@ program test_lint
     call test_macro_in_include()
     call test_order_of_evaluation()
     call test_idle_test()
+    call test_ignored_status()
+    call test_copies_in_build()
     call test_fix()
     call test_fix_with_error()
     call finish_assertions()
@@ -166,6 +168,37 @@ contains
         call assert_contains(result%stderr, '[cannot-fail]', 'its reason')
         call assert_contains(result%stderr, 'Lint: FAIL (0 errors, 1 advice)', 'its end')
     end subroutine test_idle_test
+
+    subroutine test_ignored_status()
+        !! Tests compare results, so only other files are named.
+        character(len=*), parameter :: text = '    implicit none'//nl// &
+            '    integer :: ios'//nl//'    open (10, file="x", iostat=ios)'//nl
+
+        call new_project('status')
+        call make_directory(join_path(project, 'test'))
+        call write_text(join_path(project, 'src/s.f90'), &
+            'subroutine s()'//nl//text//'end subroutine s'//nl)
+        call write_text(join_path(project, 'test/test_s.f90'), &
+            'program test_s'//nl//text//'    error stop'//nl//'end program test_s'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, 'src/s.f90:4:32: advice: ', 'its place')
+        call assert_contains(result%stdout, '[ignored-status]', 'its rule')
+        call assert_not_contains(result%stdout, 'test_s.f90', 'nothing about a test')
+        call assert_equal_integer(result%exit_code, 1, 'as with other advice')
+    end subroutine test_ignored_status
+
+    subroutine test_copies_in_build()
+        !! Without fpm.toml, as with make: what stands in build is a copy.
+        call new_project('copies')
+        call remove_path(join_path(project, 'fpm.toml'))
+        call make_directory(join_path(project, 'build'))
+        call write_text(join_path(project, 'src/first.f90'), unused('first'))
+        call write_text(join_path(project, 'build/first.f90'), unused('first'))
+        call lint('--fix')
+        call assert_contains(result%stdout, '1 unused import(s) removed', 'one of two files')
+        call assert_true(read_text(join_path(project, 'build/first.f90')) == unused('first'), &
+            'the copy stays')
+    end subroutine test_copies_in_build
 
     subroutine test_fix()
         character(len=*), parameter :: name = 'src/s.f90'

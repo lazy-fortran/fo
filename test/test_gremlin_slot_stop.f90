@@ -4,8 +4,8 @@ program test_gremlin_slot_stop
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: write_text, assert_true, finish_assertions
-    use fo_test_gremlin_oracle, only: gremlin_setup, gremlin_run, gremlin_json
-    use fo_test_gremlin_oracle, only: gremlin_field, gremlin_wait_ms
+    use fo_test_gremlin_oracle, only: gremlin_setup, gremlin_run
+    use fo_test_gremlin_oracle, only: gremlin_wait_ms
     use fo_test_gremlin_oracle, only: gremlin_start_args, gremlin_write_case
     use fo_test_gremlin_oracle, only: gremlin_process_running
     use fo_test_json, only: json_value_t

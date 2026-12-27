@@ -22,7 +22,7 @@ module fo_cli_entry
     use fortstd_string, only: string_t
     use fo_project_model, only: model_request_t, model_selection_t, &
         project_model_t, model_find_case, model_select, SELECT_EMPTY, SELECT_OK, &
-        CASE_SELECTED, model_case_t
+        model_case_t
     use fo_project_load, only: project_set_changed_base
     use fo_project_load, only: project_has_model, &
         project_run_cases, project_list_text, project_list_json, &

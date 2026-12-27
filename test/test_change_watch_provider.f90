@@ -10,7 +10,7 @@ program test_change_watch_provider
     use fo_gremlin_generation, only: generation_context_t
     use fo_fs, only: fs_make_dir, fs_remove_file, fs_remove_tree, fs_rename, &
         fs_sleep_ms, fs_write_text
-    use fo_util, only: make_tmpfile, temporary_root
+    use fo_util, only: make_tmpfile
     implicit none
 
     type, bind(C) :: rlimit_t

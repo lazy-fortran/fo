@@ -7,7 +7,6 @@ program test_backend_gfortran
         BACKEND_NATIVE, BACKEND_CMAKE, BACKEND_NONE
     use fo_gfortran_build, only: gfortran_build
     use fo_test_native_run, only: native_test_run
-    use fo_fpm_config, only: fpm_config_t
     use fo_cache, only: cache_t, cache_init, cache_key_for, cache_store_action, &
         HASH_LEN
     use fo_process, only: process_getpid, process_getcwd, &

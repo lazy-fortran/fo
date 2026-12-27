@@ -13,7 +13,7 @@ program test_gremlin_watch
     use fo_test_json, only: json_value_t, json_member
     use fo_test_json, only: json_string_value, json_number_value, json_parse
     use fo_test_gremlin_oracle, only: gremlin_stop_lane
-    use fo_test_gremlin_oracle, only: gremlin_gate_read_source, gremlin_pid_binding
+    use fo_test_gremlin_oracle, only: gremlin_gate_read_source
     use fo_fs, only: fs_is_windows, fs_find_executable
     implicit none
 

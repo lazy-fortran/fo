@@ -6,7 +6,7 @@ program test_ctest_native_cli
     use fo_test_harness, only: process_result_t, string_list_t, list_add, &
         make_scratch, join_path, write_lines, read_text, remove_tree, &
         run_process, assert_true, assert_equal_string, assert_equal_integer, &
-        assert_contains, assert_not_contains, assert_process_ok, finish_assertions
+        assert_contains, assert_not_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, parse_json_report
     use fo_test_json, only: json_value_t, json_member, json_element, json_size, &
         json_string_value

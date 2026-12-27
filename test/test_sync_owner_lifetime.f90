@@ -1,5 +1,5 @@
 program test_sync_owner_lifetime
-    use, intrinsic :: iso_c_binding, only: c_int, c_int64_t
+    use, intrinsic :: iso_c_binding, only: c_int64_t
     use fo_test_harness, only: string_list_t, list_add, make_scratch, write_text
     use fo_test_harness, only: read_text, file_exists, sleep_ms, spawn_process
     use fo_test_harness, only: poll_process, signal_process_group, start_sentinel

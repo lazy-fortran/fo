@@ -7,14 +7,14 @@ module fo_input_inventory
     use fx_immutable_store, only: IMMUTABLE_OK
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, fpm_config_allocate, &
         fpm_exe_t, &
-        fpm_input_t, dep_kind, DEP_PATH, DEP_GIT, DEP_REGISTRY, &
+        dep_kind, DEP_PATH, DEP_GIT, DEP_REGISTRY, &
         absolute_dependency_destination
     use fo_dep_resolve, only: normalize_path, join_path, resolved_src_t, &
         resolve_dev_dep_srcs
     use fo_registry, only: registry_resolve, registry_config_path
     use fo_fs, only: fs_identity, fs_path_is_absolute, fs_realpath, &
         fs_collect_files, fs_make_dir, fs_rename
-    use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file, &
+    use fo_util, only: delete_tmpfile, read_text_file, &
         make_sibling_tmpfile, read_text_file_alloc
     use fo_external_inputs, only: external_requests_t, external_requests_add, &
         external_inputs_resolve, external_include_flag

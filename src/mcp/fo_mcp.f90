@@ -6,7 +6,7 @@ module fo_mcp
         json_text_has_control, json_skip_value
     use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
-        json_value_string, json_value_bool, &
+        json_value_string, &
         json_key_string, json_key_int, json_key_bool, json_to_string
     use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, EV_OBJECT_START => JSON_OBJECT_START, &

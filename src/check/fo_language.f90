@@ -109,6 +109,9 @@ contains
             if (.not. files%has(found(i)%file)) cycle
             if (found(i)%is_advice) then
                 if (declares_generated_source(found(i)%file)) cycle
+                ! A test compares what comes out.
+                if (found(i)%rule == 'ignored-status' .and. &
+                    is_test_source(root, found(i)%file, test_folder)) cycle
                 if (found(i)%rule == 'cannot-fail') then
                     ! Benchmarks only measure.
                     if (index(found(i)%reason, ': bench_') > 0) cycle

@@ -5,7 +5,7 @@ program test_run_scratch_cmake
     use fo_test_harness, only: string_list_t, process_result_t, list_add, &
         make_scratch, write_text, remove_tree, assert_process_ok, assert_true, &
         assert_contains, assert_not_contains, finish_assertions, file_exists
-    use fo_test_cli, only: resolve_driver, run_fo, run_external
+    use fo_test_cli, only: resolve_driver, run_fo
     implicit none
     character(len=*), parameter :: nl = new_line('a')
     character(:), allocatable :: driver, scratch, project

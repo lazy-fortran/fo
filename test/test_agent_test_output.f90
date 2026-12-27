@@ -12,7 +12,7 @@ program test_agent_test_output
     use fo_test_harness, only: finish_assertions, read_text, file_exists
     use fo_test_cli, only: resolve_driver, run_fo, parse_json_report
     use fo_test_json, only: json_value_t, json_parse, json_member, json_element
-    use fo_test_json, only: json_size, json_string_value, json_number_value
+    use fo_test_json, only: json_size, json_string_value
     use fo_test_mcp, only: mcp_request, mcp_call, mcp_quote, mcp_exchange
     use fo_fs, only: fs_sleep_ms
     implicit none

@@ -1,7 +1,7 @@
 program test_mcp_session_cleanup
-    use, intrinsic :: iso_c_binding, only: c_int, c_int64_t
+    use, intrinsic :: iso_c_binding, only: c_int64_t
     use fo_test_harness, only: string_list_t, process_result_t, list_add
-    use fo_test_harness, only: make_scratch, current_directory, write_text
+    use fo_test_harness, only: make_scratch, write_text
     use fo_test_harness, only: run_process, file_exists, assert_true
     use fo_test_harness, only: assert_contains, assert_equal_integer
     use fo_test_harness, only: finish_assertions, spawn_process, sleep_ms

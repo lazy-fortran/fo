@@ -4,7 +4,7 @@ module fo_input_tree
     !! headers of a system (TREE_SYSTEM).
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_fs, only: fs_is_windows, fs_parent_path, fs_path_is_absolute
-    use fo_gremlin_paths, only: state_code, STATE_OK, STATE_NONE, STATE_CONFLICT, &
+    use fo_gremlin_paths, only: state_code, STATE_OK, STATE_CONFLICT, &
         STATE_DENIED, STATE_INVALID, STATE_BUSY
     use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_NOT_FOUND
     use fortstd_string, only: string_list_t

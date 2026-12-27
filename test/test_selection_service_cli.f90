@@ -17,8 +17,8 @@ program test_selection_service_cli
     use fo_test_harness, only: assert_contains, assert_not_contains, assert_true
     use fo_test_harness, only: finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, run_external
-    use fo_test_json, only: json_value_t, json_parse, json_member, json_element
-    use fo_test_json, only: json_size, json_string_value, json_boolean_value
+    use fo_test_json, only: json_value_t, json_member, json_element
+    use fo_test_json, only: json_string_value, json_boolean_value
     use fo_test_mcp, only: mcp_encode, mcp_request, mcp_call, mcp_quote, mcp_exchange
     implicit none
 

@@ -3,8 +3,8 @@ program test_hook_cmake_registration
     !! and the cases the model cannot map (scripts), not every fast test; an
     !! edit that changes an existing setting still runs every fast test.
     use fo_test_harness, only: string_list_t, process_result_t, list_add, &
-        make_scratch, write_text, read_text, remove_tree, assert_process_ok, &
-        assert_true, assert_contains, finish_assertions
+        make_scratch, write_text, remove_tree, assert_process_ok, &
+        assert_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, run_external
     use fortstd_string, only: replace_str => replace_all
     implicit none
