@@ -19,8 +19,7 @@ module fo_commands
     use fo_unused_imports, only: fix_unused_imports, is_import
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_warning_t, lint_compiler, &
-        lint_dedup_warnings, project_sources, lint_all_json, &
-        collect_dependency_sources
+        lint_dedup_warnings, project_sources, lint_all_json
     use fo_lint_deep, only: lint_deep_run
     use fo_progress, only: progress_suppress
     use fo_project_load, only: project_has_model, project_affected
@@ -436,22 +435,14 @@ contains
     end subroutine language_report
 
     subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
-            err_text, exitcode, safety, library_roots, inventory_report, possible, strict)
+            err_text, exitcode, strict)
         !! `sources` are absolute normalized paths; none selects the project.
         !! Human output is text, then the deep diagnostics in `deep_report`
         !! (rendered by fo_lint_deep, which writes to stdout), then tail.
-        !! safety (the default) adds the safe-profile checks: definite
-        !! findings fail the run, possible ones are reported.
-        use fo_lint_safety, only: safety_finding_t, unsafe_inventory_t, &
-            lint_safety_run, safety_text, safety_json, safety_inventory_text
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: sources(:)
         logical, intent(in) :: deep, fix, json
-        logical, intent(in), optional :: safety, library_roots, inventory_report
-        !! Possible findings shown besides the default ones: codes separated
-        !! by commas, or 'all'.
-        character(len=*), intent(in), optional :: possible
-        !! Fails unless every site is proven safe or marked with a reason.
+        !! Reports every place that is neither proven nor marked unsafe.
         logical, intent(in), optional :: strict
         character(len=:), allocatable, intent(out) :: text, deep_report, tail, err_text
         integer, intent(out) :: exitcode
@@ -459,21 +450,18 @@ contains
         type(backend_t) :: b
         type(message_t), allocatable :: advice(:)
         type(lint_warning_t), allocatable :: warnings(:)
-        character(len=512), allocatable :: files(:), selected(:), dep_files(:)
+        character(len=512), allocatable :: files(:), selected(:)
         logical, allocatable :: wanted(:)
         character(len=:), allocatable :: root, deep_json, deep_error, candidate
         character(len=512) :: scratch
         type(builder_t) :: out
         integer :: n_advice, n_imports, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
-        logical :: matched, run_safety, roots, show_inventory, is_strict, is_complete
-        integer :: n_open, n_mistakes
-        type(safety_finding_t), allocatable :: safety_findings(:)
-        type(unsafe_inventory_t) :: inventory
+        logical :: matched, is_complete
+        integer :: n_mistakes
         type(string_list_t) :: checked
         type(message_t), allocatable :: mistakes(:)
-        character(len=:), allocatable :: safety_error, language_reason
-        integer :: n_safety, n_safety_errors, n_dep, n_hidden
+        character(len=:), allocatable :: language_reason
 
         text = ''
         deep_report = ''
@@ -540,7 +528,7 @@ contains
             call checked%push(trim(selected(i)))
         end do
         call language_check(root, checked, mistakes, is_complete, language_reason, &
-            advice)
+            advice, strict)
         n_mistakes = size(mistakes)
         n_imports = count(is_import(advice))
         n_advice = size(advice)
@@ -550,53 +538,6 @@ contains
         deep_error = ''
         if (deep) call lint_deep_run(root, selected, n_selected, deep_json, &
             deep_count, deep_status, deep_error)
-        run_safety = .true.
-        if (present(safety)) run_safety = safety
-        roots = .false.
-        if (present(library_roots)) roots = library_roots
-        show_inventory = .false.
-        if (present(inventory_report)) show_inventory = inventory_report
-        is_strict = .false.
-        if (present(strict)) is_strict = strict
-        n_open = 0
-        n_safety = 0
-        n_hidden = 0
-        n_safety_errors = 0
-        allocate (safety_findings(0))
-        safety_error = ''
-        if (run_safety .or. show_inventory) then
-            ! Summaries of the modules the project uses from its dependencies.
-            call collect_dependency_sources(root, dep_files, n_dep)
-            call lint_safety_run([files(:n_files), dep_files(:n_dep)], n_files + n_dep, &
-                [wanted, spread(.false., 1, n_dep)], roots, safety_findings, n_safety, &
-                inventory, safety_error, &
-                dependency=[spread(.false., 1, n_files), spread(.true., 1, n_dep)])
-            call drop_known(mistakes, safety_findings, n_safety)
-            do i = 1, n_safety
-                if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
-                safety_findings(i)%file = repo_relative(safety_findings(i)%file, root)
-            end do
-            ! Possible findings of codes whose sampled precision is below 90 %
-            ! are reported only on request.
-            j = 0
-            do i = 1, n_safety
-                if (is_strict .or. .not. gated(safety_findings(i)%code, possible)) then
-                    j = j + 1
-                    safety_findings(j) = safety_findings(i)
-                end if
-            end do
-            n_hidden = n_safety - j
-            n_safety = j
-            if (is_strict) n_open = count(.not. safety_findings(:n_safety)%marked) + &
-                sum(inventory%unmarked) + inventory%unsound + inventory%files - &
-                inventory%parsed
-        end if
-        if (show_inventory) then
-            text = safety_inventory_text(inventory)
-            call strip_dir(text, dir)
-            return
-        end if
-
         if (json) then
             if (deep) then
                 text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings, &
@@ -607,13 +548,10 @@ contains
             text = text(1:len(text) - 1)//',"advice":'// &
                 language_json(pack(advice, .not. is_import(advice)))// &
                 ',"language":'//language_json(mistakes)//'}'
-            if (run_safety) text = text(1:len(text) - 1)//',"safety":'// &
-                safety_json(safety_findings, n_safety)//'}'
             text = text//LF
-        else if (n_advice + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
+        else if (n_advice + n_warnings + n_mistakes + deep_count == 0 .and. &
             deep_status == 0) then
             text = 'no issues found'//LF
-            if (n_hidden > 0) tail = hidden_note(n_hidden)
         else
             call out%clear()
             do i = 1, n_mistakes
@@ -628,7 +566,7 @@ contains
                     trim(warnings(i)%message)
                 call add_line(out, trim(scratch))
             end do
-            text = out%str()//safety_text(safety_findings, n_safety)
+            text = out%str()
             if (deep_count > 0) deep_report = deep_json
             if (len(deep_error) > 0) err_text = deep_error//LF
             call out%clear()
@@ -644,27 +582,13 @@ contains
                 write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
                 call add_line(out, trim(scratch))
             end if
-            if (run_safety) then
-                write (scratch, '(i0,a,i0,a)') n_safety_errors, ' safety error(s), ', &
-                    n_safety - n_safety_errors, ' safety warning(s)'
-                call add_line(out, trim(scratch))
-            end if
             tail = out%str()
-            if (n_hidden > 0) tail = tail//hidden_note(n_hidden)
-        end if
-        if (n_open > 0 .and. .not. json) then
-            write (scratch, '(a,i0,a,i0,a,i0,a)') 'strict: ', sum(inventory%unmarked), &
-                ' unsafe site(s) without a marker, ', inventory%unsound, &
-                ' procedure(s) and ', inventory%files - inventory%parsed, &
-                ' file(s) that cannot be analysed'
-            tail = tail//trim(scratch)//LF
         end if
         if (len(language_reason) > 0) err_text = err_text// &
             'fo lint: not checked:'//LF//language_reason//LF
-        if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_advice + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
+        else if (n_advice + n_warnings + n_mistakes > 0 .or. &
             deep_status == 1) then
             exitcode = 1
         end if
@@ -689,87 +613,6 @@ contains
         call json_array_end(json)
         text = json_to_string(json)
     end function language_json
-
-    subroutine drop_known(mistakes, findings, n)
-        !! Values, memory and indices are checked by fortcheck too. Its message
-        !! about a line stands for the one of the older analysis.
-        use fo_lint_safety, only: safety_finding_t
-        type(message_t), intent(in) :: mistakes(:)
-        type(safety_finding_t), intent(inout) :: findings(:)
-        integer, intent(inout) :: n
-        integer, parameter :: LAST_CODE = 806
-        integer :: i, j, kept
-
-        kept = 0
-        do i = 1, n
-            if (findings(i)%code <= LAST_CODE) then
-                do j = 1, size(mistakes)
-                    if (mistakes(j)%file == findings(i)%file .and. &
-                        mistakes(j)%line == findings(i)%line) exit
-                end do
-                if (j <= size(mistakes)) cycle
-            end if
-            kept = kept + 1
-            findings(kept) = findings(i)
-        end do
-        n = kept
-    end subroutine drop_known
-
-    logical function gated(code, possible)
-        !! Possible findings of codes whose sampled precision is still below
-        !! 90 % are reported only when --possible=CODE or --all asks for them.
-        integer, intent(in) :: code
-        character(len=*), intent(in), optional :: possible
-        character(len=8) :: word
-
-        gated = .false.
-        select case (code)
-        case (802, 804, 806, 808, 810, 812)
-            gated = .true.
-        case default
-            return
-        end select
-        if (.not. present(possible)) return
-        if (possible == 'all') then
-            gated = .false.
-            return
-        end if
-        write (word, '(i0)') code
-        gated = index(','//possible//',', ','//trim(word)//',') == 0
-    end function gated
-
-    function hidden_note(n) result(text)
-        integer, intent(in) :: n
-        character(len=:), allocatable :: text
-        character(len=96) :: line
-
-        write (line, '(i0,a)') n, ' possible finding(s) not shown; --possible=CODE '// &
-            'or --all shows them'
-        text = trim(line)//LF
-    end function hidden_note
-
-    function repo_relative(path, root) result(relative)
-        !! path relative to the project root, also when one of them went
-        !! through a symbolic link such as /tmp -> /private/tmp.
-        use fo_fs, only: fs_realpath
-        character(len=*), intent(in) :: path, root
-        character(len=:), allocatable :: relative
-        character(len=4096) :: real_root, real_path
-        logical :: ok_root, ok_path
-
-        relative = path
-        call fs_realpath(root, real_root, ok_root)
-        call fs_realpath(path, real_path, ok_path)
-        if (ok_root .and. ok_path) then
-            if (index(trim(real_path), trim(real_root)//'/') == 1) then
-                relative = trim(real_path(len_trim(real_root) + 2:))
-                return
-            end if
-        end if
-        if (len(root) > 0) then
-            if (index(path, root//'/') == 1) relative = path(len(root) + 2:)
-        end if
-    end function repo_relative
 
     function current_dir() result(cwd)
         use fo_process, only: process_getcwd

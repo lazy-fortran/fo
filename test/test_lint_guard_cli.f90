@@ -1,11 +1,10 @@
 program test_lint_guard_cli
     !! `fo lint --guard BASE` fails on weakened contracts, new assumptions,
     !! new unsafe markers and looser test tolerances until a commit carries
-    !! Safety-sign-off; `fo lint` enforces the FFI module convention.
+    !! Safety-sign-off.
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_scratch, make_directory, join_path, write_text
-    use fo_test_harness, only: assert_equal_integer, assert_contains, &
-        assert_not_contains, finish_assertions
+    use fo_test_harness, only: assert_equal_integer, assert_contains, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo
     implicit none
 
@@ -56,41 +55,6 @@ program test_lint_guard_cli
     call lint([character(len=32) :: 'lint', '--guard', 'HEAD~1'])
     call assert_equal_integer(result%exit_code, 0, 'signed-off change passes')
     call assert_contains(result%stdout, 'signed off', 'sign-off reported')
-
-    call write_text(join_path(project, 'src/clib.f90'), &
-        'module clib'//nl// &
-        '    use, intrinsic :: iso_c_binding, only: c_int'//nl// &
-        '    interface'//nl// &
-        '        integer(c_int) function c_open() bind(c)'//nl// &
-        '            import :: c_int'//nl// &
-        '        end function c_open'//nl// &
-        '    end interface'//nl// &
-        'end module clib'//nl)
-    call write_text(join_path(project, 'src/net_ffi.f90'), &
-        'module net_ffi'//nl// &
-        '    !$fo unsafe(ffi): socket calls of the C library'//nl// &
-        '    use, intrinsic :: iso_c_binding, only: c_int'//nl// &
-        '    interface'//nl// &
-        '        integer(c_int) function c_send() bind(c)'//nl// &
-        '            import :: c_int'//nl// &
-        '        end function c_send'//nl// &
-        '    end interface'//nl// &
-        'end module net_ffi'//nl)
-    call write_text(join_path(project, 'src/net.f90'), &
-        'module net'//nl// &
-        '    use net_ffi, only: c_send'//nl// &
-        'end module net'//nl)
-    call write_text(join_path(project, 'src/client.f90'), &
-        'module client'//nl// &
-        '    use net_ffi, only: c_send'//nl// &
-        'end module client'//nl)
-    call lint([character(len=32) :: 'lint'])
-    call assert_contains(result%stdout, 'src/clib.f90:4:1: error [831 ffi] bind(c &
-        &outside a module named *_ffi', 'C binding outside an FFI module')
-    call assert_contains(result%stdout, 'src/client.f90:2:1: error [831 ffi] only the &
-        &wrapper module net may use net_ffi', 'FFI module used by a non-wrapper')
-    call assert_not_contains(result%stdout, 'src/net.f90', 'wrapper module is fine')
-    call assert_not_contains(result%stdout, 'src/net_ffi.f90', 'marked FFI module')
     call finish_assertions()
 
 contains
