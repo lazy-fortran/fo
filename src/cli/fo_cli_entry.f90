@@ -393,7 +393,7 @@ contains
             write (output_unit, '(a)') &
                 '  build --tests   also build test programs (--case NAME: what NAME needs)'
             write (output_unit, '(a)') &
-                '  build --debug   add -g -O0 -fcheck=all -fbacktrace'
+                '  build --debug   add -g -O0 -fcheck=all,no-recursion -fbacktrace'
             write (output_unit, '(a)') &
                 '  build --asan    debug flags plus -fsanitize=address,undefined'
             write (output_unit, '(a)') '  test       run tests (--only-changed, --all)'
