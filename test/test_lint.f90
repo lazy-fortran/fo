@@ -31,6 +31,7 @@ program test_lint
     call test_generated_files()
     call test_macro_in_include()
     call test_order_of_evaluation()
+    call test_idle_test()
     call test_fix()
     call test_fix_with_error()
     call finish_assertions()
@@ -134,6 +135,37 @@ contains
         call assert_contains(result%stdout, '1 unused import(s) removed', 'one name')
         call assert_true(read_text(join_path(project, name)) == text, 'the text stays')
     end subroutine test_order_of_evaluation
+
+    subroutine test_idle_test()
+        !! A test that cannot fail stops also the short check, other programs do not.
+        character(len=*), parameter :: text = 'implicit none'//nl// &
+            'print *, "some tests failed"'//nl//'end program'//nl
+        type(string_list_t) :: verify
+
+        call new_project('idle')
+        call make_directory(join_path(project, 'app'))
+        call make_directory(join_path(project, 'test'))
+        call write_text(join_path(project, 'app/main.f90'), 'program tool'//nl//text)
+        call write_text(join_path(project, 'test/bench_all.f90'), &
+            'program bench_all'//nl//text)
+        call write_text(join_path(project, 'test/test_stops.f90'), &
+            'program test_stops'//nl//'implicit none'//nl// &
+            'if (command_argument_count() > 0) error stop'//nl//'end program'//nl)
+        call lint(' ')
+        call assert_equal_integer(result%exit_code, 0, 'tools, benchmarks and tests')
+        call write_text(join_path(project, 'test/test_prints.f90'), &
+            'program test_prints'//nl//text)
+        call lint(' ')
+        call assert_equal_integer(result%exit_code, 1, 'a test that only prints')
+        call assert_contains(result%stdout, 'test/test_prints.f90:1:9: advice: ', &
+            'its place')
+        call assert_contains(result%stdout, '[cannot-fail]', 'the rule')
+        call list_add(verify, 'verify')
+        call run_fo(driver, verify, project, cache, result)
+        call assert_equal_integer(result%exit_code, 1, 'the short check')
+        call assert_contains(result%stderr, '[cannot-fail]', 'its reason')
+        call assert_contains(result%stderr, 'Lint: FAIL (0 errors, 1 advice)', 'its end')
+    end subroutine test_idle_test
 
     subroutine test_fix()
         character(len=*), parameter :: name = 'src/s.f90'
