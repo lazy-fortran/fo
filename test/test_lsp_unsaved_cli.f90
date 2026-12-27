@@ -92,16 +92,16 @@ program test_lsp_unsaved_cli
     span = json_member(diagnostic, 'range')
     position = json_member(span, 'start')
     call assert_equal_integer(int(json_number_value(json_member(position, 'line'))), &
-                       1, 'unsaved semantic diagnostic points to exact zero-based line')
+                       0, 'unsaved semantic diagnostic points to the argument, line from 0')
     call assert_equal_integer(int(json_number_value(json_member(position, 'character'))), &
-                        2, 'unsaved semantic diagnostic points to exact zero-based column')
+                        36, 'unsaved semantic diagnostic points to the argument, column from 0')
     position = json_member(span, 'end')
-    call assert_true(json_number_value(json_member(position, 'line')) >= 1, &
-                     'diagnostic carries the frontend end span')
+    call assert_equal_integer(int(json_number_value(json_member(position, 'character'))), &
+                        41, 'diagnostic ends behind the argument')
     call assert_equal_integer(int(json_number_value(json_member(diagnostic, 'severity'))), &
                                   1, 'frontend error is LSP severity error')
-    call assert_true(json_number_value(json_member(diagnostic, 'code')) > 0, &
-                     'frontend stable error code is preserved')
+    call assert_equal_string(json_string_value(json_member(diagnostic, 'message')), &
+        'an argument of a pure procedure needs an intent: value', 'the reason with the name')
 
     call notify(edit('didChange', 5, &
         'elemental subroutine invalid_intent(a, b)'//achar(10)// &
@@ -141,9 +141,27 @@ program test_lsp_unsaved_cli
         int(json_number_value(json_member(position, 'character'))), 33, &
         'Greek and astral literal before error uses UTF16 end column')
 
-    call notify(edit('didChange', 8, good))
+    ! The module is another file of the project, saved on disk.
+    call write_text(scratch//'/src/shapes.f90', 'module shapes'//achar(10)// &
+        '  implicit none'//achar(10)//'  integer, parameter :: corners = 4'//achar(10)// &
+        'end module shapes'//achar(10))
+    call notify(edit('didChange', 8, 'program use_shapes'//achar(10)// &
+        '  use shapes'//achar(10)//'  implicit none'//achar(10)// &
+        '  print *, corners'//achar(10)//'  corners = 3'//achar(10)// &
+        '  print *, edges'//achar(10)//'end program use_shapes'))
     call receive(response)
-    call check_publication(response, 8, .false.)
+    call check_publication(response, 8, .true.)
+    params = json_member(response, 'params')
+    diagnostics = json_member(params, 'diagnostics')
+    call assert_equal_integer(json_size(diagnostics), 2, &
+        'the names of a module in another file are known')
+    position = json_member(json_member(json_element(diagnostics, 1), 'range'), 'start')
+    call assert_equal_integer(int(json_number_value(json_member(position, 'line'))), &
+        4, 'a constant of the module cannot be changed')
+
+    call notify(edit('didChange', 9, good))
+    call receive(response)
+    call check_publication(response, 9, .false.)
     call notify(edit('didChange', 5, parser_error))
     status = read_line(handle, bytes, int(len(bytes), c_size_t), 400_c_int)
     call assert_equal_integer(int(status), -2, &

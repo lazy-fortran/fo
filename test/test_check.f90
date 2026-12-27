@@ -1,7 +1,7 @@
 program test_check
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
     use fo_check, only: check_result_t, fo_check_run, &
-        should_report_frontend_diagnostics, collect_failed_test_names
+        should_report_language, collect_failed_test_names
     use fo_check_output, only: check_result_compact_json, &
         check_result_full_json
     use fo_commands, only: command_check
@@ -74,22 +74,22 @@ contains
 
         res%stage = 'project'
         res%build_ok = .false.
-        call assert(.not. should_report_frontend_diagnostics(res), &
+        call assert(.not. should_report_language(res), &
             'frontend does not obscure a missing project backend')
 
         res%stage = 'build'
         res%build_ok = .true.
-        call assert(.not. should_report_frontend_diagnostics(res), &
+        call assert(.not. should_report_language(res), &
             'frontend does not override a successful compiler build')
 
         res%stage = 'build'
         res%build_ok = .false.
-        call assert(should_report_frontend_diagnostics(res), &
+        call assert(should_report_language(res), &
             'frontend enriches an actual compiler build failure')
 
         res%stage = 'test'
         res%build_ok = .true.
-        call assert(.not. should_report_frontend_diagnostics(res), &
+        call assert(.not. should_report_language(res), &
             'frontend does not obscure a test failure')
     end subroutine test_frontend_diagnostics_only_enrich_compiler_failure
 

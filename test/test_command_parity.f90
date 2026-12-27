@@ -295,32 +295,22 @@ contains
                 json_string_value(json_member(cli_report, trim(fields(i)))), &
                 'check field '//trim(fields(i))//' matches the CLI')
         end do
-        call assert_contains(scrub(cli_result%stderr), 'fo: frontend error: app/main.f90:2', &
-            'CLI check reports the frontend diagnostic')
-        call assert_equal_string(mcp_err, extract_frontend(scrub(cli_result%stderr)), &
-            'MCP check reports the same frontend diagnostics as the CLI')
+        call assert_contains(scrub(cli_result%stderr), 'app/main.f90:2', &
+            'CLI check reports the mistake')
+        call assert_equal_string(mcp_err, extract_mistakes(scrub(cli_result%stderr)), &
+            'MCP check reports the same mistakes as the CLI')
     end subroutine test_check
 
-    function extract_frontend(stderr) result(lines)
-        !! The frontend diagnostic lines of the CLI stderr (progress lines dropped).
+    function extract_mistakes(stderr) result(lines)
+        !! From the first one on. Lines about the progress stand in front.
         character(len=*), intent(in) :: stderr
         character(:), allocatable :: lines
-        integer :: start, stop_at, next
+        integer :: first
 
+        first = index(nl//stderr, nl//'app/main.f90:2')
         lines = ''
-        start = 1
-        do while (start <= len(stderr))
-            next = index(stderr(start:), nl)
-            if (next == 0) then
-                stop_at = len(stderr)
-            else
-                stop_at = start + next - 1
-            end if
-            if (index(stderr(start:stop_at), 'fo: frontend ') == 1) &
-                lines = lines//stderr(start:stop_at)
-            start = stop_at + 1
-        end do
-    end function extract_frontend
+        if (first > 0) lines = stderr(first:)
+    end function extract_mistakes
 
     subroutine test_install()
         character(:), allocatable :: cli_prefix, mcp_prefix

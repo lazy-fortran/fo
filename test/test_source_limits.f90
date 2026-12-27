@@ -2,7 +2,7 @@ program test_source_limits
     !! Negative oracles: sources, units, flags and imports must neither be
     !! silently excluded nor silently truncated, and manifest tables fo does
     !! not read must be reported.
-    use fo_scan, only: scan_unit_t, scan_dir_regex, MAX_PATH
+    use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
     use fo_dag_bridge, only: build_dag_from_units
     use fx_dag, only: dag_t, MAX_NODES
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse
@@ -61,7 +61,7 @@ contains
         call write_text(join_path(root, 'src/tree/CMakeCache.txt'), nl)
         call write_text(join_path(root, 'src/tree/copy-pp.f90'), &
             'module copy'//nl//'end module copy'//nl)
-        call scan_dir_regex(root, units, n, ierr)
+        call scan_dir(root, units, n, ierr)
         call assert_true(ierr == 0, 'policy scan succeeds')
         call assert_true(.not. listed(units, n, 'src/tree/copy-pp.f90'), &
             'a CMake build tree is excluded under any name')
@@ -92,7 +92,7 @@ contains
             write (name, '(a,i0,a)') 'src/s', i, '.f90'
             call write_text(join_path(root, trim(name)), 'end'//nl)
         end do
-        call scan_dir_regex(root, units, n, ierr)
+        call scan_dir(root, units, n, ierr)
         call assert_true(ierr == 0 .and. n == MANY, 'every one of 8193 sources is scanned')
         call remove_tree(root)
     end subroutine test_every_source_is_scanned
@@ -110,7 +110,7 @@ contains
         end do
         call write_text(join_path(path, 'deep.f90'), &
             'module deep'//nl//'end module deep'//nl)
-        call scan_dir_regex(root, units, n, ierr)
+        call scan_dir(root, units, n, ierr)
         call assert_true(ierr /= 0, 'a source path beyond the unit path length is an error')
     end subroutine test_overlong_source_path_fails
 

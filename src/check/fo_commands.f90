@@ -13,10 +13,9 @@ module fo_commands
     use fo_capabilities, only: capabilities_t, detect_capabilities, &
         capabilities_text, capabilities_json
     use fo_check, only: check_result_t, fo_check_run, fo_changed_modules, &
-        should_report_frontend_diagnostics
+        should_report_language
     use fo_check_output, only: check_result_compact_json, check_result_full_json
-    use fo_diagnostics, only: diagnostic_t, frontend_diagnostics_from_file, &
-        FO_DIAG_SEVERITY_ERROR
+    use fo_language, only: language_check, message_t, message_text
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_finding_t, lint_warning_t, lint_files, lint_compiler, &
         lint_dedup_warnings, collect_fortran_sources, lint_all_json, lint_fix_dir, &
@@ -26,9 +25,12 @@ module fo_commands
     use fo_project_load, only: project_has_model, project_affected
     use fo_project_model, only: model_request_t, model_selection_t, project_model_t, &
         SELECT_OK
+    use fo_source_files, only: source_files
     use fo_util, only: strip_path_prefix_in_str
     use fx_path, only: path_normalize, path_is_absolute
-    use fortstd_string, only: string_t, builder_t
+    use fortstd_json_build, only: json_array_end, json_array_start, json_builder_t, &
+        json_key_int, json_key_string, json_object_end, json_object_start, json_to_string
+    use fortstd_string, only: string_list_t, string_t, builder_t
     implicit none
     private
     public :: command_graph, command_info, command_changed, command_clean
@@ -301,9 +303,8 @@ contains
     end subroutine command_install
 
     subroutine command_check(dir, mode, quiet, text, err_text, exitcode)
-        !! mode 0 text summary, 1 compact JSON, 2 full JSON. Frontend parser
-        !! diagnostics enrich a compiler build failure and are reported in
-        !! err_text; a frontend error fails the check. `quiet` suppresses
+        !! mode 0 text summary, 1 compact JSON, 2 full JSON. After a failed
+        !! build err_text has all mistakes of the project. `quiet` suppresses
         !! progress output on stdout (the MCP transport).
         character(len=*), intent(in) :: dir
         integer, intent(in) :: mode
@@ -317,7 +318,7 @@ contains
         character(len=2048) :: cap_json
         character(len=16) :: digits
         character(len=96) :: elapsed
-        logical :: frontend_had_error, ok
+        logical :: ok
         integer :: i
 
         cap_json = ''
@@ -330,12 +331,10 @@ contains
         if (quiet) call progress_suppress(.false.)
 
         call err%clear()
-        frontend_had_error = .false.
-        if (should_report_frontend_diagnostics(res)) &
-            call frontend_report(trim(dir), err, frontend_had_error)
+        if (should_report_language(res)) call language_report(trim(dir), err)
         ok = res%build_ok .and. res%tests_ok
         exitcode = 0
-        if (.not. ok .or. frontend_had_error) exitcode = 1
+        if (.not. ok) exitcode = 1
 
         select case (mode)
         case (1)
@@ -344,9 +343,7 @@ contains
             text = check_result_full_json(res, cap_json)//LF
         case default
             call out%clear()
-            if (frontend_had_error) then
-                call add_line(out, 'Frontend: FAIL')
-            else if (ok) then
+            if (ok) then
                 call add_summary(out, res)
                 if (res%n_in_cycle > 0) call add_line(err, 'Warning: '// &
                     trim(cycle_text(res)))
@@ -419,39 +416,23 @@ contains
             ' modules in possible cycle'
     end function cycle_text
 
-    subroutine frontend_report(dir, err, had_error)
-        !! FortFront parser diagnostics for every source after the compiler
-        !! rejected the build; only parser errors are surfaced and they never
-        !! override a successful build.
+    subroutine language_report(dir, err)
+        !! After the compiler rejected the build: every mistake of the project.
         character(len=*), intent(in) :: dir
         type(builder_t), intent(inout) :: err
-        logical, intent(out) :: had_error
+        type(string_list_t) :: files
+        type(message_t), allocatable :: messages(:)
+        character(len=:), allocatable :: reason
+        logical :: is_complete
+        integer :: i, ierr
 
-        type(scan_unit_t), allocatable :: units(:)
-        type(diagnostic_t), allocatable :: diags(:)
-        integer :: n_units, n_diags, i, j, ierr
-        logical :: file_error
-        character(len=64) :: loc
-        character(len=16) :: kind
-
-        had_error = .false.
-        call scan_dir(dir, units, n_units, ierr)
-        if (ierr /= 0 .or. n_units < 1) return
-        allocate (diags(64))
-        do i = 1, n_units
-            if (len_trim(units(i)%filename) == 0) cycle
-            call frontend_diagnostics_from_file(trim(units(i)%filename), &
-                diags, n_diags, file_error, with_semantics=.false.)
-            if (file_error) had_error = .true.
-            do j = 1, n_diags
-                write (loc, '(i0,a,i0)') diags(j)%line, ':', diags(j)%column
-                kind = 'warning'
-                if (diags(j)%severity == FO_DIAG_SEVERITY_ERROR) kind = 'error'
-                call add_line(err, 'fo: frontend '//trim(kind)//': '// &
-                    trim(diags(j)%file)//':'//trim(loc)//': '//trim(diags(j)%message))
-            end do
+        call source_files(dir, files, ierr)
+        if (ierr /= 0) return
+        call language_check(dir, files, messages, is_complete, reason)
+        do i = 1, size(messages)
+            call err%add(message_text(messages(i)))
         end do
-    end subroutine frontend_report
+    end subroutine language_report
 
     subroutine command_lint(dir, sources, deep, fix, json, text, deep_report, tail, &
             err_text, exitcode, safety, library_roots, inventory_report, possible, strict)
@@ -484,11 +465,13 @@ contains
         type(builder_t) :: out
         integer :: n_findings, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
-        logical :: matched, run_safety, roots, show_inventory, is_strict
-        integer :: n_open
+        logical :: matched, run_safety, roots, show_inventory, is_strict, is_complete
+        integer :: n_open, n_mistakes
         type(safety_finding_t), allocatable :: safety_findings(:)
         type(unsafe_inventory_t) :: inventory
-        character(len=:), allocatable :: safety_error
+        type(string_list_t) :: checked
+        type(message_t), allocatable :: mistakes(:)
+        character(len=:), allocatable :: safety_error, language_reason
         integer :: n_safety, n_safety_errors, n_dep, n_hidden
 
         text = ''
@@ -548,6 +531,11 @@ contains
         call lint_files(root, selected, n_selected, findings, n_findings)
         call lint_compiler(root, warnings, n_warnings, selected)
         call lint_dedup_warnings(warnings, n_warnings)
+        do i = 1, n_selected
+            call checked%push(trim(selected(i)))
+        end do
+        call language_check(root, checked, mistakes, is_complete, language_reason)
+        n_mistakes = size(mistakes)
         deep_count = 0
         deep_status = 0
         deep_json = '[]'
@@ -607,15 +595,19 @@ contains
             else
                 text = lint_all_json(findings, n_findings, warnings, n_warnings)
             end if
+            text = text(1:len(text) - 1)//',"language":'//language_json(mistakes)//'}'
             if (run_safety) text = text(1:len(text) - 1)//',"safety":'// &
                 safety_json(safety_findings, n_safety)//'}'
             text = text//LF
-        else if (n_findings + n_warnings + deep_count + n_safety == 0 .and. &
+        else if (n_findings + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
             deep_status == 0) then
             text = 'no issues found'//LF
             if (n_hidden > 0) tail = hidden_note(n_hidden)
         else
             call out%clear()
+            do i = 1, n_mistakes
+                call out%add(message_text(mistakes(i)))
+            end do
             do i = 1, n_findings
                 write (scratch, '(a,a,i0,a,a,a,a)') trim(findings(i)%file), ':', &
                     findings(i)%line, ': unused import ', trim(findings(i)%symbol), &
@@ -636,8 +628,8 @@ contains
                 'hint: an intentionally unused dummy argument (e.g. an interface'// &
                 '-mandated callback parameter) can be silenced with'// &
                 ' `associate (unused => arg); end associate`')
-            write (scratch, '(i0,a,i0,a)') n_findings, ' unused import(s), ', &
-                n_warnings, ' compiler warning(s)'
+            write (scratch, '(i0,a,i0,a,i0,a)') n_mistakes, ' error(s), ', n_findings, &
+                ' unused import(s), ', n_warnings, ' compiler warning(s)'
             call add_line(out, trim(scratch))
             if (deep) then
                 write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
@@ -658,15 +650,36 @@ contains
                 ' file(s) that cannot be analysed'
             tail = tail//trim(scratch)//LF
         end if
+        if (len(language_reason) > 0) err_text = err_text// &
+            'fo lint: the rules of the language are not checked: '//language_reason//LF
         if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_findings + n_warnings + n_safety_errors + n_open > 0 .or. &
+        else if (n_findings + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
             deep_status == 1) then
             exitcode = 1
         end if
         call strip_dir(text, dir)
     end subroutine command_lint
+
+    function language_json(messages) result(text)
+        type(message_t), intent(in) :: messages(:)
+        character(len=:), allocatable :: text
+        type(json_builder_t) :: json
+        integer :: i
+
+        call json_array_start(json)
+        do i = 1, size(messages)
+            call json_object_start(json)
+            call json_key_string(json, 'file', messages(i)%file)
+            call json_key_int(json, 'line', messages(i)%line)
+            call json_key_int(json, 'column', messages(i)%column)
+            call json_key_string(json, 'message', messages(i)%reason)
+            call json_object_end(json)
+        end do
+        call json_array_end(json)
+        text = json_to_string(json)
+    end function language_json
 
     logical function gated(code, possible)
         !! Possible findings of codes whose sampled precision is still below

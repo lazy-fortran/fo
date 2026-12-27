@@ -2,8 +2,8 @@ program test_scan
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, &
         c_long_long
-    use fo_scan, only: scan_unit_t, scan_file, scan_file_regex, scan_dir, &
-        scan_dir_regex, is_slow_test, scan_dir_cached
+    use fo_scan, only: scan_unit_t, scan_file, scan_dir, &
+        is_slow_test, scan_dir_cached
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_scratch, join_path, make_directory, make_symlink
     use fo_test_harness, only: write_text, remove_path, current_directory
@@ -14,13 +14,6 @@ program test_scan
     implicit none
 
     interface
-        integer(c_int) function c_setenv(name, value, overwrite) &
-            bind(C, name='fo_test_setenv')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: name(*), value(*)
-            integer(c_int), value :: overwrite
-        end function c_setenv
-
         integer(c_int) function c_chdir(path) bind(C, name='chdir')
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
@@ -38,14 +31,15 @@ program test_scan
     n_fail = 0
 
     call test_scan_use_statements()
-    call test_scan_ast_and_regex_dag()
-    call test_scan_ast_submodule_spans()
-    call test_scan_parse_diagnostic_and_fallback()
-    call test_forced_regex_with_fallback_permission()
+    call test_scan_places()
+    call test_scan_submodule_places()
+    call test_scan_with_mistakes()
+    call test_scan_branches()
+    call test_scan_free_form_in_f()
     call test_scan_module_def()
     call test_scan_mixed_units()
     call test_scan_program_after_external_function()
-    call test_scan_valid_source_fortfront_rejects()
+    call test_scan_images()
     call test_scan_module_name_containing_procedure()
     call test_scan_submodule_def()
     call test_scan_external_subroutine_def()
@@ -61,7 +55,7 @@ program test_scan
     call test_source_discovery_overlong_path()
     call test_scan_dir_path_with_spaces()
     call test_scan_dir_recovers_unparseable_source()
-    call test_scan_dir_regex_legacy_source()
+    call test_scan_dir_endings()
     call test_scan_dir_skips_nested_projects()
     call test_scan_dir_skips_build_outputs()
     call test_scan_dir_skips_agent_worktrees()
@@ -101,10 +95,8 @@ contains
         close (u)
     end subroutine write_file
 
-    subroutine test_scan_valid_source_fortfront_rejects()
-        !! A coarray assignment is valid Fortran that FortFront does not parse:
-        !! the module, its uses and a following program are still read, and the
-        !! compiler stays the judge of the source.
+    subroutine test_scan_images()
+        !! Images, a use over several lines and a program behind the module
         type(scan_unit_t) :: info
         integer :: ierr
         character(len=512) :: path
@@ -145,7 +137,7 @@ contains
                 trim(info%deps(3)) == 'image_work', 'coarray_module: uses in order')
         end if
         call fs_remove_file(trim(path))
-    end subroutine test_scan_valid_source_fortfront_rejects
+    end subroutine test_scan_images
 
     subroutine test_scan_program_after_external_function()
         type(scan_unit_t) :: info
@@ -225,10 +217,10 @@ contains
         call fs_remove_file(trim(path))
     end subroutine test_scan_use_statements
 
-    subroutine test_scan_ast_and_regex_dag()
-        type(scan_unit_t) :: ast_info, regex_info
+    subroutine test_scan_places()
+        type(scan_unit_t) :: info
         integer :: ierr
-        character(len=512) :: path, diagnostic
+        character(len=512) :: path
         character(len=80) :: lines(5)
 
         lines(1) = 'module scan_ast_mod'
@@ -239,35 +231,26 @@ contains
         call make_tmp_path('fo_test_ast_scan', path, '.f90')
         call write_file(path, lines, 5)
 
-        call scan_file(path, ast_info, ierr, diagnostic=diagnostic)
+        call scan_file(path, info, ierr)
         call assert(ierr == 0, 'scan_ast: compiler query path succeeds')
-        call assert(trim(ast_info%module_name) == 'scan_ast_mod', &
+        call assert(trim(info%module_name) == 'scan_ast_mod', &
             'scan_ast: module name')
-        call assert(ast_info%n_deps == 2, 'scan_ast: two dependencies')
-        call assert(trim(ast_info%deps(1)) == 'dep_mod', &
+        call assert(info%n_deps == 2, 'scan_ast: two dependencies')
+        call assert(trim(info%deps(1)) == 'dep_mod', &
             'scan_ast: only dependency')
-        call assert(trim(ast_info%deps(2)) == 'other_mod', &
+        call assert(trim(info%deps(2)) == 'other_mod', &
             'scan_ast: second dependency')
-        call assert(ast_info%source_line == 1 .and. ast_info%source_column > 0, &
+        call assert(info%source_line == 1 .and. info%source_column > 0, &
             'scan_ast: module source span')
-        call assert(ast_info%dependency_lines(1) == 2 .and. &
-            ast_info%dependency_columns(1) > 0, &
+        call assert(info%dependency_lines(1) == 2 .and. &
+            info%dependency_columns(1) > 0, &
             'scan_ast: first USE source span')
 
-        call scan_file_regex(path, regex_info, ierr)
-        call assert(ierr == 0, 'scan_regex: bootstrap path succeeds')
-        call assert(trim(regex_info%module_name) == trim(ast_info%module_name), &
-            'scan_compare: module names agree')
-        call assert(regex_info%n_deps == ast_info%n_deps, &
-            'scan_compare: dependency counts agree')
-        call assert(all(regex_info%deps(1:ast_info%n_deps) == &
-            ast_info%deps(1:ast_info%n_deps)), &
-            'scan_compare: dependency DAG agrees')
         call fs_remove_file(trim(path))
-    end subroutine test_scan_ast_and_regex_dag
+    end subroutine test_scan_places
 
-    subroutine test_scan_ast_submodule_spans()
-        type(scan_unit_t) :: ast_info, regex_info
+    subroutine test_scan_submodule_places()
+        type(scan_unit_t) :: info
         integer :: ierr
         character(len=512) :: path
         character(len=80) :: lines(4)
@@ -279,94 +262,101 @@ contains
         call make_tmp_path('fo_test_ast_submodule', path, '.f90')
         call write_file(path, lines, 4)
 
-        call scan_file(path, ast_info, ierr)
+        call scan_file(path, info, ierr)
         call assert(ierr == 0, 'scan_submodule_ast: compiler query path succeeds')
-        call assert(trim(ast_info%module_name) == 'child_sub', &
+        call assert(trim(info%module_name) == 'child_sub', &
             'scan_submodule_ast: submodule name')
-        call assert(ast_info%n_deps == 3, &
+        call assert(info%n_deps == 3, &
             'scan_submodule_ast: ancestry and USE dependencies')
-        call assert(trim(ast_info%deps(1)) == 'parent_mod', &
+        call assert(trim(info%deps(1)) == 'parent_mod', &
             'scan_submodule_ast: ancestor module dependency')
-        call assert(trim(ast_info%deps(2)) == 'parent_sub', &
+        call assert(trim(info%deps(2)) == 'parent_sub', &
             'scan_submodule_ast: immediate parent dependency')
-        call assert(trim(ast_info%deps(3)) == 'child_dep', &
+        call assert(trim(info%deps(3)) == 'child_dep', &
             'scan_submodule_ast: USE dependency')
-        call assert(ast_info%source_line == 1 .and. &
-            ast_info%dependency_lines(1) == 1 .and. &
-            ast_info%dependency_lines(2) == 1 .and. &
-            ast_info%dependency_lines(3) == 2, &
+        call assert(info%source_line == 1 .and. &
+            info%dependency_lines(1) == 1 .and. &
+            info%dependency_lines(2) == 1 .and. &
+            info%dependency_lines(3) == 2, &
             'scan_submodule_ast: source spans')
 
-        call scan_file_regex(path, regex_info, ierr)
-        call assert(ierr == 0, 'scan_submodule_regex: bootstrap path succeeds')
-        call assert(regex_info%n_deps == ast_info%n_deps .and. &
-            all(regex_info%deps(1:3) == ast_info%deps(1:3)), &
-            'scan_submodule_compare: dependency DAG agrees')
         call fs_remove_file(trim(path))
-    end subroutine test_scan_ast_submodule_spans
+    end subroutine test_scan_submodule_places
 
-    subroutine test_scan_parse_diagnostic_and_fallback()
+    subroutine test_scan_with_mistakes()
+        !! The compiler reports mistakes. The scan reads what is there.
         type(scan_unit_t) :: info
         integer :: ierr
-        character(len=512) :: path, diagnostic
+        character(len=512) :: path
+        character(len=80) :: lines(5)
+
+        lines = [character(len=80) :: 'module broken_scan', '    use broken_dep, only: value', &
+            '    text = "no end', 'end module broken_scan', 'integer :: value =']
+        call make_tmp_path('fo_test_scan_mistakes', path, '.f90')
+        call write_file(path, lines, size(lines))
+        call scan_file(path, info, ierr)
+        call assert(ierr == 0, 'scan mistakes: scanned')
+        call assert(trim(info%module_name) == 'broken_scan' .and. info%n_deps == 1, &
+            'scan mistakes: the module and what it uses')
+        call assert(info%has_other_units, 'scan mistakes: a statement behind the module')
+        call fs_remove_file(trim(path))
+    end subroutine test_scan_with_mistakes
+
+    subroutine test_scan_branches()
+        !! Every branch of the preprocessor counts, and a macro in front of FUNCTION hides it.
+        type(scan_unit_t) :: info
+        integer :: ierr
+        character(len=512) :: path
+        character(len=80) :: lines(16)
+
+        lines = [character(len=80) :: 'module branches', '#ifdef WITH_MPI', 'use mpi', '#else', &
+            'use no_mpi', '#endif', 'contains', '#if A', 'subroutine s(x)', '#else', &
+            'subroutine s(x, y)', '#endif', 'end subroutine s', 'PURE_IF function f()', &
+            'end function f', 'end module branches']
+        call make_tmp_path('fo_test_scan_branches', path, '.F90')
+        call write_file(path, lines, size(lines))
+        call scan_file(path, info, ierr)
+        call assert(ierr == 0 .and. info%n_deps == 2, 'scan branches: both modules')
+        call assert(trim(info%module_name) == 'branches' .and. .not. info%is_program .and. &
+            .not. info%has_other_units, 'scan branches: nothing outside the module')
+
+        lines = ''
+        lines(1:8) = [character(len=80) :: 'module bare', 'contains', '#if A', 'subroutine s(x)', &
+            '#else', 'subroutine s(x, y)', '#endif', 'end']
+        lines(9:12) = [character(len=80) :: 'end', 'double complex function outer(x)', 'use late', &
+            'end']
+        call write_file(path, lines, size(lines))
+        call scan_file(path, info, ierr)
+        call assert(info%has_other_units .and. info%n_deps == 1, &
+            'scan branches: what cannot be told counts as other units')
+        call fs_remove_file(trim(path))
+    end subroutine test_scan_branches
+
+    subroutine test_scan_free_form_in_f()
+        type(scan_unit_t) :: info
+        integer :: ierr
+        character(len=512) :: path
         character(len=80) :: lines(4)
 
-        ! The broken statement stands outside the module, so the line reader
-        ! leaves the source to FortFront.
-        lines(1) = 'module broken_scan'
-        lines(2) = '    use broken_dep, only: value'
-        lines(3) = 'end module broken_scan'
-        lines(4) = 'integer :: value ='
-        call make_tmp_path('fo_test_scan_failure', path, '.f90')
-        call write_file(path, lines, 4)
-
-        call scan_file(path, info, ierr, diagnostic=diagnostic)
-        call assert(ierr /= 0, 'scan_failure: compiler parse fails')
-        call assert(len_trim(diagnostic) > 0, &
-            'scan_failure: compiler diagnostic is returned')
-
-        call scan_file(path, info, ierr, allow_regex_fallback=.true., &
-            diagnostic=diagnostic)
-        call assert(ierr == 0, 'scan_failure: explicit regex fallback succeeds')
-        call assert(trim(info%module_name) == 'broken_scan' .and. &
-            trim(info%deps(1)) == 'broken_dep', &
-            'scan_failure: fallback preserves bootstrap DAG')
+        call make_tmp_path('fo_test_scan_form', path, '.f')
+        lines = [character(len=80) :: 'module short', 'use dependency', '! note', 'end module short']
+        call write_file(path, lines, size(lines))
+        call scan_file(path, info, ierr)
+        call assert(trim(info%module_name) == 'short' .and. info%n_deps == 1, &
+            'scan form: free form in a file with the ending f')
+        lines = [character(len=80) :: 'c     program note', '      DOUBLECOMPLEXFUNCTIONZDOT(N)', &
+            '      USE DEPEN', '     1DENCY']
+        call write_file(path, lines, size(lines))
+        call scan_file(path, info, ierr)
+        call assert(trim(info%module_name) == 'zdot' .and. .not. info%is_program, &
+            'scan form: a function in fixed form')
+        call assert(info%source_line == 2 .and. info%source_column == 7, &
+            'scan form: its place in the file')
+        call assert(info%n_deps == 1, 'scan form: a use over two lines')
+        if (info%n_deps == 1) call assert(trim(info%deps(1)) == 'dependency', &
+            'scan form: the name over two lines')
         call fs_remove_file(trim(path))
-    end subroutine test_scan_parse_diagnostic_and_fallback
-
-    subroutine test_forced_regex_with_fallback_permission()
-        type(scan_unit_t) :: info
-        integer :: ierr, env_status
-        character(len=512) :: path
-        character(len=64) :: previous_policy
-        character(len=80) :: lines(3)
-
-        previous_policy = ''
-        call get_environment_variable('FO_SCAN_FALLBACK', previous_policy)
-        lines(1) = 'module forced_regex_module'
-        lines(2) = 'use forced_regex_dependency'
-        lines(3) = 'end module forced_regex_module'
-        call make_tmp_path('fo_test_forced_regex', path, '.f90')
-        call write_file(path, lines, 3)
-        env_status = int(c_setenv('FO_SCAN_FALLBACK'//c_null_char, &
-            'regex'//c_null_char, 1_c_int))
-        call assert(env_status == 0, 'forced_regex: set scanner policy')
-        call scan_file(path, info, ierr, allow_regex_fallback=.true.)
-        call assert(ierr == 0, 'forced_regex: permitted scanner succeeds')
-        call assert(info%has_other_units, &
-            'forced_regex: lexical scan retains unknown nesting')
-        call assert(trim(info%module_name) == 'forced_regex_module' .and. &
-            info%n_deps == 1 .and. &
-            trim(info%deps(1)) == 'forced_regex_dependency', &
-            'forced_regex: module and dependency retained')
-        call scan_file(path, info, ierr, allow_regex_fallback=.false.)
-        call assert(ierr == 0 .and. .not. info%has_other_units, &
-            'forced_regex: explicit mandatory AST still takes precedence')
-        env_status = int(c_setenv('FO_SCAN_FALLBACK'//c_null_char, &
-            trim(previous_policy)//c_null_char, 1_c_int))
-        call assert(env_status == 0, 'forced_regex: restore scanner policy')
-        call fs_remove_file(trim(path))
-    end subroutine test_forced_regex_with_fallback_permission
+    end subroutine test_scan_free_form_in_f
 
     subroutine test_scan_module_def()
         type(scan_unit_t) :: info
@@ -510,7 +500,7 @@ contains
 
         call scan_file(path, info, ierr)
         call assert(ierr == 0, &
-            'scan_potato_style: AST scanner accepts valid source')
+            'scan_potato_style: scanned')
         call assert(trim(info%module_name) == 'potato_style', &
             'scan_potato_style: host remains the primary external unit')
         call fs_remove_file(trim(path))
@@ -577,7 +567,7 @@ contains
         lines(7) = 'end subroutine; end module command_helper'
         call make_tmp_path('fo_test_program_assignment', path, '.f90')
         call write_file(path, lines, size(lines))
-        call scan_file_regex(path, info, ierr)
+        call scan_file(path, info, ierr)
         call assert(ierr == 0, 'scan_program_assignment: no error')
         call assert(.not. info%is_program, &
             'scan_program_assignment: module is not a main program')
@@ -594,7 +584,7 @@ contains
         lines(6) = 'end program Main_2'
         lines(7) = ''
         call write_file(path, lines, size(lines))
-        call scan_file_regex(path, info, ierr)
+        call scan_file(path, info, ierr)
         call assert(ierr == 0, 'scan_program_assignment: program has no error')
         call assert(info%is_program, &
             'scan_program_assignment: actual declaration is a main program')
@@ -604,7 +594,7 @@ contains
         lines(1) = 'PROGRAM Main_2; implicit none'
         lines(2) = ''
         call write_file(path, lines, size(lines))
-        call scan_file_regex(path, info, ierr)
+        call scan_file(path, info, ierr)
         call assert(ierr == 0, 'scan_program_assignment: semicolon has no error')
         call assert(info%is_program, &
             'scan_program_assignment: semicolon preserves the main program')
@@ -858,17 +848,15 @@ contains
         call remove_tree(dir)
     end subroutine test_scan_dir_recovers_unparseable_source
 
-    subroutine test_scan_dir_regex_legacy_source()
-        !! Dependency repair must not send compiler-valid legacy syntax through
-        !! the optional frontend. Its line scanner still has the exact module
-        !! and USE information needed to extend the native DAG.
+    subroutine test_scan_dir_endings()
+        !! All endings of Fortran sources are found.
         type(scan_unit_t), allocatable :: units(:)
         integer :: n_units, ierr
         character(len=512) :: dir
         character(len=120) :: lines(9), support_lines(3)
         character(len=120) :: short_source(1)
 
-        call make_tmp_path('fo_test_scan_regex_only', dir, '')
+        call make_tmp_path('fo_test_scan_endings', dir, '')
         call remove_tree(dir)
         call make_dir(trim(dir))
 
@@ -894,17 +882,17 @@ contains
         short_source(1) = 'module legacy_upper_90_extension'
         call write_file(trim(dir)//'/legacy_upper_90_extension.F90', short_source, 1)
 
-        call scan_dir_regex(dir, units, n_units, ierr)
-        call assert(ierr == 0, 'scan regex-only: no error')
-        call assert(n_units == 5, 'scan regex-only: finds all Fortran suffixes')
+        call scan_dir(dir, units, n_units, ierr)
+        call assert(ierr == 0, 'scan endings: no error')
+        call assert(n_units == 5, 'scan endings: finds all Fortran suffixes')
         call assert(trim(units(1)%module_name) == 'legacy_dependency', &
-            'scan regex-only: preserves module name')
+            'scan endings: preserves module name')
         call assert(units(1)%n_deps == 1 .and. &
             trim(units(1)%deps(1)) == 'legacy_support', &
-            'scan regex-only: preserves USE dependency')
+            'scan endings: preserves USE dependency')
 
         call remove_tree(dir)
-    end subroutine test_scan_dir_regex_legacy_source
+    end subroutine test_scan_dir_endings
 
     subroutine test_scan_dir_skips_nested_projects()
         type(scan_unit_t), allocatable :: units(:)
@@ -1134,8 +1122,7 @@ contains
     end function exists
 
     subroutine test_scan_cache_keeps_mixed_units()
-        !! A cache hit keeps the mixed-unit flag; the regex scanner, which
-        !! cannot tell, reports it conservatively.
+        !! A cache hit keeps the mixed-unit flag.
         type(scan_unit_t), allocatable :: units(:)
         type(scan_unit_t) :: info
         integer :: n_units, ierr
@@ -1160,9 +1147,9 @@ contains
         lines(4) = ''
         lines(5) = ''
         call write_file(trim(dir)//'/src/mixed.f90', lines, 5)
-        call scan_file_regex(trim(dir)//'/src/mixed.f90', info, ierr)
-        call assert(ierr == 0 .and. info%has_other_units, &
-            'regex scan: unknown mixing is reported as mixed')
+        call scan_file(trim(dir)//'/src/mixed.f90', info, ierr)
+        call assert(ierr == 0 .and. .not. info%has_other_units, &
+            'mixed cache: the module alone is not mixed')
         call remove_tree(dir)
     end subroutine test_scan_cache_keeps_mixed_units
 

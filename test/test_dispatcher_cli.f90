@@ -29,7 +29,7 @@ program test_dispatcher_cli
     character(:), allocatable :: driver, project, scratch, manifest, binary_listing
     character(:), allocatable :: marker_manifest, rewritten
     type(process_result_t) :: result
-    type(string_list_t) :: arguments, regex_environment, listing_args, listing_env
+    type(string_list_t) :: arguments, listing_args, listing_env
     type(json_value_t) :: report, tests, entry, field
 
     call fake_tool_dispatch()
@@ -131,12 +131,9 @@ program test_dispatcher_cli
     call append_text(join_path(scratch, 'fpm.toml'), marker_manifest)
     call write_text(join_path(scratch, 'test/nested/marker_only.f90'), &
         '! fo: dispatcher' // new_line('a') // '! no build unit' // new_line('a'))
-    call list_add(regex_environment, 'FO_SCAN_FALLBACK=regex')
-    call expect_rejected('test_marker_only', regex_environment)
-    call expect_cases(words([character(len=32) :: 'test', '--all']), initial_names, initial_names, changed_values, &
-        regex_environment)
-    call expect_cases(words([character(len=32) :: 'test', '--all']), initial_names, initial_names, changed_values, &
-        regex_environment)
+    call expect_rejected('test_marker_only')
+    call expect_cases(words([character(len=32) :: 'test', '--all']), initial_names, initial_names, changed_values)
+    call expect_cases(words([character(len=32) :: 'test', '--all']), initial_names, initial_names, changed_values)
     call remove_path(join_path(scratch, 'test/nested/marker_only.f90'))
 
     call move_path(join_path(scratch, 'test'), join_path(scratch, 'checks'))
