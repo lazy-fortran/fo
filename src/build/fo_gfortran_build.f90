@@ -2642,6 +2642,8 @@ contains
         call validate_module_naming(config, all_units(:n_all), deps, &
             n_deps_resolved, exitcode)
         if (exitcode /= 0) return
+        call reject_repeated_modules(all_units(:n_all), exitcode)
+        if (exitcode /= 0) return
 
         call build_dag_from_units(all_units, n_all, dag, filenames, is_test_arr, is_prog)
         n_max = size(filenames)
@@ -3267,6 +3269,32 @@ contains
             end if
         end do
     end subroutine validate_module_naming
+
+    subroutine reject_repeated_modules(units, exitcode)
+        !! The files of two modules with one name would overwrite each other,
+        !! and which of them is used would depend on the order.
+        type(scan_unit_t), intent(in) :: units(:)
+        integer, intent(out) :: exitcode
+        type(str_map_t) :: known
+        character(len=MAX_NAME), allocatable :: names(:)
+        integer(int64) :: first
+        integer :: i, j
+
+        exitcode = 0
+        do i = 1, size(units)
+            call source_module_names(units(i), names)
+            do j = 1, size(names)
+                if (.not. known%get(trim(names(j)), first)) then
+                    call known%set(trim(names(j)), int(i, int64))
+                else if (units(first)%filename /= units(i)%filename) then
+                    write (error_unit, '(a)') 'fo: module '//trim(names(j))// &
+                        ' stands in two files: '//trim(units(first)%filename)// &
+                        ' and '//trim(units(i)%filename)
+                    exitcode = 1
+                end if
+            end do
+        end do
+    end subroutine reject_repeated_modules
 
     subroutine validate_manifest_modules(config, filename, names, exitcode)
         type(fpm_config_t), intent(in) :: config
@@ -4475,6 +4503,8 @@ contains
             if (exitcode /= 0) return
             call append_module_units(tunits, n_tests, udev, nud)
         end do
+        call reject_repeated_modules(tunits(:n_tests), exitcode)
+        if (exitcode /= 0) return
 
         call build_dag_from_units(tunits, n_tests, dag, filenames, is_test_arr, is_prog)
         n_max = size(filenames)
