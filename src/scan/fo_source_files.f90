@@ -123,7 +123,7 @@ contains
         character(len=*), parameter :: LEFT_OUT(*) = [character(len=13) :: 'node_modules', 'venv', &
             '__pycache__', 'site-packages', '_deps', 'dependencies', 'deps-src']
 
-        is_left_out = index(name, '.') == 1
+        is_left_out = index(name, '.') == 1 .or. name == 'CMakeFiles' .or. name == '_skbuild'
         if (is_left_out .or. (is_project .and. depth > 0)) return
         is_left_out = any(name == LEFT_OUT)
         if (is_project) is_left_out = is_left_out .or. index(name, 'build') == 1 .or. name == 'SRC'

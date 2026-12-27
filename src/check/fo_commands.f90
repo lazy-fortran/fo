@@ -16,9 +16,10 @@ module fo_commands
         should_report_language
     use fo_check_output, only: check_result_compact_json, check_result_full_json
     use fo_language, only: language_check, message_t, message_text
+    use fo_unused_imports, only: fix_unused_imports, imported_name
     use fo_install, only: install_native_executables
-    use fo_lint, only: lint_finding_t, lint_warning_t, lint_files, lint_compiler, &
-        lint_dedup_warnings, collect_fortran_sources, lint_all_json, lint_fix_dir, &
+    use fo_lint, only: lint_warning_t, lint_compiler, &
+        lint_dedup_warnings, project_sources, lint_all_json, &
         collect_dependency_sources
     use fo_lint_deep, only: lint_deep_run
     use fo_progress, only: progress_suppress
@@ -456,14 +457,14 @@ contains
         integer, intent(out) :: exitcode
 
         type(backend_t) :: b
-        type(lint_finding_t), allocatable :: findings(:)
+        type(message_t), allocatable :: imports(:)
         type(lint_warning_t), allocatable :: warnings(:)
         character(len=512), allocatable :: files(:), selected(:), dep_files(:)
         logical, allocatable :: wanted(:)
         character(len=:), allocatable :: root, deep_json, deep_error, candidate
         character(len=512) :: scratch
         type(builder_t) :: out
-        integer :: n_findings, n_warnings, i, j, n_files, n_selected
+        integer :: n_imports, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
         logical :: matched, run_safety, roots, show_inventory, is_strict, is_complete
         integer :: n_open, n_mistakes
@@ -483,7 +484,12 @@ contains
         root = scan_root_of(dir, b)
 
         if (fix) then
-            call lint_fix_dir(root, n_removed, n_remaining)
+            call fix_unused_imports(root, n_removed, n_remaining, language_reason)
+            if (len(language_reason) > 0) then
+                err_text = 'fo lint --fix: '//language_reason//LF
+                exitcode = 1
+                return
+            end if
             if (json) then
                 write (scratch, '(a,i0,a,i0,a)') '{"removed":', n_removed, &
                     ',"remaining":', n_remaining, '}'
@@ -501,7 +507,7 @@ contains
             return
         end if
 
-        call collect_fortran_sources(root, files, n_files)
+        call project_sources(root, files, n_files)
         allocate (wanted(n_files))
         wanted = size(sources) == 0
         do i = 1, size(sources)
@@ -528,14 +534,15 @@ contains
         end do
         selected = pack(files(:n_files), wanted)
         n_selected = size(selected)
-        call lint_files(root, selected, n_selected, findings, n_findings)
         call lint_compiler(root, warnings, n_warnings, selected)
         call lint_dedup_warnings(warnings, n_warnings)
         do i = 1, n_selected
             call checked%push(trim(selected(i)))
         end do
-        call language_check(root, checked, mistakes, is_complete, language_reason)
+        call language_check(root, checked, mistakes, is_complete, language_reason, &
+            imports)
         n_mistakes = size(mistakes)
+        n_imports = size(imports)
         deep_count = 0
         deep_status = 0
         deep_json = '[]'
@@ -591,16 +598,16 @@ contains
 
         if (json) then
             if (deep) then
-                text = lint_all_json(findings, n_findings, warnings, n_warnings, &
+                text = lint_all_json(language_json(imports), n_imports, warnings, n_warnings, &
                     deep_json, deep_count, deep_error)
             else
-                text = lint_all_json(findings, n_findings, warnings, n_warnings)
+                text = lint_all_json(language_json(imports), n_imports, warnings, n_warnings)
             end if
             text = text(1:len(text) - 1)//',"language":'//language_json(mistakes)//'}'
             if (run_safety) text = text(1:len(text) - 1)//',"safety":'// &
                 safety_json(safety_findings, n_safety)//'}'
             text = text//LF
-        else if (n_findings + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
+        else if (n_imports + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
             deep_status == 0) then
             text = 'no issues found'//LF
             if (n_hidden > 0) tail = hidden_note(n_hidden)
@@ -609,10 +616,10 @@ contains
             do i = 1, n_mistakes
                 call out%add(message_text(mistakes(i)))
             end do
-            do i = 1, n_findings
-                write (scratch, '(a,a,i0,a,a,a,a)') trim(findings(i)%file), ':', &
-                    findings(i)%line, ': unused import ', trim(findings(i)%symbol), &
-                    ' from ', trim(findings(i)%module_name)
+            do i = 1, n_imports
+                write (scratch, '(2a,i0,a,i0,2a)') imports(i)%file, ':', &
+                    imports(i)%line, ':', imports(i)%column, ': unused import ', &
+                    imported_name(imports(i))
                 call add_line(out, trim(scratch))
             end do
             do i = 1, n_warnings
@@ -629,7 +636,7 @@ contains
                 'hint: an intentionally unused dummy argument (e.g. an interface'// &
                 '-mandated callback parameter) can be silenced with'// &
                 ' `associate (unused => arg); end associate`')
-            write (scratch, '(i0,a,i0,a,i0,a)') n_mistakes, ' error(s), ', n_findings, &
+            write (scratch, '(i0,a,i0,a,i0,a)') n_mistakes, ' error(s), ', n_imports, &
                 ' unused import(s), ', n_warnings, ' compiler warning(s)'
             call add_line(out, trim(scratch))
             if (deep) then
@@ -652,11 +659,11 @@ contains
             tail = tail//trim(scratch)//LF
         end if
         if (len(language_reason) > 0) err_text = err_text// &
-            'fo lint: the rules of the language are not checked: '//language_reason//LF
+            'fo lint: not checked:'//LF//language_reason//LF
         if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_findings + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
+        else if (n_imports + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
             deep_status == 1) then
             exitcode = 1
         end if

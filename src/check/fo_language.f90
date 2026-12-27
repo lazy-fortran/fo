@@ -9,7 +9,7 @@ module fo_language
     use fortstd_program, only: program_arguments
     use fortstd_status, only: status_t
     use fortstd_string, only: string_list_t
-    use fortstd_system, only: program_own
+    use fortstd_system, only: KIND_FOLDER, folder_list, program_own
     use fortcheck_worker, only: run_worker
     implicit none
     private
@@ -28,21 +28,26 @@ contains
         if (arguments%items(1)%s == WORK) call run_worker(2)
     end subroutine language_work
 
-    subroutine language_check(root, files, messages, is_complete, reason)
+    subroutine language_check(root, files, messages, is_complete, reason, advice)
         !! `files`: with absolute paths, below the folder `root` of the project.
         !! Without `is_complete` there can be more mistakes. `reason`: why the
-        !! check was not possible, or empty.
+        !! check was not possible, or empty. `advice`: imported names that
+        !! nothing needs.
         character(len=*), intent(in) :: root
         type(string_list_t), intent(in) :: files
         type(message_t), allocatable, intent(out) :: messages(:)
         logical, intent(out) :: is_complete
         character(len=:), allocatable, intent(out) :: reason
+        type(message_t), allocatable, intent(out), optional :: advice(:)
+        type(message_t), allocatable :: all(:)
 
-        call check(root, files, check_options_t(), messages, is_complete, reason)
+        call check(root, files, check_options_t(), all, is_complete, reason)
+        messages = pack(all, .not. all%is_advice)
+        if (present(advice)) advice = pack(all, all%is_advice)
     end subroutine language_check
 
     subroutine language_check_document(root, file, text, messages, reason)
-        !! The file as an editor has it.
+        !! The file as an editor has it. The messages contain the advice.
         character(len=*), intent(in) :: root, file, text
         type(message_t), allocatable, intent(out) :: messages(:)
         character(len=:), allocatable, intent(out) :: reason
@@ -64,7 +69,7 @@ contains
         logical, intent(out) :: is_complete
         character(len=:), allocatable, intent(out) :: reason
         type(check_options_t) :: chosen
-        type(string_list_t) :: all, missing
+        type(string_list_t) :: all, missing, unread
         type(message_t), allocatable :: found(:)
         type(status_t) :: status
         integer :: i
@@ -77,15 +82,57 @@ contains
         call chosen%arguments%push(WORK)
         if (status%ok()) then
             all = with_modules(root, files, options)
-            call check_files(all, chosen, found, missing, is_complete, status)
+            call add_include_folders(root, chosen%input%folders)
+            call check_files(all, chosen, found, missing, unread, is_complete, status)
         end if
         if (.not. status%ok()) reason = status%message
+        do i = 1, unread%n
+            if (len(reason) > 0) reason = reason//new_line('a')
+            reason = reason//unread%items(i)%s
+        end do
         allocate (messages(0))
         if (.not. allocated(found)) return
         do i = 1, size(found)
             if (files%has(found(i)%file)) messages = [messages, found(i)]
         end do
+        if (is_complete .or. size(messages) > 0 .or. size(found) == 0) return
+        reason = 'stopped by errors in other files, such as '//message_text(found(1))
     end subroutine check
+
+    recursive subroutine add_include_folders(root, folders, is_part)
+        !! The build knows where included files are. Without it, each folder of
+        !! the project and its dependencies that has one is searched.
+        character(len=*), intent(in) :: root
+        type(string_list_t), intent(inout) :: folders
+        logical, intent(in), optional :: is_part        !! `root` is a folder with dependencies
+        character(len=*), parameter :: ENDINGS(6) = [character(len=5) :: &
+            '.inc', '.h', '.fh', '.fpp', '.FPP', '.fypp']
+        type(string_list_t) :: names
+        type(status_t) :: status
+        integer, allocatable :: kinds(:)
+        integer :: i, dot
+
+        call folder_list(root, names, kinds, status)
+        if (.not. status%ok()) return
+        do i = 1, names%n
+            associate (name => names%items(i)%s)
+                if (kinds(i) == KIND_FOLDER) then
+                    if (index(name, '.') == 1) cycle
+                    if (name == 'build' .and. .not. present(is_part)) then
+                        call add_include_folders(root//'/build/dependencies', folders, .true.)
+                        call add_include_folders(root//'/build/_deps', folders, .true.)
+                    else if (index(name, 'build') /= 1) then
+                        call add_include_folders(root//'/'//name, folders, is_part)
+                    end if
+                else
+                    dot = index(name, '.', back=.true.)
+                    if (dot == 0) cycle
+                    if (any(ENDINGS == name(dot:)) .and. .not. folders%has(root)) &
+                        call folders%push(root)
+                end if
+            end associate
+        end do
+    end subroutine add_include_folders
 
     function with_modules(root, files, options) result(all)
         !! `files` and the sources of the modules they need, first those of the

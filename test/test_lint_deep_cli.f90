@@ -12,7 +12,7 @@ program test_lint_deep_cli
     use fo_test_json, only: json_value_t, json_parse, json_member, json_size, &
                             json_element
     use fo_test_json, only: json_string_value
-    use fo_lint, only: lint_warning_t, lint_finding_t, lint_all_json
+    use fo_lint, only: lint_warning_t, lint_all_json
     use fo_fs, only: fs_copy_exec, fs_find_executable, fs_collect_files, fs_sleep_ms, &
                       fs_realpath
     use fo_process, only: process_exit
@@ -402,7 +402,6 @@ contains
 
     subroutine test_native_json()
         type(lint_warning_t) :: warnings(80)
-        type(lint_finding_t) :: findings(1)
         character(:), allocatable :: encoded, expected
         type(json_value_t) :: parsed, array, last, value
         integer :: item
@@ -415,7 +414,7 @@ contains
             warnings(item)%column = 7
             warnings(item)%message = expected
         end do
-        encoded = lint_all_json(findings, 0, warnings, size(warnings))
+        encoded = lint_all_json('[]', 0, warnings, size(warnings))
         call json_parse(encoded, parsed, ok, error)
         call assert_true(ok, 'large native lint report remains valid JSON')
         array = json_member(parsed, 'warnings')

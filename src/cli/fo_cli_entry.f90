@@ -267,12 +267,17 @@ contains
 
             ! 4. lint: unused imports (skip compiler warnings in pipeline)
             block
-                use fo_lint, only: lint_finding_t, lint_files
-                type(lint_finding_t), allocatable :: findings(:)
+                use fo_language, only: language_check, message_t, message_text
+                use fo_unused_imports, only: imported_name
+                use fortstd_string, only: string_list_t
+                type(message_t), allocatable :: mistakes(:), imports(:)
+                type(string_list_t) :: checked
+                character(len=:), allocatable :: reason
+                logical :: is_complete
                 character(len=MAX_PATH), allocatable :: lint_files_list(:)
                 character(len=MAX_PATH) :: lint_line
                 character(len=512) :: lint_list_file
-                integer :: n_findings, li, lint_unit, lint_ios, n_lint_files
+                integer :: li, lint_unit, lint_ios, n_lint_files
                 logical :: git_ok
 
                 call reserve(lint_files_list, n_changed)
@@ -302,17 +307,22 @@ contains
                 end if
                 call delete_tmpfile(lint_list_file)
 
-                call lint_files(trim(b%project_dir), lint_files_list, &
-                    n_lint_files, findings, n_findings)
-                if (n_findings > 0) then
-                    do li = 1, n_findings
-                        write (error_unit, '(a,a,i0,a,a,a,a)') &
-                            trim(findings(li)%file), ':', findings(li)%line, &
-                            ': unused import ', trim(findings(li)%symbol), &
-                            ' from ', trim(findings(li)%module_name)
-                    end do
-                    write (error_unit, '(a,i0,a)') &
-                        'Lint: FAIL (', n_findings, ' unused imports)'
+                do li = 1, n_lint_files
+                    call checked%push(trim(lint_files_list(li)))
+                end do
+                call language_check(trim(b%project_dir), checked, mistakes, &
+                    is_complete, reason, imports)
+                do li = 1, size(mistakes)
+                    write (error_unit, '(a)', advance='no') message_text(mistakes(li))
+                end do
+                do li = 1, size(imports)
+                    write (error_unit, '(2a,i0,a,i0,2a)') imports(li)%file, ':', &
+                        imports(li)%line, ':', imports(li)%column, &
+                        ': unused import ', imported_name(imports(li))
+                end do
+                if (size(mistakes) + size(imports) > 0) then
+                    write (error_unit, '(a,i0,a,i0,a)') 'Lint: FAIL (', &
+                        size(mistakes), ' errors, ', size(imports), ' unused imports)'
                     stop 1
                 end if
 
