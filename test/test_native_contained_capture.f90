@@ -1,9 +1,8 @@
 program test_native_contained_capture
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char, &
-        c_funptr
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
     use, intrinsic :: iso_fortran_env, only: input_unit, error_unit, output_unit, real64
     use fo_util, only: wall_time_seconds
-    use fo_fs, only: fs_sleep_ms, fs_is_windows, fs_path_is_absolute, fs_realpath
+    use fo_fs, only: fs_sleep_ms, fs_is_windows, fs_path_is_absolute
     use fo_process, only: argv_push, process_getcwd, process_getpid, &
         process_poll_pid, process_start_argv_logged, &
         process_cancel_pid, process_exit

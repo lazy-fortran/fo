@@ -1,8 +1,8 @@
 program test_gremlin_timeout_order
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_null_ptr
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_directory, write_text, file_exists, process_alive
-    use fo_test_harness, only: remove_path, current_directory
+    use fo_test_harness, only: current_directory
     use fo_test_harness, only: run_process, list_with_first, assert_true
     use fo_test_harness, only: assert_equal_string, assert_equal_integer, finish_assertions
     use fo_test_gremlin_oracle, only: gremlin_setup, gremlin_run, gremlin_json
@@ -30,7 +30,7 @@ program test_gremlin_timeout_order
 
     interface
         integer(c_int) function c_utime(path) bind(C, name='fo_test_touch_directory')
-            use, intrinsic :: iso_c_binding, only: c_char, c_int, c_ptr
+            use, intrinsic :: iso_c_binding, only: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
         end function c_utime
     end interface

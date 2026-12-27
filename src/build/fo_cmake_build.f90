@@ -21,7 +21,7 @@ module fo_cmake_build
     use fortstd_hash, only: fnv1a_string
     use fo_cmake_context, only: cmake_context_t, cmake_context_read_file, &
         cmake_context_build_path
-    use fo_cmake_model, only: cmake_plan_t, cmake_target_t, cmake_group_t, &
+    use fo_cmake_model, only: cmake_plan_t, cmake_target_t, &
         cmake_plan_load, cmake_split_fragment
     use fo_scan, only: scan_unit_t, scan_file_preprocessed, scan_file_cached
     use fo_gfortran_build, only: native_action_t, native_compile_actions, &

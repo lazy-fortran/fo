@@ -116,7 +116,8 @@ contains
         !! Hidden folders never hold sources of the project. fpm reads only the
         !! configured source folders, so below them a folder named "venv" is an
         !! ordinary one, and the other names count only directly in the project.
-        !! Without fpm.toml they count at any depth.
+        !! Without fpm.toml they count at any depth, except "build", which below
+        !! other folders can hold sources.
         character(len=*), intent(in) :: name
         logical, intent(in) :: is_project
         integer, intent(in) :: depth
@@ -125,7 +126,7 @@ contains
 
         is_left_out = index(name, '.') == 1 .or. name == 'CMakeFiles' .or. name == '_skbuild'
         if (is_left_out .or. (is_project .and. depth > 0)) return
-        is_left_out = any(name == LEFT_OUT)
+        is_left_out = any(name == LEFT_OUT) .or. (depth == 0 .and. name == 'build')
         if (is_project) is_left_out = is_left_out .or. index(name, 'build') == 1 .or. name == 'SRC'
     end function is_left_out
 

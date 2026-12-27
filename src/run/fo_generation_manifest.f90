@@ -9,7 +9,7 @@ module fo_generation_manifest
         immutable_store_root_set, immutable_store_reason_release, &
         immutable_store_lease_release, &
         immutable_store_materialize_blob, &
-        IMMUTABLE_MATERIALIZE_COPY, immutable_store_verify_blob, IMMUTABLE_OK
+        IMMUTABLE_MATERIALIZE_COPY, IMMUTABLE_OK
     use fx_immutable_batch, only: immutable_batch_t, immutable_batch_begin, &
         immutable_batch_put_open, immutable_batch_put_file, immutable_batch_commit, &
         immutable_batch_end

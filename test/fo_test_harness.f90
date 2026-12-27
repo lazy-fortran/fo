@@ -3,10 +3,10 @@ module fo_test_harness
     use fo_test_os_link, only: test_os_initialize
     use fo_process, only: process_exit, process_getpid
     use fo_util, only: temporary_root
-    use fo_fs, only: fs_is_windows, fs_path_is_absolute, fs_realpath, fs_stat
+    use fo_fs, only: fs_is_windows, fs_realpath, fs_stat
     use, intrinsic :: iso_c_binding, only: c_char, c_short, c_int, c_int64_t, c_size_t, &
         c_ptr, c_loc, c_null_char, c_null_ptr, c_long_long
-    use, intrinsic :: iso_fortran_env, only: error_unit, input_unit, int64, output_unit
+    use, intrinsic :: iso_fortran_env, only: error_unit, int64, output_unit
     implicit none
     private
 

@@ -31,7 +31,7 @@ program test_cmake_native_build_cli
     use fo_test_cli, only: resolve_driver, run_fo
     use fo_test_json, only: json_value_t, json_parse, json_member, json_element
     use fo_test_json, only: json_size, json_string_value
-    use fo_test_twin, only: twin_write, twin_case_count, twin_case_name
+    use fo_test_twin, only: twin_write, twin_case_count
     use fo_fs, only: fs_find_executable
     use fo_fake_tool, only: fake_tool_dispatch, install_fake_tool
     implicit none

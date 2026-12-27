@@ -8,7 +8,7 @@ program test_mcp_reinstalled_driver
     use fo_test_cli, only: resolve_driver
     use fo_test_harness, only: make_scratch, make_directory, write_text, remove_tree, &
         assert_true, finish_assertions
-    use fo_test_json, only: json_value_t, json_member, json_size, json_string_value
+    use fo_test_json, only: json_value_t, json_member, json_size
     use fo_test_mcp_session, only: mcp_session_t, mcp_session_start, &
         mcp_session_request, mcp_session_notify, mcp_session_shutdown
     implicit none

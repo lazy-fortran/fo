@@ -4,7 +4,7 @@ module fo_cmake_native_provider
     !! netCDF is probed through pkg-config include directories. BLAS and LAPACK
     !! are probed by linking an empty Fortran program against pkg-config flags,
     !! the plain -l<name> library or, on macOS, the Accelerate framework.
-    use fo_cmake_native_model, only: cm_plan_t, cm_word_t, cm_set, cm_get, cm_words, &
+    use fo_cmake_native_model, only: cm_plan_t, cm_word_t, cm_set, cm_words, &
                                      cm_add, cm_lower
     use fo_compiler_dialect, only: selected_compiler_command
     use fo_fs, only: fs_write_text

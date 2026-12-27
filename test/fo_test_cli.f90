@@ -2,7 +2,7 @@ module fo_test_cli
     use, intrinsic :: iso_c_binding, only: c_int64_t
     use fo_test_harness, only: string_list_t, process_result_t, list_add, list_extend
     use fo_test_harness, only: list_with_first, run_process, assert_true, list_sets_variable
-    use fo_test_harness, only: make_scratch, join_path, make_symlink, remove_tree
+    use fo_test_harness, only: make_scratch, join_path, remove_tree
     use fo_test_harness, only: file_exists, remove_path, read_text, sleep_ms
     use fo_test_process_identity, only: mcp_kill_owned_tree, mcp_process_identity_running
     use fo_fs, only: fs_is_windows, fs_stat
@@ -12,7 +12,7 @@ module fo_test_cli
     use fo_test_harness, only: assert_equal_string, assert_equal_integer
     use fo_test_harness, only: process_alive, start_sentinel, stop_sentinel
     use fo_test_harness, only: exercise_failure_cleanup_probe, open_descriptor_count
-    use fo_test_harness, only: assert_contains, assert_process_ok, resolve_test_executable
+    use fo_test_harness, only: assert_process_ok, resolve_test_executable
     use fo_test_json, only: json_value_t, json_parse, json_member, json_element
     use fo_test_json, only: json_string_value, json_number_value, json_boolean_value
     use fo_test_json, only: json_null

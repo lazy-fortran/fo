@@ -1,15 +1,15 @@
 module fo_lint
-    use, intrinsic :: iso_fortran_env, only: error_unit, int64
+    use, intrinsic :: iso_fortran_env, only: int64
     use fo_util, only: json_int, make_tmpfile, delete_tmpfile, &
         clean_root_build_artifacts
-    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_collect_files, &
+    use fo_fs, only: fs_make_dir, fs_remove_tree, &
         fs_collect_mod_dirs, fs_collect_git_checkouts
     use fo_process, only: process_run_argv_logged, argv_push, argv_push_split
     use fo_fpm_config, only: fpm_config_t, fpm_config_init, fpm_config_parse
     use fo_compiler_flags, only: ARRAY_TEMPORARY_WARNING_FLAG
     use fortstd_json_build, only: json_escape_string
     use fortstd_map, only: str_map_t
-    use fortstd_string, only: string_list_t, to_lower
+    use fortstd_string, only: string_list_t
     use fortstd_system, only: file_exists
     use fo_lint_key, only: warning_keys
     use fo_cache, only: cache_t, cache_init, cache_store_binary, cache_restore_binary, &

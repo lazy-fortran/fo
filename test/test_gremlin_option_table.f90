@@ -12,7 +12,7 @@ program test_gremlin_option_table
     use fo_test_json, only: json_string_value, json_number_value
     use fo_test_mcp, only: mcp_request, mcp_call, mcp_quote, mcp_exchange
     use fo_gremlin_request, only: GREMLIN_OPTIONS, N_GREMLIN_OPTIONS, gremlin_option_t, &
-        GA_START, GA_STATUS, GA_WAIT, GA_REPRODUCE, gremlin_json_field, &
+        GA_START, GA_STATUS, GA_WAIT, gremlin_json_field, &
         gremlin_option_index
     use fo_json_object, only: json_object_member, json_text_has_control
     implicit none

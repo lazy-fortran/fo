@@ -1,5 +1,5 @@
 program test_gremlin_coverage_transactions
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_int
     use fo_gremlin_coverage, only: coverage_epoch_t, coverage_open, &
         coverage_record_path, COVERAGE_OK
     use fo_fs, only: fs_remove_file

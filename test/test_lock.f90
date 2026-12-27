@@ -3,7 +3,7 @@ program test_lock
     use fo_lock, only: lock_write, lock_check
     use fo_process, only: process_getpid
     use fo_util, only: read_text_file
-    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_stat, fs_sleep_ms
+    use fo_fs, only: fs_make_dir, fs_remove_tree, fs_stat, fs_sleep_ms
     use fo_test_harness, only: run_git
     implicit none
     integer :: n_pass, n_fail

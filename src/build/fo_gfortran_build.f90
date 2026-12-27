@@ -1,8 +1,8 @@
 module fo_gfortran_build
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, &
         fpm_config_allocate, manifest_exe_name, &
-        manifest_test_args, manifest_example_name, dep_kind, &
-        DEP_PATH, DEP_REGISTRY, valid_manifest_module_name
+        manifest_test_args, manifest_example_name, &
+        DEP_REGISTRY, valid_manifest_module_name
     use fo_scan, only: scan_provides_name, scan_unit_t, scan_dir, scan_dir_cached, scan_file_cached, &
         is_slow_test, &
         MAX_NAME, MAX_PATH
@@ -51,20 +51,20 @@ module fo_gfortran_build
         driver_preinclude_key
     use fo_util, only: make_tmpfile, make_sibling_tmpfile, delete_tmpfile, &
         read_text_file, read_text_file_alloc, clean_root_build_artifacts
-    use fo_process, only: process_run_logged, process_last_run_meter, &
+    use fo_process, only: process_last_run_meter, &
         process_run_argv_logged, argv_push, argv_push_split, &
         argv_push_split_nl, process_detect_nproc, process_setenv_default, &
         process_start_argv_logged, process_poll_pid, process_cancel_pid
     use fo_lock, only: lock_check
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_append_file, &
-        fs_collect_files, fs_collect_mod_dirs, fs_copy_exec, &
+        fs_collect_files, fs_copy_exec, &
         fs_find_executable, fs_rename, fs_mkdir_excl, fs_identity, fs_path_is_absolute, &
         fs_is_windows, fs_realpath, fs_archive_matches
     use fo_progress, only: progress_begin, progress_step, progress_end, &
         progress_note
     use fo_compiler_dialect, only: compiler_dialect, compiler_dialect_t, &
-        selected_compiler_command, COMPILER_NVFORTRAN, COMPILER_IFX, &
-        COMPILER_FLANG, COMPILER_GFORTRAN
+        selected_compiler_command, &
+        COMPILER_GFORTRAN
     use fo_compiler_flags, only: append_array_temporary_warning_flag, append_pipe_flag
     use fo_linker_policy, only: select_linker
     use fo_macho_image, only: macho_image_valid
@@ -74,8 +74,7 @@ module fo_gfortran_build
     use fo_build_stamp, only: build_stamp_matches, build_stamp_quick_matches, &
         build_stamp_save, build_stamp_prepared
     use fo_compiler_memo, only: compiler_memo_load, compiler_memo_save
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_long_long, &
-        c_size_t
+    use, intrinsic :: iso_c_binding, only: c_long_long
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
     use fo_reserve, only: reserve
     implicit none

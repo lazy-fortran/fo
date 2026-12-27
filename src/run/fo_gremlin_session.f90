@@ -45,7 +45,7 @@ contains
             if (ierr /= 0) then
                 ! An exited owner leaves its last state as a terminal snapshot.
                 if (ierr == 2) then
-                    call load_latest_terminal(ierr)
+                    call load_latest_terminal((ierr))
                 else
                     message = trim(live_message)
                 end if

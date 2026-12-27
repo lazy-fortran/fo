@@ -24,7 +24,7 @@ module fo_project_load
     use fo_project_model, only: project_model_t, model_request_t, &
         model_selection_t, model_plan_t, model_select, model_plan, &
         model_find_case, SELECT_OK, MAP_UNKNOWN, &
-        SELECT_UNKNOWN_NAME, SELECT_EMPTY, SELECT_NAMED_EXCLUDED, &
+        SELECT_EMPTY, SELECT_NAMED_EXCLUDED, &
         CASE_DEFAULT_EXCLUDED
     use fo_project_model, only: model_unit_t, model_layering_t, model_layering, &
         model_layering_sources, model_affected, documentation_like, CASE_SELECTED, &
