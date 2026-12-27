@@ -321,7 +321,7 @@ contains
             call cache_file_digest(objects(i), parts(2*i))
         end do
         content_key = cache_digest(parts, size(parts))
-        archive_parts(1) = 'fo-archive-2:ZERO_AR_DATE=1'
+        archive_parts(1) = 'fo-archive-3:ZERO_AR_DATE=1'
         archive_parts(2) = content_key
         archive_parts(3) = compiler_tool_key(trim(archive_tool()))
         action = cache_digest(archive_parts, 3)
@@ -5411,7 +5411,7 @@ contains
         if (len(content_key) > 0) then
             job%final_path = trim(archive_dir)//'/objects_'// &
                 content_key(1:min(32, len(content_key)))//'.a'
-            archive_key_parts(1) = 'fo-archive-2:'//ARCHIVE_ENVIRONMENT
+            archive_key_parts(1) = 'fo-archive-3:'//ARCHIVE_ENVIRONMENT
             archive_key_parts(2) = content_key
             archive_key_parts(3) = compiler_tool_key(trim(archive_tool()))
             job%archive_action = cache_digest(archive_key_parts, 3)
@@ -5494,6 +5494,13 @@ contains
             call fs_remove_tree(job%stage_dir)
             return
         end if
+        if (index_lacks_lto_symbols(job%stage_archive)) then
+            call index_lto_symbols(job%stage_archive, log_file, exitcode)
+            if (exitcode /= 0) then
+                call fs_remove_tree(job%stage_dir)
+                return
+            end if
+        end if
         members_ok = fs_archive_matches(job%stage_archive, job%objects(:job%n_objects))
         if (.not. members_ok) then
             if (len_trim(log_file) > 0) call append_artifact_error(log_file, &
@@ -5541,6 +5548,48 @@ contains
             archive_path = job%ready_archive
         end if
     end subroutine archive_finish
+
+    logical function index_lacks_lto_symbols(archive) result(lacks)
+        !! Objects for link-time optimisation carry their symbols in GCC's own
+        !! form. An ar without GCC's plugin sees only the marker each of them
+        !! has, and the linker then finds nothing in the archive.
+        character(len=*), intent(in) :: archive
+        character(len=*), parameter :: MARKER = '__gnu_lto_slim'
+        integer, parameter :: HEAD = 68
+        character(len=HEAD) :: start
+        character(len=:), allocatable :: symbols
+        integer :: unit, ios, length
+
+        lacks = .false.
+        open (newunit=unit, file=archive, access='stream', form='unformatted', &
+            status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        read (unit, iostat=ios) start
+        ! The index is the first member: '/' as its name, its size in 57 to 66.
+        if (ios == 0 .and. start(9:10) == '/ ') then
+            read (start(57:66), *, iostat=ios) length
+            if (ios == 0) then
+                allocate (character(len=length) :: symbols)
+                read (unit, iostat=ios) symbols
+                if (ios == 0) lacks = index(symbols, MARKER) > 0
+            end if
+        end if
+        close (unit)
+    end function index_lacks_lto_symbols
+
+    subroutine index_lto_symbols(archive, log_file, exitcode)
+        character(len=*), intent(in) :: archive, log_file
+        integer, intent(out) :: exitcode
+        character(len=:), allocatable :: packed
+        integer :: n_args
+
+        n_args = 0
+        call argv_push(packed, n_args, 'gcc-ar')
+        call argv_push(packed, n_args, 's')
+        call argv_push(packed, n_args, archive)
+        call process_run_argv_logged('.', packed, n_args, log_file, .true., &
+            build_timeout_seconds(), exitcode, env_extra=ARCHIVE_ENVIRONMENT)
+    end subroutine index_lto_symbols
 
     subroutine archive_member_name(path, member)
         character(len=*), intent(in) :: path
