@@ -102,6 +102,30 @@ program test_project_scan_reuse
     call check(ierr == 0 .and. n_scanned == 2, 'edited directory rescans both sources')
     call check(scan_file_parse_count() == before + 1, &
         'an edit in a directory reparses only the edited source')
+    ! The stored entries of a directory against its files.
+    call fs_stat(join_path(third, 'alpha.f90'), mtime, bytes, ok)
+    call write_text(join_path(third, 'alpha.f90'), &
+        'module alpha'//new_line('a')//'use anotherdep_'//new_line('a')// &
+        'end module alpha'//new_line('a'))
+    call set_mtime(join_path(third, 'alpha.f90'), mtime)
+    call write_text(join_path(third, 'aleph.f90'), 'module aleph'//new_line('a')// &
+        'interface'//new_line('a')//'module subroutine s()'//new_line('a')// &
+        'end subroutine s'//new_line('a')//'end interface'//new_line('a')// &
+        'end module aleph'//new_line('a'))
+    call remove_tree(join_path(third, 'beta.f90'))
+    before = scan_file_parse_count()
+    do i = 1, 2
+        call scan_dir(third, scanned, n_scanned, ierr)
+        call check(ierr == 0 .and. n_scanned == 2, 'one source came and one went')
+        if (n_scanned /= 2) exit
+        call check(scanned(1)%module_name == 'aleph' .and. &
+            scanned(2)%module_name == 'alpha', 'each entry stays with its source')
+        call check(scanned(2)%deps(1) == 'anotherdep_', &
+            'an edit that keeps size and time is seen')
+        call check(size(scanned(1)%smods) == 1 .and. size(scanned(2)%smods) == 0, &
+            'only an interface to a submodule gives a .smod file')
+        call check(scan_file_parse_count() == before + 2, 'two sources were parsed')
+    end do
     call remove_tree(root)
     call finish_assertions()
     if (failures /= 0) stop 1

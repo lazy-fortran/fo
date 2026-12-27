@@ -5,7 +5,7 @@ module fo_gfortran_build
         DEP_PATH, DEP_REGISTRY, valid_manifest_module_name
     use fo_scan, only: scan_provides_name, scan_unit_t, scan_dir, scan_dir_regex, &
         scan_dir_cached, &
-        source_defines_module, is_slow_test, &
+        source_defines_module, source_smod_names, is_slow_test, &
         MAX_NAME, MAX_PATH
     use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider, &
         dag_cycle_path
@@ -38,7 +38,8 @@ module fo_gfortran_build
     use fo_remote_cache, only: remote_cache_enabled, remote_cache_fetch, remote_cache_put
     use fortstd_hash, only: sha256_string
     use fortstd_status, only: status_t
-    use fortstd_string, only: string_list_t
+    use fortstd_map, only: str_map_t
+    use fortstd_string, only: string_list_t, builder_t
     use fortstd_system, only: system_set_variable
     use fo_cache, only: cache_t, cache_init, cache_key_for, &
         cache_restore_action, cache_store_action, hash_mod_file, &
@@ -180,6 +181,9 @@ module fo_gfortran_build
         character(len=MAX_PATH) :: dir = ''
         character(len=HASH_LEN) :: module_files = ''
         logical :: dir_known = .false.
+        !! Whether these flags leave the result free of the project's folder.
+        character(len=:), allocatable :: location_flags
+        logical :: location_free = .false.
         integer :: n_chains = 0
         type(node_text_t) :: chain_tokens(8)
         type(node_dirs_t) :: chains(8)
@@ -320,7 +324,7 @@ contains
         content_key = cache_digest(parts, size(parts))
         archive_parts(1) = 'fo-archive-2:ZERO_AR_DATE=1'
         archive_parts(2) = content_key
-        archive_parts(3) = compiler_tool_key('ar')
+        archive_parts(3) = compiler_tool_key(trim(archive_tool()))
         action = cache_digest(archive_parts, 3)
         call cache_init(cache, status)
         valid = .false.
@@ -827,7 +831,7 @@ contains
     end subroutine unit_cache_key
 
     subroutine source_key_inputs(project_dir, source, dirs, tokens, memo, closure, &
-            module_files)
+            module_files, stands_alone)
         !! What the compile of source reads beyond the source-tree digest:
         !! its includes as gfortran resolves them, asked for its search list
         !! with these command tokens only when an include is not found in
@@ -837,12 +841,17 @@ contains
         type(key_inputs_memo_t), intent(inout) :: memo
         type(include_closure_t), intent(out) :: closure
         character(len=HASH_LEN), intent(out) :: module_files
+        logical, intent(in), optional :: stands_alone
         character(len=512), allocatable :: chain(:)
         character(len=MAX_PATH) :: dir
-        logical :: chain_known
+        logical :: chain_known, alone
 
+        alone = .false.
+        if (present(stands_alone)) alone = stands_alone
         allocate (chain(0))
-        call include_closure(source, project_dir, dirs, chain, .false., closure)
+        closure%files = ''
+        if (.not. alone) &
+            call include_closure(source, project_dir, dirs, chain, .false., closure)
         if (closure%unresolved) then
             call compiler_include_chain(project_dir, tokens, memo, chain, chain_known)
             ! Still unresolved when gfortran did not tell its search list:
@@ -887,7 +896,7 @@ contains
     end subroutine compile_includes
 
     subroutine plan_compile(project_dir, source, project_flags, flags_key, includes, &
-            dirs, memo, plan)
+            dirs, memo, plan, stands_alone)
         !! Arguments and key text of one compile of an fpm source, relative to
         !! the project root where every checkout then gets the same object.
         !! flags_key names the compiler policy and project_flags. The caller
@@ -897,6 +906,8 @@ contains
         character(len=512), intent(in) :: dirs(:)
         type(key_inputs_memo_t), intent(inout) :: memo
         type(compile_call_t), intent(out) :: plan
+        !! The source is known to have no includes.
+        logical, intent(in), optional :: stands_alone
         integer, parameter :: MAX_KEY_TEXT = 3072
         type(include_closure_t) :: closure
         character(len=HASH_LEN) :: module_files
@@ -906,14 +917,21 @@ contains
         plan%source = source
         plan%tokens = with_user_flags(includes%absolute, project_flags)
         call source_key_inputs(project_dir, source, dirs, plan%tokens, memo, closure, &
-            module_files)
+            module_files, stands_alone)
         plan%cacheable = .not. closure%unresolved
         ! A date or time macro gives every compile another object.
         if (includes%shared .and. .not. closure%time_macros) then
             relative = project_relative(source, project_dir)
-            plan%relocatable = location_free_compile( &
-                includes%baseline//' '//project_flags, includes%relative, relative, &
-                project_dir)
+            if (allocated(memo%location_flags)) then
+                if (memo%location_flags /= project_flags) deallocate (memo%location_flags)
+            end if
+            if (.not. allocated(memo%location_flags)) then
+                memo%location_free = location_free_compile(includes%baseline//' '// &
+                    project_flags, includes%relative, '', project_dir)
+                memo%location_flags = project_flags
+            end if
+            plan%relocatable = memo%location_free .and. &
+                index(relative, trim(project_dir)) == 0
         end if
         if (plan%relocatable) then
             plan%source = relative
@@ -2540,6 +2558,7 @@ contains
         logical, allocatable :: node_relocatable(:)
         type(compile_includes_t) :: includes
         type(compile_call_t) :: call_of
+        type(str_map_t) :: unit_of
         type(key_inputs_memo_t) :: key_memo
         integer :: action_index
         logical :: with_actions
@@ -2682,7 +2701,8 @@ contains
         old_mod_keys = ''
         new_mod_keys = ''
         smod_cacheable = .true.
-        call load_mod_keys(mod_dir, dag, n_order, topo_order, old_mod_keys)
+        call load_mod_keys(mod_dir, dag, old_mod_keys)
+        call index_units(all_units(:n_all), unit_of)
         call cache_init(c, cache_ierr, compile=.true.)
         allow_cache = .true.
         if (present(use_cache)) allow_cache = use_cache
@@ -2724,10 +2744,9 @@ contains
                 call fs_make_dir(node_mod_dir(node_id)%s)
             end if
             if (node_fortran(node_id)) then
-                call source_module_names(all_units, n_all, filenames(node_id), &
-                    interfaces(node_id)%modules)
-                call source_smod_names(filenames(node_id), &
-                    interfaces(node_id)%submodules, smod_cacheable(node_id))
+                call source_module_files(all_units, unit_of, filenames(node_id), &
+                    interfaces(node_id)%modules, interfaces(node_id)%submodules, &
+                    smod_cacheable(node_id))
             else
                 allocate (interfaces(node_id)%modules(0), &
                     interfaces(node_id)%submodules(0))
@@ -2748,7 +2767,8 @@ contains
             if (.not. allocated(node_dirs(node_id)%d)) then
                 call plan_compile(project_dir, trim(filenames(node_id)), &
                     trim(source_flags(node_id)), trim(source_key_flags(node_id)), &
-                    includes, dep_includes(:n_dep_includes), key_memo, call_of)
+                    includes, dep_includes(:n_dep_includes), key_memo, call_of, &
+                    stands_alone(all_units, unit_of, filenames(node_id)))
                 if (.not. call_of%cacheable) smod_cacheable(node_id) = .false.
                 node_relocatable(node_id) = call_of%relocatable
                 node_location(node_id)%s = call_of%source
@@ -3121,128 +3141,6 @@ contains
         selected = .true.
     end function app_program_selected
 
-    subroutine source_smod_names(path, names, cacheable)
-        character(len=*), intent(in) :: path
-        character(len=2 * MAX_NAME + 1), allocatable, intent(out) :: names(:)
-        logical, intent(out) :: cacheable
-        character(len=512) :: line, lower, ancestor
-        character(len=2 * MAX_NAME + 1) :: current_module, child, swap
-        character(len=:), allocatable :: text, folded
-        integer :: ios, open_pos, close_pos, colon_pos, comment_pos
-        integer :: n_modules, n_submodules, i, j, at, hit, line_start, line_end
-
-        allocate (names(0))
-        current_module = ''
-        cacheable = .true.
-        n_modules = 0
-        n_submodules = 0
-        call read_text_file_alloc(trim(path), text, ios)
-        if (ios /= 0) then
-            cacheable = .false.
-            return
-        end if
-        ! Every source is read on each build, and most lines name no module:
-        ! jump from one line containing `module` to the next.
-        folded = text
-        call lowercase_inplace(folded)
-        at = 1
-        do while (at <= len(text))
-            hit = index(folded(at:), 'module')
-            if (hit == 0) exit
-            hit = at + hit - 1
-            line_start = index(text(:hit), achar(10), back=.true.) + 1
-            line_end = index(text(hit:), achar(10))
-            if (line_end == 0) then
-                line_end = len(text)
-            else
-                line_end = hit + line_end - 2
-            end if
-            at = line_end + 2
-            if (line_end >= line_start) then
-                if (text(line_end:line_end) == achar(13)) line_end = line_end - 1
-            end if
-            ! A formatted read keeps the first 512 characters of a line.
-            line = text(line_start:line_end)
-            lower = adjustl(line)
-            call lowercase_inplace(lower)
-            comment_pos = index(lower, '!')
-            if (comment_pos > 0) lower(comment_pos:) = ''
-            if (index(lower(:max(1, len_trim(lower))), 'module') == 0) cycle
-            if (starts_with_submodule(lower)) then
-                n_submodules = n_submodules + 1
-                open_pos = index(lower, '(')
-                close_pos = index(lower, ')')
-                if (close_pos <= open_pos + 1) then
-                    cacheable = .false.
-                    exit
-                end if
-                ancestor = adjustl(lower(open_pos + 1:close_pos - 1))
-                colon_pos = index(ancestor, ':')
-                if (colon_pos > 0) ancestor = ancestor(:colon_pos - 1)
-                read (lower(close_pos + 1:), *, iostat=ios) child
-                if (ios /= 0) then
-                    cacheable = .false.
-                    exit
-                end if
-                call append_smod_name(names, trim(ancestor)//'@'//trim(child))
-                current_module = ''
-                cycle
-            end if
-            ! A continuation line may start with an identifier such as
-            ! `submodule_node`; only the keyword makes the scan unsure.
-            if (index(lower, 'submodule') == 1 .and. &
-                verify(lower(10:10), 'abcdefghijklmnopqrstuvwxyz0123456789_') /= 0) &
-                cacheable = .false.
-            if (index(lower, 'end module') == 1 .or. &
-                index(lower, 'endmodule') == 1) current_module = ''
-            if (index(lower, 'module ') == 1 .and. &
-                index(lower, ' function ') == 0 .and. &
-                index(lower, ' subroutine ') == 0 .and. &
-                index(lower, ' procedure ') == 0) then
-                read (lower(8:), *, iostat=ios) current_module
-                if (ios /= 0) cacheable = .false.
-                n_modules = n_modules + 1
-                cycle
-            end if
-            ! A separate module procedure interface (`module subroutine`,
-            ! `module function`) makes the compiler write the module's .smod;
-            ! `module procedure` in a module is a generic interface entry.
-            if (index(' '//trim(lower), ' module ') > 0 .and. &
-                index(lower, 'end ') /= 1 .and. &
-                (index(lower, ' subroutine ') > 0 .or. &
-                index(lower, ' function ') > 0)) then
-                if (len_trim(current_module) > 0) &
-                    call append_smod_name(names, current_module)
-            end if
-        end do
-        if (n_submodules > 1) cacheable = .false.
-        if (n_submodules > 0 .and. n_modules > 0) cacheable = .false.
-        do i = 2, size(names)
-            j = i
-            do while (j > 1)
-                if (names(j) >= names(j - 1)) exit
-                swap = names(j - 1)
-                names(j - 1) = names(j)
-                names(j) = swap
-                j = j - 1
-            end do
-        end do
-    end subroutine source_smod_names
-
-    subroutine append_smod_name(names, name)
-        character(len=2 * MAX_NAME + 1), allocatable, intent(inout) :: names(:)
-        character(len=*), intent(in) :: name
-        character(len=2 * MAX_NAME + 1), allocatable :: grown(:)
-        integer :: n
-
-        if (any(names == name)) return
-        n = size(names)
-        allocate (grown(n + 1))
-        grown(:n) = names
-        grown(n + 1) = name
-        call move_alloc(grown, names)
-    end subroutine append_smod_name
-
     subroutine lowercase_inplace(text)
         character(len=*), intent(inout) :: text
 
@@ -3254,21 +3152,6 @@ contains
             end if
         end do
     end subroutine lowercase_inplace
-
-    logical function starts_with_submodule(text) result(matches)
-        character(len=*), intent(in) :: text
-
-        integer :: open_pos
-
-        matches = .false.
-        if (index(text, 'submodule') /= 1) return
-        open_pos = index(text, '(')
-        if (open_pos == 0) return
-        if (open_pos > 10) then
-            if (len_trim(text(10:open_pos - 1)) > 0) return
-        end if
-        matches = .true.
-    end function starts_with_submodule
 
     subroutine append_compile_failure_source(log_file, source_file)
         character(len=*), intent(in) :: log_file, source_file
@@ -3368,8 +3251,7 @@ contains
                 owner = d
                 longest = n
             end do
-            call source_module_names(units, size(units), units(i)%filename, &
-                module_names)
+            call source_module_names(units(i), module_names)
             if (owner == 0) then
                 call validate_manifest_modules(root_config, units(i)%filename, &
                     module_names, exitcode)
@@ -3595,16 +3477,15 @@ contains
         end do
     end subroutine find_dep_mod_file
 
-    subroutine load_mod_keys(mod_dir, dag, n_order, order, keys)
+    subroutine load_mod_keys(mod_dir, dag, keys)
         character(len=*), intent(in) :: mod_dir
         type(dag_t), intent(in) :: dag
-        integer, intent(in) :: n_order, order(n_order)
         character(len=HASH_LEN), intent(out) :: keys(:)
 
         character(len=512) :: hashfile
         character(len=MAX_NAME) :: label
         character(len=HASH_LEN) :: key
-        integer :: u, ios, i, node_id
+        integer :: u, ios, node_id
 
         keys = ''
         hashfile = trim(mod_dir)//'/mod_hashes.dat'
@@ -3614,13 +3495,8 @@ contains
             read (u, *, iostat=ios) label, key
             if (ios /= 0) exit
             if (len_trim(label) == 0) cycle
-            do i = 1, n_order
-                node_id = order(i)
-                if (trim(dag%nodes(node_id)%label) == trim(label)) then
-                    keys(node_id) = trim(key)
-                    exit
-                end if
-            end do
+            node_id = dag_find_node(dag, trim(label))
+            if (node_id > 0) keys(node_id) = trim(key)
         end do
         close (u)
     end subroutine load_mod_keys
@@ -3645,38 +3521,78 @@ contains
         close (u)
     end subroutine save_mod_keys
 
-    subroutine source_module_names(units, n_units, filename, names)
+    subroutine index_units(units, unit_of)
+        !! The first unit of each file.
         type(scan_unit_t), intent(in) :: units(:)
-        integer, intent(in) :: n_units
-        character(len=*), intent(in) :: filename
-        character(len=MAX_NAME), allocatable, intent(out) :: names(:)
-        integer :: i, j, k, n
-        character(len=MAX_NAME) :: swap
+        type(str_map_t), intent(out) :: unit_of
+        integer :: i
 
-        allocate (names(0))
-        if (.not. source_defines_module(filename)) return
-        do i = 1, n_units
-            if (trim(units(i)%filename) /= trim(filename)) cycle
-            n = 0
-            if (allocated(units(i)%additional_modules)) &
-                n = size(units(i)%additional_modules)
-            deallocate (names)
-            allocate (names(n + 1))
-            names(1) = units(i)%module_name
-            do j = 1, n
-                names(j + 1) = units(i)%additional_modules(j)
-            end do
-            do j = 2, size(names)
-                k = j
-                do while (k > 1)
-                    if (names(k) >= names(k - 1)) exit
-                    swap = names(k - 1)
-                    names(k - 1) = names(k)
-                    names(k) = swap
-                    k = k - 1
-                end do
-            end do
+        do i = size(units), 1, -1
+            call unit_of%set(trim(units(i)%filename), int(i, int64))
+        end do
+    end subroutine index_units
+
+    subroutine source_module_files(units, unit_of, filename, modules, submodules, &
+            certain)
+        !! Names of the .mod and .smod files the compiler writes for a source.
+        !! The scan of the source has them. Without one the source is read.
+        type(scan_unit_t), intent(in) :: units(:)
+        type(str_map_t), intent(in) :: unit_of
+        character(len=*), intent(in) :: filename
+        character(len=MAX_NAME), allocatable, intent(out) :: modules(:)
+        character(len=2*MAX_NAME + 1), allocatable, intent(out) :: submodules(:)
+        logical, intent(out) :: certain
+        integer(int64) :: i
+
+        if (unit_of%get(trim(filename), i)) then
+            call source_module_names(units(i), modules)
+            if (units(i)%has_module_facts) then
+                submodules = units(i)%smods
+                certain = units(i)%smods_certain
+                return
+            end if
+        else
+            allocate (modules(0))
+        end if
+        call source_smod_names(filename, submodules, certain)
+    end subroutine source_module_files
+
+    logical function stands_alone(units, unit_of, filename)
+        type(scan_unit_t), intent(in) :: units(:)
+        type(str_map_t), intent(in) :: unit_of
+        character(len=*), intent(in) :: filename
+        integer(int64) :: i
+
+        stands_alone = .false.
+        if (unit_of%get(trim(filename), i)) &
+            stands_alone = units(i)%has_module_facts .and. units(i)%stands_alone
+    end function stands_alone
+
+    subroutine source_module_names(unit, names)
+        type(scan_unit_t), intent(in) :: unit
+        character(len=MAX_NAME), allocatable, intent(out) :: names(:)
+        integer :: j, k
+        character(len=MAX_NAME) :: swap
+        logical :: defines_module
+
+        defines_module = unit%defines_module
+        if (.not. unit%has_module_facts) &
+            defines_module = source_defines_module(unit%filename)
+        if (.not. defines_module) then
+            allocate (names(0))
             return
+        end if
+        names = [unit%module_name]
+        if (allocated(unit%additional_modules)) names = [names, unit%additional_modules]
+        do j = 2, size(names)
+            k = j
+            do while (k > 1)
+                if (names(k) >= names(k - 1)) exit
+                swap = names(k - 1)
+                names(k - 1) = names(k)
+                names(k) = swap
+                k = k - 1
+            end do
         end do
     end subroutine source_module_names
 
@@ -5432,6 +5348,26 @@ contains
         end do
     end subroutine archive_wait
 
+    function archive_tool() result(tool)
+        !! llvm-ar takes a tenth of the time of GNU ar for a thousand objects
+        !! and writes the same format. Only the one beside the ar of PATH: who
+        !! puts another ar in front wants that one. On macOS the linker needs
+        !! Apple's ar.
+        character(len=512) :: tool
+        character(len=512) :: path
+        integer :: slash
+        logical :: found
+
+        tool = 'ar'
+        if (is_macos() .or. fs_is_windows()) return
+        call fs_find_executable('ar', path, found)
+        if (.not. found) return
+        slash = index(path, '/', back=.true.)
+        path = path(:slash)//'llvm-ar'
+        inquire (file=path, exist=found)
+        if (found) tool = path
+    end function archive_tool
+
     subroutine archive_begin(project_dir, objects, n_objects, content_key, log_file, &
             job, archive_path, exitcode)
         !! A cached archive in archive_path, or a started ar job.
@@ -5467,7 +5403,7 @@ contains
                 content_key(1:min(32, len(content_key)))//'.a'
             archive_key_parts(1) = 'fo-archive-2:'//ARCHIVE_ENVIRONMENT
             archive_key_parts(2) = content_key
-            archive_key_parts(3) = compiler_tool_key('ar')
+            archive_key_parts(3) = compiler_tool_key(trim(archive_tool()))
             job%archive_action = cache_digest(archive_key_parts, 3)
             call cache_init(job%archive_cache, job%cache_rc)
             inquire (file=job%final_path, exist=exists)
@@ -5512,7 +5448,7 @@ contains
         call make_tmpfile('fo_archive', ar_log)
         job%ar_log = trim(ar_log)
         n_args = 0
-        call argv_push(packed, n_args, 'ar')
+        call argv_push(packed, n_args, trim(archive_tool()))
         call argv_push(packed, n_args, 'rcs')
         call argv_push(packed, n_args, job%stage_archive)
         do i = 1, n_objects
@@ -5704,12 +5640,14 @@ contains
         logical, allocatable :: level_hit(:), smod_ok(:)
         type(source_interfaces_t), allocatable :: interfaces(:)
         type(compile_call_t), allocatable :: compiles(:)
+        type(str_map_t) :: unit_of
         type(key_inputs_memo_t) :: key_memo
 
         n_helper_objs = 0
         call reserve(helper_objs, 0)
         exitcode = 0
         if (n_run == 0) return
+        call index_units(units, unit_of)
         allocate (needed(dag%n_nodes))
         needed = .false.
         do i = 1, n_run
@@ -5756,10 +5694,9 @@ contains
                 level_hit(n_level) = .false.
                 level_exits(n_level) = 0
                 call make_tmpfile('fo_helper_compile', level_logs(n_level))
-                call source_module_names(units, size(units), filenames(node_id), &
-                    interfaces(n_level)%modules)
-                call source_smod_names(filenames(node_id), &
-                    interfaces(n_level)%submodules, smod_ok(n_level))
+                call source_module_files(units, unit_of, filenames(node_id), &
+                    interfaces(n_level)%modules, interfaces(n_level)%submodules, &
+                    smod_ok(n_level))
                 call plan_compile(project_dir, trim(filenames(node_id)), &
                     trim(source_flags(node_id)), &
                     compile_key_flags(trim(source_flags(node_id))), includes, &
@@ -6069,6 +6006,7 @@ contains
         integer :: n_units, n_all, ierr, i, node_id, n_order, n_deps
         integer :: ic, n_cfiles, d
         logical :: has_cycle
+        type(str_map_t) :: seen
         character(len=512) :: obj_path, c_line
 
         n_lib_objs = 0
@@ -6098,7 +6036,7 @@ contains
                 if (is_prog(node_id)) cycle
                 call make_obj_path(filenames(node_id), project_dir, obj_dir, &
                     obj_path)
-                call append_current_lib_obj(obj_path, lib_objs, n_lib_objs)
+                call append_current_lib_obj(seen, obj_path, lib_objs, n_lib_objs)
             end do
             deallocate (filenames, is_prog, is_test_arr, topo_order)
         end if
@@ -6109,7 +6047,7 @@ contains
             c_line = cfiles(ic)
             if (len_trim(c_line) == 0) cycle
             call make_obj_path(trim(c_line), project_dir, obj_dir, obj_path)
-            call append_current_lib_obj(obj_path, lib_objs, n_lib_objs)
+            call append_current_lib_obj(seen, obj_path, lib_objs, n_lib_objs)
         end do
         do d = 1, n_deps
             call collect_c_family(trim(deps(d)%src_dir), cfiles, n_cfiles)
@@ -6117,24 +6055,22 @@ contains
                 c_line = cfiles(ic)
                 if (len_trim(c_line) == 0) cycle
                 call make_obj_path(trim(c_line), project_dir, obj_dir, obj_path)
-                call append_current_lib_obj(obj_path, lib_objs, n_lib_objs)
+                call append_current_lib_obj(seen, obj_path, lib_objs, n_lib_objs)
             end do
         end do
         deallocate (cfiles, units, all_units)
     end subroutine collect_current_lib_objs
 
-    subroutine append_current_lib_obj(obj_path, lib_objs, n_lib_objs)
+    subroutine append_current_lib_obj(seen, obj_path, lib_objs, n_lib_objs)
+        type(str_map_t), intent(inout) :: seen
         character(len=*), intent(in) :: obj_path
         character(len=512), allocatable, intent(inout) :: lib_objs(:)
         integer, intent(inout) :: n_lib_objs
 
-        integer :: i
-
         if (len_trim(obj_path) == 0) return
-        do i = 1, n_lib_objs
-            if (trim(lib_objs(i)) == trim(obj_path)) return
-        end do
+        if (seen%has(trim(obj_path))) return
         n_lib_objs = n_lib_objs + 1
+        call seen%set(trim(obj_path), int(n_lib_objs, int64))
         call reserve(lib_objs, n_lib_objs)
         lib_objs(n_lib_objs) = trim(obj_path)
     end subroutine append_current_lib_obj
@@ -6157,18 +6093,17 @@ contains
         character(len=512), intent(in) :: lib_objs(:)
         integer, intent(in) :: n_lib_objs
         character(len=HASH_LEN), intent(out) :: combined
-        character(len=:), allocatable :: text
+        type(builder_t) :: text
         character(len=HASH_LEN) :: h
         integer :: i
 
         combined = ''
         if (n_lib_objs <= 0) return
-        text = ''
         do i = 1, n_lib_objs
             call hash_mod_file(lib_objs(i), h)
-            text = text//trim(h)//' '//trim(lib_objs(i))//new_line('a')
+            call text%add(trim(h)//' '//trim(lib_objs(i))//new_line('a'))
         end do
-        combined = text_content_key(text)
+        combined = text_content_key(text%str())
     end subroutine hash_lib_objs
 
     recursive subroutine make_obj_path(source_path, project_dir, obj_dir, obj_path)
