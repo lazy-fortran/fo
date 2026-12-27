@@ -306,8 +306,8 @@ contains
         select case (self%kind)
         case (COMPILER_GFORTRAN)
             select case (trim(lowered))
-            ! The check for recursion knows no threads: it stops a program in
-            ! which two of them are in the same procedure.
+                ! The check for recursion knows no threads: it stops a program in
+                ! which two of them are in the same procedure.
             case ('debug')
                 flags = '-g -O0 -fcheck=all,no-recursion -fbacktrace'
             case ('release')
