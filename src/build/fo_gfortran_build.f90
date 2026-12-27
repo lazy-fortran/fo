@@ -3496,7 +3496,13 @@ contains
             if (ios /= 0) exit
             if (len_trim(label) == 0) cycle
             node_id = dag_find_node(dag, trim(label))
-            if (node_id > 0) keys(node_id) = trim(key)
+            if (node_id > 0) then
+                keys(node_id) = trim(key)
+            else
+                ! No source has this module any more. Its file would let a
+                ! `use` of it compile here and nowhere else.
+                call fs_remove_file(trim(mod_dir)//'/'//trim(label)//'.mod')
+            end if
         end do
         close (u)
     end subroutine load_mod_keys
