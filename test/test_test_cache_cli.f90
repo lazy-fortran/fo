@@ -31,6 +31,8 @@ program test_test_cache_cli
     use fo_test_harness, only: assert_contains, assert_not_contains, assert_true
     use fo_test_harness, only: finish_assertions, assert_equal_string
     use fo_test_cli, only: resolve_driver, run_fo
+    use fortstd_status, only: status_t
+    use fortstd_system, only: system_set_variable
     use fo_test_json, only: json_value_t, json_member, json_element, json_string_value
     use fo_test_json, only: json_parse, json_size
     use fo_test_mcp, only: mcp_encode, mcp_request, mcp_call, mcp_quote, mcp_exchange
@@ -38,10 +40,14 @@ program test_test_cache_cli
 
     character(len=1), parameter :: nl = achar(10)
     character(:), allocatable :: driver, scratch, project, markers, cache
+    type(status_t) :: unset
     type(string_list_t) :: env
     integer :: c_base = 0
 
     call resolve_driver(driver)
+    ! The fo that runs this test sets them, a user's shell does not.
+    call system_set_variable('FO', status=unset)
+    call system_set_variable('FO_BIN', status=unset)
     call make_scratch('fo-test-cache-cli', scratch)
     cache = join_path(scratch, 'cache')
     project = join_path(scratch, 'project')

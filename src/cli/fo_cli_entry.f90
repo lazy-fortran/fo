@@ -107,6 +107,9 @@ contains
         ! otherwise changes the benchmark/runtime behavior of the target.
         if (nargs == 0 .or. (trim(action) /= 'exec' .and. trim(action) /= 'run')) then
             call process_configure_openmp()
+            ! Every way to run a test names the same driver, so each reuses the
+            ! results of the others.
+            call process_export_self_driver()
         end if
         call process_configure_pkg_config()
         if (nargs == 0) then
@@ -130,7 +133,6 @@ contains
                 call cmd_build()
             end if
         case ('test')
-            call process_export_self_driver()
             if (first_option() == '--users') then
                 call cmd_pins(users=.true.)
             else
