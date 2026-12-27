@@ -1,5 +1,5 @@
 module fo_lint
-    use, intrinsic :: iso_fortran_env, only: error_unit
+    use, intrinsic :: iso_fortran_env, only: error_unit, int64
     use fo_util, only: json_int, make_tmpfile, delete_tmpfile, &
         clean_root_build_artifacts
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_collect_files, &
@@ -10,8 +10,12 @@ module fo_lint
     use fo_fpm_config, only: fpm_config_t, fpm_config_init, fpm_config_parse
     use fo_compiler_flags, only: ARRAY_TEMPORARY_WARNING_FLAG
     use fortstd_json_build, only: json_escape_string
+    use fortstd_map, only: str_map_t
     use fortstd_string, only: to_lower
     use fo_lint_lex, only: is_ident_char
+    use fo_lint_key, only: warning_keys
+    use fo_cache, only: cache_t, cache_init, cache_store_binary, cache_restore_binary, &
+        HASH_LEN
     use fo_reserve, only: reserve, grown_size
     implicit none
     private
@@ -29,7 +33,7 @@ module fo_lint
     ! Initial usage-scan buffer; it grows, because a module plus all of its
     ! submodule bodies can exceed any fixed size and a truncated scan reports
     ! used imports as unused.
-    integer, parameter :: INITIAL_LINT_LINES = 60000
+    integer, parameter :: INITIAL_LINT_LINES = 4000
 
     type :: lint_finding_t
         character(len=256) :: file = ''
@@ -642,7 +646,8 @@ contains
 
         character(len=512), allocatable :: files(:), extra(:)
         character(len=128), allocatable :: roots(:)
-        integer :: n_files, i, j, n_extra
+        type(lint_finding_t), allocatable :: found(:)
+        integer :: n_files, i, j, n_extra, n_found
 
         n_findings = 0
         call reserve(findings, 0)
@@ -652,28 +657,39 @@ contains
         ! submodule its root ancestor module. Files sharing a root form one
         ! scope for unused-import purposes (a submodule sees its module's
         ! imports), so each is linted with the others appended to its usage scan.
-        allocate (roots(max(1, n_files)), extra(max(1, n_files)))
+        allocate (roots(max(1, n_files)))
+        !$omp parallel do schedule(dynamic)
         do i = 1, n_files
             call file_root_module(trim(files(i)), roots(i))
         end do
+        !$omp end parallel do
 
+        !$omp parallel private(extra, found, j, n_extra, n_found)
+        allocate (extra(max(1, n_files)))
+        !$omp do schedule(dynamic) ordered
         do i = 1, n_files
-            if (len_trim(files(i)) == 0) cycle
-            if (.not. path_is_selected(files(i), selected, n_selected)) cycle
-            n_extra = 0
-            if (len_trim(roots(i)) > 0) then
+            n_found = 0
+            if (path_is_selected(files(i), selected, n_selected)) then
+                n_extra = 0
                 do j = 1, n_files
-                    if (j == i) cycle
-                    if (len_trim(roots(j)) == 0) cycle
+                    if (j == i .or. len_trim(roots(i)) == 0) cycle
                     if (roots(j) == roots(i)) then
                         n_extra = n_extra + 1
                         extra(n_extra) = files(j)
                     end if
                 end do
+                call lint_file_ex(trim(files(i)), extra, n_extra, found, n_found)
             end if
-            call lint_file_ex(trim(files(i)), extra, n_extra, findings, n_findings)
+            !$omp ordered
+            call reserve(findings, n_findings + n_found)
+            do j = 1, n_found
+                findings(n_findings + j) = found(j)
+            end do
+            n_findings = n_findings + n_found
+            !$omp end ordered
         end do
-        deallocate (roots, extra)
+        !$omp end do
+        !$omp end parallel
     end subroutine lint_files
 
     logical function path_is_selected(path, selected, n_selected)
@@ -745,15 +761,17 @@ contains
         character(len=*), intent(in), optional :: selected(:)
 
         character(len=512) :: moddir
-        character(len=512), allocatable :: files(:)
-        character(len=:), allocatable :: mod_flags
+        character(len=512), allocatable :: files(:), folders(:)
+        character(len=:), allocatable :: mod_flags, search_flags, options
         character(len=256) :: test_dir
-        integer :: n_files, i, n_removed, k, local_n
+        character(len=HASH_LEN), allocatable :: keys(:)
+        type(cache_t) :: cache
+        integer :: n_files, i, n_removed, k, local_n, status
         type(lint_warning_t), allocatable :: local_w(:)
 
         n_warnings = 0
         call reserve(warnings, 0)
-        call find_mod_include_flags(dir, mod_flags)
+        call find_mod_include_flags(dir, mod_flags, folders)
         call project_test_dir(dir, test_dir)
 
         ! Defence in depth: clear any stray root .mod/.smod/.o before linting, the
@@ -765,6 +783,7 @@ contains
         ! shadow build/fo/mod and break later builds with stale module interfaces.
         call make_tmpfile('fo_lint_mod', moddir)
         call fs_make_dir(trim(moddir))
+        search_flags = mod_flags
         mod_flags = mod_flags//' -J'//trim(moddir)
 
         if (present(selected)) then
@@ -774,6 +793,13 @@ contains
         else
             call collect_fortran_sources(dir, files, n_files)
         end if
+
+        ! A key is empty where the store cannot be used.
+        call lint_options(options)
+        call warning_keys(files(:n_files), options//search_flags, &
+            folders, keys)
+        call cache_init(cache, status)
+        if (status /= 0) keys = ''
 
         ! Each file's -fsyntax-only pass is independent (dependency interfaces come
         ! from the build's -I dirs, not the throwaway -J output), so compile them in
@@ -785,7 +811,8 @@ contains
         do i = 1, n_files
             if (len_trim(files(i)) /= 0) then
                 local_n = 0
-                call lint_file_compiler(trim(files(i)), mod_flags, local_w, local_n)
+                call lint_file_compiler(trim(files(i)), options, mod_flags, cache, &
+                    keys(i), local_w, local_n)
                 call lint_file_lengths(trim(files(i)), local_w, local_n)
                 call lint_file_shortcircuit(trim(files(i)), local_w, local_n)
                 if (is_test_source(dir, files(i), test_dir)) &
@@ -806,17 +833,16 @@ contains
         call fs_remove_tree(trim(moddir))
     end subroutine lint_compiler
 
-    subroutine find_mod_include_flags(dir, flags)
+    subroutine find_mod_include_flags(dir, flags, moddirs)
         character(len=*), intent(in) :: dir
         character(len=:), allocatable, intent(out) :: flags
-
-        character(len=512), allocatable :: moddirs(:)
+        character(len=512), allocatable, intent(out) :: moddirs(:)
         integer :: n_moddirs, i
 
         flags = ''
         call fs_collect_mod_dirs(trim(dir)//'/build', moddirs, n_moddirs)
-        do i = 1, n_moddirs
-            if (len_trim(moddirs(i)) == 0) cycle
+        moddirs = pack(moddirs(:n_moddirs), len_trim(moddirs(:n_moddirs)) > 0)
+        do i = 1, size(moddirs)
             flags = flags//' -I'//trim(moddirs(i))
         end do
     end subroutine find_mod_include_flags
@@ -853,8 +879,32 @@ contains
         close (u)
     end subroutine lint_file_lengths
 
-    subroutine lint_file_compiler(filepath, mod_flags, warnings, n_warnings)
-        character(len=*), intent(in) :: filepath, mod_flags
+    subroutine lint_options(options)
+        character(len=:), allocatable, intent(out) :: options
+
+        options = ' -fsyntax-only'
+        ! Preprocess like the real build: source files carry #ifdef guards
+        ! (optional features), which a non-preprocessed pass misreads as illegal
+        ! directives.
+        options = options//' -cpp'
+        options = options//' -Wall'
+        options = options//' -Wextra'
+        options = options//' '//ARRAY_TEMPORARY_WARNING_FLAG
+        options = options//' -Wno-unused'
+        ! -Wcompare-reals (from -Wextra) fires on deliberate exact float idioms
+        ! that have no safe rewrite: NaN tests (x /= x), exact-zero guards
+        ! (x == 0.0), endpoint/step matches (t == tout, t + h /= t), and
+        ! serial-vs-parallel determinism checks. It carries no signal here.
+        options = options//' -Wno-compare-reals'
+        options = options//' -Wimplicit-interface'
+        options = options//' -Wimplicit-procedure'
+    end subroutine lint_options
+
+    subroutine lint_file_compiler(filepath, options, mod_flags, cache, key, warnings, &
+            n_warnings)
+        character(len=*), intent(in) :: filepath, options, mod_flags
+        type(cache_t), intent(in) :: cache
+        character(len=*), intent(in) :: key
         type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
@@ -864,31 +914,13 @@ contains
         integer :: cur_line, cur_col
         integer :: u, iostat
         character(len=:), allocatable :: packed
-        integer :: n_args, exitcode
+        integer :: n_args, exitcode, status
+        logical :: is_known
 
         call make_tmpfile('fo_lint_gfortran', errfile)
-        n_args = 0
-        call argv_push(packed, n_args, 'gfortran')
-        call argv_push(packed, n_args, '-fsyntax-only')
-        ! Preprocess like the real build: source files carry #ifdef guards
-        ! (optional features), which a non-preprocessed pass misreads as illegal
-        ! directives.
-        call argv_push(packed, n_args, '-cpp')
-        call argv_push(packed, n_args, '-Wall')
-        call argv_push(packed, n_args, '-Wextra')
-        call argv_push(packed, n_args, ARRAY_TEMPORARY_WARNING_FLAG)
-        call argv_push(packed, n_args, '-Wno-unused')
-        ! -Wcompare-reals (from -Wextra) fires on deliberate exact float idioms
-        ! that have no safe rewrite: NaN tests (x /= x), exact-zero guards
-        ! (x == 0.0), endpoint/step matches (t == tout, t + h /= t), and
-        ! serial-vs-parallel determinism checks. It carries no signal here.
-        call argv_push(packed, n_args, '-Wno-compare-reals')
-        call argv_push(packed, n_args, '-Wimplicit-interface')
-        call argv_push(packed, n_args, '-Wimplicit-procedure')
-        call argv_push_split(packed, n_args, trim(mod_flags))
-        call argv_push(packed, n_args, trim(filepath))
-        call process_run_argv_logged('', packed, n_args, trim(errfile), &
-            .false., 120, exitcode)
+        is_known = .false.
+        if (len_trim(key) > 0) call cache_restore_binary(cache, key, trim(errfile), is_known)
+        if (.not. is_known) call run_compiler()
 
         cur_file = ''
         cur_line = 0
@@ -905,6 +937,21 @@ contains
             close (u)
         end if
         call delete_tmpfile(errfile)
+
+    contains
+
+        subroutine run_compiler()
+            n_args = 0
+            call argv_push(packed, n_args, 'gfortran')
+            call argv_push_split(packed, n_args, options)
+            call argv_push_split(packed, n_args, trim(mod_flags))
+            call argv_push(packed, n_args, trim(filepath))
+            call process_run_argv_logged('', packed, n_args, trim(errfile), &
+                .false., 120, exitcode)
+            ! 1: the file has an error. Anything else is a failed run.
+            if (len_trim(key) > 0 .and. (exitcode == 0 .or. exitcode == 1)) &
+                call cache_store_binary(cache, key, trim(errfile), status)
+        end subroutine run_compiler
     end subroutine lint_file_compiler
 
     subroutine sort_warnings(warnings, n_warnings)
@@ -1216,24 +1263,18 @@ contains
         type(lint_warning_t), intent(inout) :: warnings(:)
         integer, intent(inout) :: n_warnings
 
-        integer :: i, j, out
-        logical :: dup
+        type(str_map_t) :: known
+        character(len=:), allocatable :: key
+        integer :: i, out
 
         out = 0
         do i = 1, n_warnings
-            dup = .false.
-            do j = 1, out
-                if (trim(warnings(j)%file) == trim(warnings(i)%file) .and. &
-                    warnings(j)%line == warnings(i)%line .and. &
-                    trim(warnings(j)%message) == trim(warnings(i)%message)) then
-                    dup = .true.
-                    exit
-                end if
-            end do
-            if (.not. dup) then
-                out = out + 1
-                if (out /= i) warnings(out) = warnings(i)
-            end if
+            key = trim(warnings(i)%file)//':'//json_int(warnings(i)%line)//':'// &
+                trim(warnings(i)%message)
+            if (known%has(key)) cycle
+            call known%set(key, int(i, int64))
+            out = out + 1
+            if (out /= i) warnings(out) = warnings(i)
         end do
         n_warnings = out
     end subroutine lint_dedup_warnings
