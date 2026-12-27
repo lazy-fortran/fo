@@ -21,7 +21,7 @@ module fo_gremlin_case_inputs
     character(len=*), parameter :: PROJECT_ALIAS = 'project'
 
     public :: generation_model_roots, generation_units_ensure
-    public :: generation_case_digests_ensure, generation_case_digest
+    public :: generation_case_digests_ensure, generation_case_digest, generation_use_digests
     public :: generation_oracle_digests_ensure, generation_oracle_digest
     public :: generation_inventory_changes
 
@@ -226,6 +226,28 @@ contains
         !! a toolchain identity.
         type(generation_t), intent(inout) :: generation
         character(len=*), intent(in) :: project
+
+        if (allocated(generation%case_digests)) return
+        if (.not. allocated(generation%model)) return
+        call digests_of_cases(generation, project, .false., generation%case_digests)
+    end subroutine generation_case_digests_ensure
+
+    subroutine generation_use_digests(generation, project, digests)
+        !! The same without sources that only linking can bring into a case
+        !! (model_case_digests, by_use).
+        type(generation_t), intent(inout) :: generation
+        character(len=*), intent(in) :: project
+        character(len=HASH_LEN), allocatable, intent(out) :: digests(:)
+
+        if (.not. allocated(generation%model)) return
+        call digests_of_cases(generation, project, .true., digests)
+    end subroutine generation_use_digests
+
+    subroutine digests_of_cases(generation, project, by_use, case_digests)
+        type(generation_t), intent(inout) :: generation
+        character(len=*), intent(in) :: project
+        logical, intent(in) :: by_use
+        character(len=HASH_LEN), allocatable, intent(out) :: case_digests(:)
         type(string_t), allocatable :: files(:), contents(:), names(:), roots(:)
         character(len=64), allocatable :: digests(:)
         character(len=:), allocatable :: global
@@ -233,10 +255,8 @@ contains
         integer :: i, n, k
         logical :: complete
 
-        if (allocated(generation%case_digests)) return
-        if (.not. allocated(generation%model)) return
-        allocate (generation%case_digests(generation%model%n_cases))
-        generation%case_digests = ''
+        allocate (case_digests(generation%model%n_cases))
+        case_digests = ''
         complete = generation%input_inventory_ready .and. &
             generation%input_inventory_complete .and. &
             len_trim(generation%toolchain_key) == HASH_LEN
@@ -263,13 +283,13 @@ contains
             names(k)%s = generation%model%cases(k)%name
         end do
         call model_case_digests(generation%model, generation%units, roots, names, &
-            files(1:n), contents(1:n), digests)
+            files(1:n), contents(1:n), digests, by_use)
         global = sha256_string(global_inputs%str())
         do k = 1, size(names)
             if (len_trim(digests(k)) == 0) cycle
-            generation%case_digests(k) = sha256_string(global//digests(k))
+            case_digests(k) = sha256_string(global//digests(k))
         end do
-    end subroutine generation_case_digests_ensure
+    end subroutine digests_of_cases
 
     subroutine append_global_input(builder, entry)
         type(builder_t), intent(inout) :: builder

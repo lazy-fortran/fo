@@ -1754,7 +1754,8 @@ contains
                     test_log, exitcode, selection)
             else
                 call test_cache_run(b, model, selection%cases, all_flags, run_built, &
-                    test_log, exitcode, rerun .or. random_count > 0, selection, digests)
+                    test_log, exitcode, rerun .or. random_count > 0, selection, digests, &
+                    may_be_stale=no_build)
             end if
             if (size(changed) > 0 .and. use_json) exitcode = 1
             call report_test_result(exitcode, test_log, &

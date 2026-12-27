@@ -18,7 +18,11 @@ program test_test_cache_cli
     !!    a listed case that could not be built is in it with the build
     !!    log, an empty list runs nothing, a changed case is reported in
     !!    one partition and an unknown name is an error object;
-    !!  - an executable without a listing protocol gets no cached case list.
+    !!  - an executable without a listing protocol gets no cached case list;
+    !!  - a module that uses all others and that none uses does not tie the
+    !!    cases together: only those whose program changed run;
+    !!  - what a run with --no-build saw is never reused, since its programs
+    !!    may be older than the sources.
     !! Runs the driver named by FO.
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, read_text
@@ -52,6 +56,8 @@ program test_test_cache_cli
     call check_cmake()
     call check_case_list()
     call check_named_driver()
+    call check_programs()
+    call check_old_programs()
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -246,6 +252,57 @@ contains
         call assert_equal_string(trim(result%stdout), '', &
             'no case list is cached for an executable without a protocol')
     end subroutine check_case_list
+
+    subroutine check_programs()
+        !! value_d is linked into case_d, and the module over all others would
+        !! link every module into every case if one used it.
+        type(process_result_t) :: result
+        integer :: a0, b0, d0
+
+        call write_value('41')
+        call write_text(join_path(project, 'src/all.f90'), 'module all_of_it'//nl// &
+            'use mod_a'//nl//'use mod_b'//nl//'use mod_d'//nl//'implicit none'//nl//'end module'//nl)
+        call write_text(join_path(project, 'test/case_d.f90'), 'program case_d'//nl// &
+            'use mod_d, only: value_d'//nl//'implicit none'//nl// &
+            'open (7, file="'//join_path(markers, 'case_d')//'", position="append")'//nl// &
+            'write (7, "(a)") "run"'//nl//'close (7)'//nl// &
+            'if (value_d() > 50) error stop "too large"'//nl//'end program'//nl)
+        call fo_test([character(len=16) :: ], result)
+        call assert_equal_integer(result%exit_code, 0, 'four cases pass: '//result%stdout//result%stderr)
+        a0 = runs('case_a')
+        b0 = runs('case_b')
+        d0 = runs('case_d')
+        call write_value('42')
+        call fo_test([character(len=16) :: ], result)
+        call assert_equal_integer(runs('case_d'), d0 + 1, 'the case whose program changed runs: '//result%stdout)
+        call assert_equal_integer(runs('case_a') + runs('case_b'), a0 + b0, 'the others do not: '//result%stdout)
+        call assert_contains(result%stdout, '3 reused', 'and are reported as reused: '//result%stdout)
+        call write_value('51')
+        call fo_test([character(len=16) :: ], result)
+        call assert_true(result%exit_code /= 0, 'a changed value fails its case: '//result%stdout)
+        call assert_equal_integer(runs('case_a') + runs('case_b'), a0 + b0, 'and only this one: '//result%stdout)
+        call write_value('42')
+        call fo_test([character(len=16) :: ], result)
+        call assert_equal_integer(result%exit_code, 0, 'the old value passes: '//result%stdout)
+    end subroutine check_programs
+
+    subroutine check_old_programs()
+        type(process_result_t) :: result
+
+        call write_value('51')
+        call fo_test([character(len=16) :: '--no-build'], result)
+        call assert_equal_integer(result%exit_code, 0, 'the old program passes: '//result%stdout)
+        call fo_test([character(len=16) :: ], result)
+        call assert_true(result%exit_code /= 0, 'its pass does not stand for the new source: '//result%stdout)
+    end subroutine check_old_programs
+
+    subroutine write_value(value)
+        character(len=*), intent(in) :: value
+
+        call write_text(join_path(project, 'src/mod_d.f90'), 'module mod_d'//nl//'implicit none'//nl// &
+            'contains'//nl//'integer function value_d()'//nl//'value_d = '//value//nl// &
+            'end function'//nl//'end module'//nl)
+    end subroutine write_value
 
     subroutine check_named_driver()
         !! Cases run the fo that FO names, so a PASS recorded with one driver

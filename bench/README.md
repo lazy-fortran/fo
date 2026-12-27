@@ -55,6 +55,12 @@ runner disables self-refresh and creates an isolated cache below /var/tmp;
 workloads retain their private build trees. Preserve failed-run logs referenced
 by the report. This is a manual tool invocation, not a scheduled service.
 
+## Comparison with Go, Rust and fpm
+
+`python3 bench/loop.py` writes one project of 200 units and 20 tests in each
+language and measures the time from an edit to the test result. It takes about
+half a minute.
+
 ## Planned real-edit protocol
 
 Distinguish metadata touch, warm no-op, cold build, warm CAS with fresh outputs,

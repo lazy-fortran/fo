@@ -267,6 +267,8 @@ module fo_project_model
         integer, allocatable :: owner_head(:), owner_next(:), owner_target(:)
         integer, allocatable :: tstamp(:), ustamp(:), queue(:)
         logical, allocatable :: plain_unit(:)
+        !! Only what the sources of the case use, not what may be linked beside.
+        logical :: by_use = .false.
         integer :: nu = 0, n_modules = 0, n_providers = 0
         integer :: n_sources = 0, n_owners = 0, token = 0
     end type affect_graph_t
@@ -1837,7 +1839,8 @@ contains
         end do
     end subroutine split_sources
 
-    subroutine model_case_digests(model, units, roots, cases, files, contents, digests)
+    subroutine model_case_digests(model, units, roots, cases, files, contents, digests, &
+            by_use)
         !! Digest of the input closure of each case: the contents of every file
         !! whose change model_affected counts against the case (its declared
         !! inputs, its module-use and link closure sources, and the files that
@@ -1848,11 +1851,15 @@ contains
         !! order of files. A case without a known command target covers every
         !! relevant file. Equal digests mean that no change between the two
         !! file sets affects the case.
+        !! by_use leaves out the sources of linked targets that no `use` of the
+        !! case leads to. They count only through the linked programs, which
+        !! the caller has to compare then.
         type(project_model_t), intent(in) :: model
         type(model_unit_t), intent(in) :: units(:)
         type(string_t), intent(in) :: roots(:), cases(:)
         type(string_t), intent(in) :: files(:), contents(:)
         character(len=64), allocatable, intent(out) :: digests(:)
+        logical, intent(in), optional :: by_use
         type(affect_graph_t) :: g
         type(builder_t) :: b
         type(string_t), allocatable :: file_fields(:)
@@ -1865,6 +1872,7 @@ contains
         if (size(files) /= size(contents)) error stop 'model_case_digests: size mismatch'
         allocate(digests(size(cases)))
         call graph_build(g, model, units, roots)
+        if (present(by_use)) g%by_use = by_use
         allocate(kinds(size(files)), file_unit(size(files)), &
             file_source(size(files)), any_input(size(files)), covered(size(files)))
         any_input = .false.
@@ -2094,7 +2102,7 @@ contains
                 do p = 1, size(tg%sources)
                     r = index_lookup(g%unit_index, graph_relative(g%roots, tg%sources(p)%s))
                     if (r == 0) cycle
-                    if (q > n_case .and. .not. g%plain_unit(r)) cycle
+                    if (q > n_case .and. (g%by_use .or. .not. g%plain_unit(r))) cycle
                     ! A listed case that names its own sources reaches the
                     ! modules those use, not everything its executable's driver
                     ! uses; the executable's own files still count as reached
@@ -2170,7 +2178,7 @@ contains
             end if
             if (.not. g%plain_unit(unit_id)) return
         end if
-        if (source_id == 0) return
+        if (source_id == 0 .or. g%by_use) return
         o = g%owner_head(source_id)
         do while (o > 0)
             if (g%tstamp(g%owner_target(o)) == g%token) then
