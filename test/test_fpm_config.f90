@@ -27,7 +27,8 @@ program test_fpm_config
     call test_blas_metapackage()
     call test_source_metapackages()
     call test_system_metapackages()
-    call test_flags_with_equals_inline()
+    call test_flags_with_equals_inline('[build]')
+    call test_flags_with_equals_inline('[extra.fo]')
     call test_flags_multiline_array()
     call test_preprocess_macros()
     call test_features_and_profiles()
@@ -745,9 +746,10 @@ contains
         end do
     end function dev_dependency_tag
 
-    subroutine test_flags_with_equals_inline()
+    subroutine test_flags_with_equals_inline(table)
         !! Flags with '=' (e.g. -fsanitize=address) must be preserved verbatim
-        !! when written as a single-line TOML array in [build] flags.
+        !! when written as a single-line TOML array in [build] or [extra.fo] flags.
+        character(len=*), intent(in) :: table
         type(fpm_config_t) :: c
         integer :: ierr, u, ios
         character(len=256) :: dir
@@ -764,7 +766,7 @@ contains
         write (u, '(a)') 'name = "test"'
         write (u, '(a)') 'version = "0.1.0"'
         write (u, '(a)') ''
-        write (u, '(a)') '[build]'
+        write (u, '(a)') table
         write (u, '(a)') 'flags = ["-O0", "-fsanitize=address"]'
         close (u)
 

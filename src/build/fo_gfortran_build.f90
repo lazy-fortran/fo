@@ -3532,7 +3532,7 @@ contains
         end do
     end subroutine index_units
 
-    subroutine source_module_files(units, unit_of, filename, modules, submodules, &
+    subroutine source_module_files(units, unit_of, filename, modules, smods, &
             certain)
         !! Names of the .mod and .smod files the compiler writes for a source.
         !! The scan of the source has them. Without one the source is read.
@@ -3540,21 +3540,21 @@ contains
         type(str_map_t), intent(in) :: unit_of
         character(len=*), intent(in) :: filename
         character(len=MAX_NAME), allocatable, intent(out) :: modules(:)
-        character(len=2*MAX_NAME + 1), allocatable, intent(out) :: submodules(:)
+        character(len=2*MAX_NAME + 1), allocatable, intent(out) :: smods(:)
         logical, intent(out) :: certain
         integer(int64) :: i
 
         if (unit_of%get(trim(filename), i)) then
             call source_module_names(units(i), modules)
             if (units(i)%has_module_facts) then
-                submodules = units(i)%smods
+                smods = units(i)%smods
                 certain = units(i)%smods_certain
                 return
             end if
         else
             allocate (modules(0))
         end if
-        call source_smod_names(filename, submodules, certain)
+        call source_smod_names(filename, smods, certain)
     end subroutine source_module_files
 
     logical function stands_alone(units, unit_of, filename)

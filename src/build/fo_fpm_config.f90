@@ -886,7 +886,7 @@ contains
         case ('external-modules')
             call parse_external_modules(val, config)
         case ('flags')
-            call parse_flags(val, config)
+            call parse_flags('[build] flags', val, config)
         case default
             config%manifest_parse_error = 'unsupported [build] field: '//trim(key)
         end select
@@ -1448,13 +1448,13 @@ contains
         end do
     end subroutine parse_external_modules
 
-    subroutine parse_flags(val, config)
-        character(len=*), intent(in) :: val
+    subroutine parse_flags(field, val, config)
+        character(len=*), intent(in) :: field, val
         type(fpm_config_t), intent(inout) :: config
         type(fpm_string_t), allocatable :: flags(:)
         integer :: i
 
-        call manifest_strings('[build] flags', val, flags, config)
+        call manifest_strings(field, val, flags, config)
         do i = 1, size(flags)
             call push_config_flag(flags(i)%s, config)
         end do
@@ -1469,6 +1469,9 @@ contains
         character(len=64) :: str_val
 
         select case (trim(key))
+        case ('flags')
+            ! Released fpm rejects flags under [build] and skips this table.
+            call parse_flags('[extra.fo] flags', val, config)
         case ('test-timeout')
             config%test_timeout = positive_seconds(val, 'test-timeout')
         case ('slow-test-timeout')
@@ -3197,7 +3200,7 @@ contains
             select case (e%key)
             case ('flags', 'link-time-flags')
                 call split_flag_string(e%val, words)
-                if (len(words) > 2) call parse_flags(words, config)
+                if (len(words) > 2) call parse_flags('feature flags', words, config)
             case ('description')
             case ('c-flags', 'cxx-flags')
                 config%manifest_parse_error = 'feature '//e%feature//': '//e%key// &

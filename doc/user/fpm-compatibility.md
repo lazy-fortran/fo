@@ -9,7 +9,8 @@ with its own cache and output. Supported manifest features:
 - automatic and explicit `[[executable]]`, `[[test]]` and `[[example]]` target
   names
 - path, Git, registry and development dependencies
-- link libraries and compiler flags
+- link libraries and compiler flags. Flags for the sources of one package stand in
+  `[extra.fo] flags`, because released fpm rejects them under `[build]`
 - C preprocessor macros
 - Fortran source form, implicit typing and implicit external settings
 - the OpenMP metapackage
