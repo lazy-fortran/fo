@@ -48,11 +48,12 @@ contains
     end subroutine language_check
 
     elemental logical function is_urgent(advice)
-        !! Stops the short check too. Conditions that rely on the order of
-        !! evaluation do not, because our projects have many of them.
+        !! Stops the short check too. The other rules have many findings in our
+        !! projects, which are repaired first.
         type(message_t), intent(in) :: advice
 
-        is_urgent = advice%rule /= 'short-circuit'
+        is_urgent = advice%rule == 'unused-import' .or. &
+            advice%rule == 'cannot-fail'
     end function is_urgent
 
     subroutine language_check_document(root, file, text, messages, reason)
