@@ -13,6 +13,7 @@ module fo_fmt
     use fo_reserve, only: reserve
     implicit none
     private
+    public :: declares_generated_source
     public :: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
     public :: write_git_changed_source_list, fmt_check_lines, fmt_diff_lines
 

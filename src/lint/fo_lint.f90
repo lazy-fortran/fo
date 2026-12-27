@@ -5,7 +5,6 @@ module fo_lint
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_collect_files, &
         fs_collect_mod_dirs, fs_collect_git_checkouts
     use fo_process, only: process_run_argv_logged, argv_push, argv_push_split
-    use fo_lint_shortcircuit, only: shortcircuit_scan_file
     use fo_lint_testfail, only: testfail_scan_file
     use fo_fpm_config, only: fpm_config_t, fpm_config_init, fpm_config_parse
     use fo_compiler_flags, only: ARRAY_TEMPORARY_WARNING_FLAG
@@ -235,7 +234,6 @@ contains
                 call lint_file_compiler(trim(files(i)), options, mod_flags, cache, &
                     keys(i), local_w, local_n)
                 call lint_file_lengths(trim(files(i)), local_w, local_n)
-                call lint_file_shortcircuit(trim(files(i)), local_w, local_n)
                 if (is_test_source(dir, files(i), test_dir)) &
                     call lint_file_testfail(trim(files(i)), local_w, local_n)
                 !$omp critical (lint_merge)
@@ -409,23 +407,6 @@ contains
             warning_after = a%column > b%column
         end if
     end function warning_after
-
-    subroutine lint_file_shortcircuit(filepath, warnings, n_warnings)
-        !! Append short-circuit-evaluation hazards found by the textual detector.
-        character(len=*), intent(in) :: filepath
-        type(lint_warning_t), allocatable, intent(inout) :: warnings(:)
-        integer, intent(inout) :: n_warnings
-
-        integer, allocatable :: hit_line(:)
-        integer :: n_hits, k
-        character(len=512), allocatable :: hit_msg(:)
-
-        n_hits = 0
-        call shortcircuit_scan_file(filepath, hit_line, hit_msg, n_hits)
-        do k = 1, n_hits
-            call add_warning(warnings, n_warnings, filepath, hit_line(k), 0, hit_msg(k))
-        end do
-    end subroutine lint_file_shortcircuit
 
     subroutine lint_file_testfail(filepath, warnings, n_warnings)
         !! Append the finding for a test program with no failure path.

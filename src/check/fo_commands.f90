@@ -16,7 +16,7 @@ module fo_commands
         should_report_language
     use fo_check_output, only: check_result_compact_json, check_result_full_json
     use fo_language, only: language_check, message_t, message_text
-    use fo_unused_imports, only: fix_unused_imports, imported_name
+    use fo_unused_imports, only: fix_unused_imports, is_import
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_warning_t, lint_compiler, &
         lint_dedup_warnings, project_sources, lint_all_json, &
@@ -457,14 +457,14 @@ contains
         integer, intent(out) :: exitcode
 
         type(backend_t) :: b
-        type(message_t), allocatable :: imports(:)
+        type(message_t), allocatable :: advice(:)
         type(lint_warning_t), allocatable :: warnings(:)
         character(len=512), allocatable :: files(:), selected(:), dep_files(:)
         logical, allocatable :: wanted(:)
         character(len=:), allocatable :: root, deep_json, deep_error, candidate
         character(len=512) :: scratch
         type(builder_t) :: out
-        integer :: n_imports, n_warnings, i, j, n_files, n_selected
+        integer :: n_advice, n_imports, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining, deep_count, deep_status
         logical :: matched, run_safety, roots, show_inventory, is_strict, is_complete
         integer :: n_open, n_mistakes
@@ -540,9 +540,10 @@ contains
             call checked%push(trim(selected(i)))
         end do
         call language_check(root, checked, mistakes, is_complete, language_reason, &
-            imports)
+            advice)
         n_mistakes = size(mistakes)
-        n_imports = size(imports)
+        n_imports = count(is_import(advice))
+        n_advice = size(advice)
         deep_count = 0
         deep_status = 0
         deep_json = '[]'
@@ -598,16 +599,18 @@ contains
 
         if (json) then
             if (deep) then
-                text = lint_all_json(language_json(imports), n_imports, warnings, n_warnings, &
+                text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings, &
                     deep_json, deep_count, deep_error)
             else
-                text = lint_all_json(language_json(imports), n_imports, warnings, n_warnings)
+                text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings)
             end if
-            text = text(1:len(text) - 1)//',"language":'//language_json(mistakes)//'}'
+            text = text(1:len(text) - 1)//',"advice":'// &
+                language_json(pack(advice, .not. is_import(advice)))// &
+                ',"language":'//language_json(mistakes)//'}'
             if (run_safety) text = text(1:len(text) - 1)//',"safety":'// &
                 safety_json(safety_findings, n_safety)//'}'
             text = text//LF
-        else if (n_imports + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
+        else if (n_advice + n_warnings + n_mistakes + deep_count + n_safety == 0 .and. &
             deep_status == 0) then
             text = 'no issues found'//LF
             if (n_hidden > 0) tail = hidden_note(n_hidden)
@@ -616,11 +619,8 @@ contains
             do i = 1, n_mistakes
                 call out%add(message_text(mistakes(i)))
             end do
-            do i = 1, n_imports
-                write (scratch, '(2a,i0,a,i0,2a)') imports(i)%file, ':', &
-                    imports(i)%line, ':', imports(i)%column, ': unused import ', &
-                    imported_name(imports(i))
-                call add_line(out, trim(scratch))
+            do i = 1, n_advice
+                call out%add(message_text(advice(i)))
             end do
             do i = 1, n_warnings
                 write (scratch, '(a,a,i0,a,i0,a,a)') trim(warnings(i)%file), ':', &
@@ -636,8 +636,9 @@ contains
                 'hint: an intentionally unused dummy argument (e.g. an interface'// &
                 '-mandated callback parameter) can be silenced with'// &
                 ' `associate (unused => arg); end associate`')
-            write (scratch, '(i0,a,i0,a,i0,a)') n_mistakes, ' error(s), ', n_imports, &
-                ' unused import(s), ', n_warnings, ' compiler warning(s)'
+            write (scratch, '(4(i0,a))') n_mistakes, ' error(s), ', n_imports, &
+                ' unused import(s), ', n_advice - n_imports, ' other advice, ', &
+                n_warnings, ' warning(s)'
             call add_line(out, trim(scratch))
             if (deep) then
                 write (scratch, '(i0,a)') deep_count, ' deep diagnostic(s)'
@@ -663,7 +664,7 @@ contains
         if (len(safety_error) > 0) err_text = err_text//safety_error//LF
         if (deep_status > 1) then
             exitcode = 2
-        else if (n_imports + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
+        else if (n_advice + n_warnings + n_mistakes + n_safety_errors + n_open > 0 .or. &
             deep_status == 1) then
             exitcode = 1
         end if

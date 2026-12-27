@@ -2,6 +2,7 @@ module fo_language
     !! The rules of the language, which fortcheck checks: every mistake in one
     !! run, also those that gfortran lets pass. A file is checked together with
     !! the sources of the modules it uses.
+    use fo_fmt, only: declares_generated_source
     use fo_lint, only: collect_dependency_sources
     use fo_scan, only: scan_file_cached, scan_source, scan_unit_t
     use fo_source_files, only: source_files
@@ -31,8 +32,8 @@ contains
     subroutine language_check(root, files, messages, is_complete, reason, advice)
         !! `files`: with absolute paths, below the folder `root` of the project.
         !! Without `is_complete` there can be more mistakes. `reason`: why the
-        !! check was not possible, or empty. `advice`: imported names that
-        !! nothing needs.
+        !! check was not possible, or empty. `advice`: what is no mistake but
+        !! better changed, not for generated files.
         character(len=*), intent(in) :: root
         type(string_list_t), intent(in) :: files
         type(message_t), allocatable, intent(out) :: messages(:)
@@ -93,7 +94,11 @@ contains
         allocate (messages(0))
         if (.not. allocated(found)) return
         do i = 1, size(found)
-            if (files%has(found(i)%file)) messages = [messages, found(i)]
+            if (.not. files%has(found(i)%file)) cycle
+            if (found(i)%is_advice) then
+                if (declares_generated_source(found(i)%file)) cycle
+            end if
+            messages = [messages, found(i)]
         end do
         if (is_complete .or. size(messages) > 0 .or. size(found) == 0) return
         reason = 'stopped by errors in other files, such as '//message_text(found(1))
