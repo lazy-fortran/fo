@@ -831,7 +831,7 @@ contains
                         build_only=.true.)
                 else
                     call backend_build(b, exitcode, flags=all_flags, log_file=build_log, &
-                        with_tests=.not. exec_target_is_app(b, parsed%target), &
+                        with_tests= .not. exec_target_is_app(b, parsed%target), &
                         configured=uses_model)
                 end if
                 if (exitcode /= 0) then
@@ -1650,7 +1650,7 @@ contains
                 ! Executables that list their cases are selected, cached and run
                 ! as cases; --list shows the cases of the executables already built.
                 call project_list_expand(b, all_flags, request, model, selection, &
-                    ierr, message, build=.not. list_mode .and. .not. no_build, &
+                    ierr, message, build= .not. list_mode .and. .not. no_build, &
                     built=run_built)
                 if (ierr /= 0) then
                     write (error_unit, '(a)') 'fo: '//message

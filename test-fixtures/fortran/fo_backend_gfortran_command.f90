@@ -28,7 +28,7 @@ program fo_backend_gfortran_command
 
     character(len=4096) :: executable, real_compiler, marker, argument
     character(len=32) :: depth
-    character(kind=c_char), allocatable, target :: argument_bytes(:,:)
+    character(kind=c_char), allocatable, target :: argument_bytes(:, :)
     type(c_ptr), allocatable :: arguments(:)
     integer :: argument_count, argument_length, i, j, marker_status, status
     integer :: marker_unit

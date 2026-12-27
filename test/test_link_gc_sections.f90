@@ -50,7 +50,7 @@ contains
             'asan build does not split sections')
         call check(len_trim(d%gc_sections_link_flag('-fsanitize=address')) == 0, &
             'asan build does not collect sections')
-        call check(len_trim(d%gc_sections_link_flag(&
+        call check(len_trim(d%gc_sections_link_flag( &
             '-g -O0 -fcheck=all -fbacktrace -fsanitize=address,undefined')) == 0, &
             'full asan profile collects nothing')
     end subroutine test_sanitizer_keeps_everything

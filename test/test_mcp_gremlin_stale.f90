@@ -84,7 +84,7 @@ program test_mcp_gremlin_stale
     call mcp_session_request(server, 'initialize', &
         '{"protocolVersion":"2025-11-25","capabilities":{},'// &
         '"clientInfo":{"name":"fo-stale-native-test","version":"1"}}', response)
-    call assert_true(len(json_string_value(json_member(&
+    call assert_true(len(json_string_value(json_member( &
         json_member(response, 'result'), 'protocolVersion'))) > 0, &
         'unsupported MCP peer initializes before CLI owner starts')
     call mcp_session_notify(server, 'notifications/initialized')

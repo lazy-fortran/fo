@@ -5,7 +5,7 @@ module fo_fmt
     use fo_build_backend, only: backend_t, detect_backend, BACKEND_NONE
     use fo_cache, only: cache_store_root, HASH_LEN
     use fortstd_hash, only: sha256_file
-    use fo_format, only: format_file_with_indent
+    use fo_format, only: format_file
     use fo_lint, only: skip_generated_source
     use fo_process, only: process_run_argv_logged, argv_push
     use fortstd_string, only: to_lower
@@ -239,10 +239,9 @@ contains
         call make_tmpfile('fo_fmt_check', tmpf)
         call fs_append_file(trim(fpath), trim(tmpf))
         if (len_trim(config_file) == 0) then
-            ! Without a project setting a changed line follows the indentation
-            ! width of its own file; any other width rewrites every nested line.
-            call format_file_with_indent(trim(tmpf), status, &
-                file_indent_width(trim(fpath)))
+            ! A changed line is never broken: its parts would have no line to
+            ! replace.
+            call format_file(trim(tmpf), status, line_length=0)
         else
             call format_project_file(config_file, trim(tmpf), status)
         end if
@@ -512,46 +511,6 @@ contains
         n = n + 1
         lines(n)%s = text
     end subroutine push_line
-
-    integer function file_indent_width(path) result(width)
-        !! Smallest leading indentation (1 to 4) of code lines, skipping
-        !! comments, directives and continuation lines, that at least a tenth
-        !! as many lines use as the most common one, so a few odd lines do not
-        !! set it; 4 when nothing is indented.
-        character(len=*), intent(in) :: path
-
-        character(len=:), allocatable :: text, line
-        integer :: ierr, pos, eol, lead, last
-        integer :: uses(4)
-        logical :: continued
-
-        width = 4
-        call read_text_file_alloc(path, text, ierr)
-        if (ierr /= 0) return
-        uses = 0
-        continued = .false.
-        pos = 1
-        do while (pos <= len(text))
-            eol = index(text(pos:), achar(10))
-            if (eol == 0) then
-                line = text(pos:)
-                pos = len(text) + 1
-            else
-                line = text(pos:pos + eol - 2)
-                pos = pos + eol
-            end if
-            last = len_trim(line)
-            if (last == 0) cycle
-            lead = verify(line, ' ') - 1
-            if (lead > 0 .and. .not. continued .and. &
-                index('!#&'//achar(9), line(lead + 1:lead + 1)) == 0) then
-                if (lead <= 4) uses(lead) = uses(lead) + 1
-            end if
-            if (line(lead + 1:lead + 1) /= '!') continued = line(last:last) == '&'
-        end do
-        if (maxval(uses) == 0) return
-        width = findloc(10*uses >= maxval(uses), .true., dim=1)
-    end function file_indent_width
 
     subroutine fmt_diff_lines(text, old_side, lines)
         !! Lines of one side of a zero-context unified diff that the diff touches.
@@ -949,7 +908,7 @@ contains
             if (exitcode == 0) return
         end if
         call fprettify_indent_width(config_file, indent_width)
-        call format_file_with_indent(filepath, exitcode, indent_width)
+        call format_file(filepath, exitcode, indent_width)
     end subroutine format_project_file
 
     logical function use_fprettify(config_file)
@@ -998,7 +957,7 @@ contains
         character(len=512) :: line, key, value
         integer :: u, ios, eq, parsed
 
-        indent_width = 4
+        indent_width = 0
         if (len_trim(config_file) == 0) return
 
         open (newunit=u, file=trim(config_file), status='old', iostat=ios)
@@ -1043,7 +1002,7 @@ contains
         if (use_fprettify(config_file)) then
             write (out_u, '(a)') 'fo-fmt-fprettify-v1'
         else
-            write (out_u, '(a)') 'fo-fmt-native-v2'
+            write (out_u, '(a)') 'fo-fmt-native-v3'
         end if
         if (len_trim(config_file) > 0) then
             call sha256_file(trim(config_file), file_hash, ierr)

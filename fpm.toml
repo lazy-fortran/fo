@@ -20,7 +20,8 @@ fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "dde042af
 fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "7b0533e8b5d49755f487901f9d2da31a5e39d264" }
 fortcache = { git = "https://github.com/lazy-fortran/fortcache.git", rev = "8fb6a909a6f14f3d5f2185c29bbf94a01b8e36f4" }
 # Explicit arena defaults support the full Flang bootstrap.
-fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "06d029e2a52504579fb92d8eb8ef481d8ce8b1ac" }
+fortfront_old = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "269d6e83094f7a9c2a10c63ce904e6a99c435b08" }
+fortfmt = { git = "https://github.com/lazy-fortran/fortfmt.git", rev = "0c538b232ac81c168d03f3e43581af79f0d2080d" }
 openmp = "*"
 
 [dev-dependencies]

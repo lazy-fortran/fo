@@ -235,7 +235,8 @@ contains
         character(:), allocatable :: source
         source = 'program test_obsolete'//new_line('a')// &
             'use, intrinsic :: iso_c_binding, only: c_int'//new_line('a')//'implicit none'//new_line('a')// &
-            'interface'//new_line('a')//'integer(c_int) function c_getpid() bind(C,name="'//gremlin_pid_binding()//'")'//new_line('a')// &
+            'interface'//new_line('a')//'integer(c_int) function c_getpid() bind(C,name="'//gremlin_pid_binding()//'")'// &
+            new_line('a')// &
             'import :: c_int'//new_line('a')//'end function c_getpid'//new_line('a')//'end interface'//new_line('a')// &
             'integer :: unit, gate_unit'//new_line('a')//'character :: token'//new_line('a')// &
             'character(len=32) :: value'//new_line('a')// &

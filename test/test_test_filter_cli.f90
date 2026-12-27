@@ -209,7 +209,8 @@ contains
         character(len=16) :: hash_part
         character(:), allocatable :: full, joined
         character(len=2048) :: parts(6)
-        character(len=16) :: names(5) = [character(len=16) :: 'test_base;', 'test_free;', 'test_lay_slow;', 'test_mid;', 'test_top;']
+        character(len=16) :: names(5) = [character(len=16) :: 'test_base;', 'test_free;', 'test_lay_slow;', 'test_mid;', &
+            'test_top;']
         integer :: k, n
         type(process_result_t) :: result
 

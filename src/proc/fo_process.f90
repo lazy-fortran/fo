@@ -255,7 +255,7 @@ contains
         call tiered_flush()
         flush (output_unit)
         flush (error_unit)
-        stop code, quiet=.true.
+        stop code, quiet = .true.
     end subroutine process_exit
 
     subroutine process_write_stderr(s)

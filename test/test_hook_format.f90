@@ -51,7 +51,7 @@ program test_hook_format
     call assert_process_ok(result, 'fmt --changed formats the changed line')
     call assert_equal_string(read_text(project//'/src/legacy.f90'), &
         'module legacy_mod'//nl//'implicit none'//nl// &
-        'integer,parameter::answer=43'//nl//'end module legacy_mod'//nl, &
+        'integer, parameter :: answer = 43'//nl//'end module legacy_mod'//nl, &
         'fmt --changed rewrites only the changed line')
     call git([character(len=64) :: 'add', 'src/legacy.f90'])
     call hook()
