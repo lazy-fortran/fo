@@ -29,7 +29,8 @@ contains
         if (arguments%items(1)%s == WORK) call run_worker(2)
     end subroutine language_work
 
-    subroutine language_check(root, files, messages, is_complete, reason, advice)
+    subroutine language_check(root, files, messages, is_complete, reason, advice, &
+            is_strict)
         !! `files`: with absolute paths, below the folder `root` of the project.
         !! Without `is_complete` there can be more mistakes. `reason`: why the
         !! check was not possible, or empty. `advice`: what is no mistake but
@@ -40,9 +41,13 @@ contains
         logical, intent(out) :: is_complete
         character(len=:), allocatable, intent(out) :: reason
         type(message_t), allocatable, intent(out), optional :: advice(:)
+        !! Advice about every place that is not proven to be right too.
+        logical, intent(in), optional :: is_strict
         type(message_t), allocatable :: all(:)
+        type(check_options_t) :: options
 
-        call check(root, files, check_options_t(), all, is_complete, reason)
+        if (present(is_strict)) options%is_strict = is_strict
+        call check(root, files, options, all, is_complete, reason)
         messages = pack(all, .not. all%is_advice)
         if (present(advice)) advice = pack(all, all%is_advice)
     end subroutine language_check
@@ -53,7 +58,8 @@ contains
         type(message_t), intent(in) :: advice
 
         is_urgent = advice%rule == 'unused-import' .or. &
-            advice%rule == 'cannot-fail'
+            advice%rule == 'cannot-fail' .or. advice%rule == 'data-race' .or. &
+            advice%rule == 'dangling-pointer'
     end function is_urgent
 
     subroutine language_check_document(root, file, text, messages, reason)

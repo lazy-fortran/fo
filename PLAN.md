@@ -22,20 +22,11 @@ session runs with.
 Each step passes the affected tests on Linux and macOS, and an unchanged `fo test` does not become slower
 ([plan](https://github.com/lazy-fortran/fortstd/blob/main/PLAN.md#d5-system-interface)).
 
-## Safe Fortran profile (2026-12-20)
+## Safe Fortran
 
-`fo lint` checks the safe-Fortran profile by default (#443): FortFront's safety
-analysis runs over the project in module dependency order with cached module
-summaries, definite findings fail the run, and `--unsafe-inventory` counts
-`!$fo unsafe(kind): reason` markers and unmarked sites. Everything works while
-gfortran, flang or ifx build the code; FFC is not required. Next: the check that
-flags weakened contracts, new unsafe markers and looser tolerances for human
-sign-off (#444), and enforcement of the FFI convention (#445). Guarantees and
-measurements: FortFront's
-[safety analysis note](https://github.com/lazy-fortran/fortfront/blob/main/docs/architecture/SAFETY_ANALYSIS.md).
-
-Goal: at the strict level the guarantees of safe Rust plus proven contracts, in standard Fortran. Order, first users and the
-evidence needed before the comparison is made public stand in #479. `fo lint --strict` is its first step.
+`fo lint` runs [fortcheck](https://github.com/lazy-fortran/fortcheck), whose
+[plan](https://github.com/lazy-fortran/fortcheck/blob/main/PLAN.md) has the order of the rules. Goal: at the strict level the guarantees of
+safe Rust plus proven contracts, in standard Fortran. The first users and the evidence needed before a comparison is published stand in #479.
 
 ## Concurrent immutable blob reuse
 

@@ -269,7 +269,6 @@ contains
         type(string_list_t) :: arguments
 
         call list_add(arguments, 'lint')
-        call list_add(arguments, '--no-safety')
         if (argument /= ' ') call list_add(arguments, argument)
         call run_fo(driver, arguments, project, cache, result)
     end subroutine lint

@@ -1,0 +1,147 @@
+program test_lint_strict_cli
+    !! `fo lint` follows memory, contracts and parallel loops across modules and
+    !! dependencies. `fo lint --strict` fails on every place that is neither
+    !! proven nor marked unsafe.
+    use fo_test_harness, only: string_list_t, process_result_t, list_add
+    use fo_test_harness, only: make_scratch, make_directory, join_path, write_text
+    use fo_test_harness, only: assert_equal_integer, assert_contains, &
+        assert_not_contains, finish_assertions
+    use fo_test_cli, only: resolve_driver, run_fo
+    implicit none
+
+    character(len=1), parameter :: nl = new_line('a')
+    character(:), allocatable :: driver, scratch, project, cache
+    type(process_result_t) :: result
+
+    call resolve_driver(driver)
+    call make_scratch('fo-lint-strict-cli', scratch)
+    cache = join_path(scratch, 'cache')
+    call test_across_modules()
+    call test_dependency()
+    call test_strict()
+    call finish_assertions()
+
+contains
+
+    subroutine test_across_modules()
+        call open_project('modules')
+        call write_text(join_path(project, 'src/solver.f90'), &
+            'module solver'//nl// &
+            '    implicit none'//nl// &
+            '    real, allocatable :: work(:)'//nl// &
+            'contains'//nl// &
+            '    subroutine solve(m, lda)'//nl// &
+            '        integer, intent(in) :: m, lda'//nl// &
+            '        !$fo require(lda >= max(1, m))'//nl// &
+            '        print *, m, lda'//nl// &
+            '    end subroutine solve'//nl// &
+            'end module solver'//nl)
+        call write_text(join_path(project, 'app/main.f90'), &
+            'program main'//nl// &
+            '    use solver, only: solve, work'//nl// &
+            '    implicit none'//nl// &
+            '    integer :: n'//nl// &
+            '    read (*, *) n'//nl// &
+            '    work(1) = 1.0'//nl// &
+            '    call solve(4, 0)'//nl// &
+            '    call solve(n, n)'//nl// &
+            'end program main'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, 'app/main.f90:6:5: error: not allocated here', &
+            'array of a module that nothing has allocated')
+        call assert_contains(result%stdout, 'app/main.f90:7:', 'violated precondition')
+        call assert_not_contains(result%stdout, 'app/main.f90:8:', &
+            'a call that can be right')
+        call assert_equal_integer(result%exit_code, 1, 'a mistake fails')
+    end subroutine test_across_modules
+
+    subroutine test_dependency()
+        !! The procedure in a fetched dependency decides whether the loop is
+        !! right. Mistakes there are not the project's.
+        call open_project('dependency')
+        call make_directory(join_path(project, 'build/dependencies/numlib/src'))
+        call write_text(join_path(project, 'build/dependencies/numlib/.git'), &
+            'gitdir: elsewhere'//nl)
+        call write_text(join_path(project, 'build/dependencies/numlib/src/numlib.f90'), &
+            'module numlib'//nl// &
+            '    implicit none'//nl// &
+            'contains'//nl// &
+            '    subroutine add(x, total)'//nl// &
+            '        real, intent(in) :: x'//nl// &
+            '        real, intent(inout) :: total'//nl// &
+            '        total = total + x'//nl// &
+            '    end subroutine add'//nl// &
+            '    subroutine unused()'//nl// &
+            '        real :: z'//nl// &
+            '        print *, z'//nl// &
+            '    end subroutine unused'//nl// &
+            'end module numlib'//nl)
+        call write_text(join_path(project, 'app/main.f90'), &
+            'program main'//nl// &
+            '    use numlib, only: add'//nl// &
+            '    implicit none'//nl// &
+            '    real :: x(8), total, part(8)'//nl// &
+            '    integer :: i'//nl// &
+            '    x = 1.0'//nl// &
+            '    total = 0.0'//nl// &
+            '    part = 0.0'//nl// &
+            '    !$omp parallel do'//nl// &
+            '    do i = 1, 8'//nl// &
+            '        call add(x(i), total)'//nl// &
+            '        call add(x(i), part(i))'//nl// &
+            '    end do'//nl// &
+            '    !$omp end parallel do'//nl// &
+            '    print *, total, part'//nl// &
+            'end program main'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, 'app/main.f90:11:24: advice: all threads write', &
+            'race in a procedure of a dependency')
+        call assert_not_contains(result%stdout, 'app/main.f90:12:', 'elements of their own')
+        call assert_not_contains(result%stdout, 'numlib.f90', 'mistakes in dependencies')
+    end subroutine test_dependency
+
+    subroutine test_strict()
+        !! One procedure at a time decides.
+        call open_project('strict')
+        call strict_case('k = 1'//nl//'if (n > 3) k = 2'//nl//'print *, k', 0, 'proven')
+        call strict_case('if (n > 3) k = 2'//nl//'print *, k', 1, 'possible')
+        call strict_case('k = 1'//nl//'if (n > 3) goto 10'//nl//'k = 2'//nl// &
+            '10 print *, k', 1, 'goto')
+        call strict_case('integer, pointer :: p'//nl//'k = n'//nl//'allocate (p)'//nl// &
+            'p = k'//nl//'print *, p'//nl//'deallocate (p)', 1, 'pointer without marker')
+        call strict_case('!$fo unsafe(pointer): owned and freed here'//nl// &
+            'integer, pointer :: p'//nl//'k = n'//nl//'allocate (p)'//nl//'p = k'//nl// &
+            'print *, p'//nl//'deallocate (p)', 0, 'pointer with marker')
+    end subroutine test_strict
+
+    subroutine strict_case(body, status, what)
+        character(len=*), intent(in) :: body, what
+        integer, intent(in) :: status
+
+        call write_text(join_path(project, 'src/m.f90'), 'module m'//nl//'implicit none'//nl// &
+            'contains'//nl//'subroutine s(n)'//nl//'integer, intent(in) :: n'//nl// &
+            'integer :: k'//nl//body//nl//'end subroutine s'//nl//'end module m'//nl)
+        call lint('--strict')
+        call assert_equal_integer(result%exit_code, status, '--strict: '//what)
+        call assert_not_contains(result%stdout, '[-W', 'only the analysis decides: '//what)
+    end subroutine strict_case
+
+    subroutine open_project(name)
+        character(len=*), intent(in) :: name
+
+        project = join_path(scratch, name)
+        call make_directory(join_path(project, 'src'))
+        call make_directory(join_path(project, 'app'))
+        call write_text(join_path(project, 'fpm.toml'), 'name = "'//name//'"'//nl)
+    end subroutine open_project
+
+    subroutine lint(option)
+        character(len=*), intent(in) :: option
+        type(string_list_t) :: arguments
+
+        call list_add(arguments, 'lint')
+        if (option /= ' ') call list_add(arguments, option)
+        call run_fo(driver, arguments, project, cache, result)
+    end subroutine lint
+
+end program test_lint_strict_cli
