@@ -267,6 +267,9 @@ module fo_project_model
         integer, allocatable :: owner_head(:), owner_next(:), owner_target(:)
         integer, allocatable :: tstamp(:), ustamp(:), queue(:)
         logical, allocatable :: plain_unit(:)
+        !! Units that provide what unit u uses: used(use_head(u):use_head(u + 1) - 1),
+        !! and units of the sources of target t: source_unit(source_head(t) + k).
+        integer, allocatable :: use_head(:), used(:), source_head(:), source_unit(:)
         !! Only what the sources of the case use, not what may be linked beside.
         logical :: by_use = .false.
         integer :: nu = 0, n_modules = 0, n_providers = 0
@@ -2032,6 +2035,35 @@ contains
                 g%owner_head(s) = g%n_owners
             end do
         end do
+        allocate (g%use_head(nu + 1), g%used(max(16, nu)))
+        g%use_head(1) = 1
+        do u = 1, nu
+            s = g%use_head(u)
+            do k = 1, size(units(u)%uses)
+                m = index_lookup(g%module_index, to_lower(units(u)%uses(k)%s))
+                if (m == 0) cycle
+                t = g%module_head(m)
+                do while (t > 0)
+                    call grow_ints(g%used, s)
+                    g%used(s) = g%provider_unit(t)
+                    s = s + 1
+                    t = g%provider_next(t)
+                end do
+            end do
+            g%use_head(u + 1) = s
+        end do
+        allocate (g%source_head(model%n_targets), g%source_unit(max(16, nu)))
+        s = 0
+        do t = 1, model%n_targets
+            g%source_head(t) = s
+            if (.not. allocated(model%targets(t)%sources)) cycle
+            do k = 1, size(model%targets(t)%sources)
+                s = s + 1
+                call grow_ints(g%source_unit, s)
+                g%source_unit(s) = index_lookup(g%unit_index, &
+                    graph_relative(roots, model%targets(t)%sources(k)%s))
+            end do
+        end do
         allocate(g%tstamp(model%n_targets), g%ustamp(nu), g%queue(max(16, nu)))
         g%tstamp = 0
         g%ustamp = 0
@@ -2100,7 +2132,7 @@ contains
             associate (tg => model%targets(g%queue(q)))
                 if (.not. allocated(tg%sources)) cycle
                 do p = 1, size(tg%sources)
-                    r = index_lookup(g%unit_index, graph_relative(g%roots, tg%sources(p)%s))
+                    r = g%source_unit(g%source_head(g%queue(q)) + p)
                     if (r == 0) cycle
                     if (q > n_case .and. (g%by_use .or. .not. g%plain_unit(r))) cycle
                     ! A listed case that names its own sources reaches the
@@ -2132,19 +2164,12 @@ contains
         do while (head <= tail)
             u = g%queue(head)
             head = head + 1
-            do q = 1, size(units(u)%uses)
-                m = index_lookup(g%module_index, to_lower(units(u)%uses(q)%s))
-                if (m == 0) cycle
-                e = g%module_head(m)
-                do while (e > 0)
-                    r = g%provider_unit(e)
-                    if (g%ustamp(r) /= g%token) then
-                        g%ustamp(r) = g%token
-                        tail = tail + 1
-                        g%queue(tail) = r
-                    end if
-                    e = g%provider_next(e)
-                end do
+            do q = g%use_head(u), g%use_head(u + 1) - 1
+                r = g%used(q)
+                if (g%ustamp(r) == g%token) cycle
+                g%ustamp(r) = g%token
+                tail = tail + 1
+                g%queue(tail) = r
             end do
         end do
 

@@ -3,7 +3,7 @@ module fo_compdb
     !! only when it changed, so an unchanged build neither spends time on it
     !! nor touches the file that editors watch.
     use fo_process, only: argv_push, argv_push_split, argv_push_split_nl
-    use fortstd_string, only: string_t
+    use fortstd_string, only: string_t, builder_t
     implicit none
     private
 
@@ -21,9 +21,10 @@ contains
         character(len=*), intent(in), optional :: source_flags(:)
 
         integer :: i, n_args
-        character(len=:), allocatable :: packed, doc
+        character(len=:), allocatable :: packed
+        type(builder_t) :: doc
 
-        doc = '['//new_line('a')
+        call doc%add('['//new_line('a'))
         do i = 1, n_sources
             n_args = 0
             if (allocated(packed)) deallocate (packed)
@@ -39,10 +40,10 @@ contains
             call argv_push(packed, n_args, '-o')
             call argv_push(packed, n_args, trim(objects(i)))
             call argv_push(packed, n_args, trim(sources(i)))
-            doc = doc//entry(trim(project_dir), trim(sources(i)), packed, i < n_sources)
+            call doc%add(entry(trim(project_dir), trim(sources(i)), packed, i < n_sources))
         end do
-        doc = doc//']'//new_line('a')
-        call write_if_changed(output_path, doc)
+        call doc%add(']'//new_line('a'))
+        call write_if_changed(output_path, doc%str())
     end subroutine compdb_write
 
     subroutine compdb_write_commands(output_path, directory, files, commands)
@@ -51,17 +52,18 @@ contains
         character(len=*), intent(in) :: output_path, directory
         type(string_t), intent(in) :: files(:), commands(:)
         integer :: i, n_args
-        character(len=:), allocatable :: packed, doc
+        character(len=:), allocatable :: packed
+        type(builder_t) :: doc
 
-        doc = '['//new_line('a')
+        call doc%add('['//new_line('a'))
         do i = 1, size(files)
             n_args = 0
             if (allocated(packed)) deallocate (packed)
             call argv_push_split_nl(packed, n_args, commands(i)%s)
-            doc = doc//entry(directory, files(i)%s, packed, i < size(files))
+            call doc%add(entry(directory, files(i)%s, packed, i < size(files)))
         end do
-        doc = doc//']'//new_line('a')
-        call write_if_changed(output_path, doc)
+        call doc%add(']'//new_line('a'))
+        call write_if_changed(output_path, doc%str())
     end subroutine compdb_write_commands
 
     function entry(directory, file, packed, more) result(text)

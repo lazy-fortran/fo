@@ -1,17 +1,18 @@
 module fo_scan
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
-    use fo_util, only: make_tmpfile, delete_tmpfile
+    use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
     use fo_source_files, only: source_files
     use fo_process, only: process_run_argv_logged, argv_push, &
         process_self_executable
     use fo_scan_types, only: scan_unit_t, MAX_NAME, MAX_PATH, MAX_DEPS
     use fo_scan_lines, only: line_scan_t, scan_source_lines
-    use fo_scan_cache, only: scan_cache_load, scan_cache_load_trusted, &
-        scan_cache_save
+    use fo_scan_cache, only: scan_cache_load, scan_cache_known, scan_cache_load_trusted, &
+        scan_cache_save, scan_recall
     use fortfront_compiler, only: compiler_frontend_options_t, &
         compiler_frontend_result_t, compile_frontend_from_file, &
         query_program_units, query_program_unit, query_use_statements, &
         program_unit_query_t, use_statement_query_t, INPUT_MODE_STANDARD
+    use fortcache_includes, only: include_closure_t, include_closure
     use fortstd_hash, only: sha256_file, fnv1a_string
     use fo_stat_memo, only: memo_hash_file
     use fortstd_string, only: to_lower, string_list_t, string_t
@@ -22,7 +23,8 @@ module fo_scan
         scan_file_preprocessed, scan_file_cached, &
         scan_dir_cached
     public :: scan_shard_main, prefetch_scan_cache, prefetch_scan_dirs
-    public :: is_slow_test, source_defines_module, scan_provides_name
+    public :: is_slow_test, source_defines_module, source_smod_names, &
+        scan_provides_name
     public :: MAX_NAME, MAX_PATH, scan_file_parse_count
     public :: scan_file_lines, scan_file_ast
 
@@ -83,6 +85,170 @@ contains
         end do
         close (funit)
     end function source_defines_module
+
+    subroutine read_module_facts(filename, unit_info)
+        !! What a build asks of every source: does it define a module, and which
+        !! .smod files does the compiler write for it.
+        character(len=*), intent(in) :: filename
+        type(scan_unit_t), intent(inout) :: unit_info
+        type(include_closure_t) :: closure
+
+        call include_closure(filename, '', [' '], [' '], .false., closure)
+        unit_info%stands_alone = len_trim(closure%digest) == 0 .and. &
+            .not. (closure%unresolved .or. closure%time_macros .or. closure%differs)
+        unit_info%defines_module = source_defines_module(filename)
+        call source_smod_names(filename, unit_info%smods, unit_info%smods_certain)
+        unit_info%has_module_facts = .true.
+    end subroutine read_module_facts
+
+    subroutine source_smod_names(path, names, cacheable)
+        character(len=*), intent(in) :: path
+        character(len=2 * MAX_NAME + 1), allocatable, intent(out) :: names(:)
+        logical, intent(out) :: cacheable
+        character(len=512) :: line, lower, ancestor
+        character(len=2 * MAX_NAME + 1) :: current_module, child, swap
+        character(len=:), allocatable :: text, folded
+        integer :: ios, open_pos, close_pos, colon_pos, comment_pos
+        integer :: n_modules, n_submodules, i, j, at, hit, line_start, line_end
+
+        allocate (names(0))
+        current_module = ''
+        cacheable = .true.
+        n_modules = 0
+        n_submodules = 0
+        call read_text_file_alloc(trim(path), text, ios)
+        if (ios /= 0) then
+            cacheable = .false.
+            return
+        end if
+        ! Every source is read on each build, and most lines name no module:
+        ! jump from one line containing `module` to the next.
+        folded = text
+        call lowercase_inplace(folded)
+        at = 1
+        do while (at <= len(text))
+            hit = index(folded(at:), 'module')
+            if (hit == 0) exit
+            hit = at + hit - 1
+            line_start = index(text(:hit), achar(10), back=.true.) + 1
+            line_end = index(text(hit:), achar(10))
+            if (line_end == 0) then
+                line_end = len(text)
+            else
+                line_end = hit + line_end - 2
+            end if
+            at = line_end + 2
+            if (line_end >= line_start) then
+                if (text(line_end:line_end) == achar(13)) line_end = line_end - 1
+            end if
+            ! A formatted read keeps the first 512 characters of a line.
+            line = text(line_start:line_end)
+            lower = adjustl(line)
+            call lowercase_inplace(lower)
+            comment_pos = index(lower, '!')
+            if (comment_pos > 0) lower(comment_pos:) = ''
+            if (index(lower(:max(1, len_trim(lower))), 'module') == 0) cycle
+            if (starts_with_submodule(lower)) then
+                n_submodules = n_submodules + 1
+                open_pos = index(lower, '(')
+                close_pos = index(lower, ')')
+                if (close_pos <= open_pos + 1) then
+                    cacheable = .false.
+                    exit
+                end if
+                ancestor = adjustl(lower(open_pos + 1:close_pos - 1))
+                colon_pos = index(ancestor, ':')
+                if (colon_pos > 0) ancestor = ancestor(:colon_pos - 1)
+                read (lower(close_pos + 1:), *, iostat=ios) child
+                if (ios /= 0) then
+                    cacheable = .false.
+                    exit
+                end if
+                call append_smod_name(names, trim(ancestor)//'@'//trim(child))
+                current_module = ''
+                cycle
+            end if
+            ! A continuation line may start with an identifier such as
+            ! `submodule_node`; only the keyword makes the scan unsure.
+            if (index(lower, 'submodule') == 1 .and. &
+                verify(lower(10:10), 'abcdefghijklmnopqrstuvwxyz0123456789_') /= 0) &
+                cacheable = .false.
+            if (index(lower, 'end module') == 1 .or. &
+                index(lower, 'endmodule') == 1) current_module = ''
+            if (index(lower, 'module ') == 1 .and. &
+                index(lower, ' function ') == 0 .and. &
+                index(lower, ' subroutine ') == 0 .and. &
+                index(lower, ' procedure ') == 0) then
+                read (lower(8:), *, iostat=ios) current_module
+                if (ios /= 0) cacheable = .false.
+                n_modules = n_modules + 1
+                cycle
+            end if
+            ! A separate module procedure interface (`module subroutine`,
+            ! `module function`) makes the compiler write the module's .smod;
+            ! `module procedure` in a module is a generic interface entry.
+            if (index(' '//trim(lower), ' module ') > 0 .and. &
+                index(lower, 'end ') /= 1 .and. &
+                (index(lower, ' subroutine ') > 0 .or. &
+                index(lower, ' function ') > 0)) then
+                if (len_trim(current_module) > 0) &
+                    call append_smod_name(names, current_module)
+            end if
+        end do
+        if (n_submodules > 1) cacheable = .false.
+        if (n_submodules > 0 .and. n_modules > 0) cacheable = .false.
+        do i = 2, size(names)
+            j = i
+            do while (j > 1)
+                if (names(j) >= names(j - 1)) exit
+                swap = names(j - 1)
+                names(j - 1) = names(j)
+                names(j) = swap
+                j = j - 1
+            end do
+        end do
+    end subroutine source_smod_names
+
+    subroutine append_smod_name(names, name)
+        character(len=2 * MAX_NAME + 1), allocatable, intent(inout) :: names(:)
+        character(len=*), intent(in) :: name
+        character(len=2 * MAX_NAME + 1), allocatable :: grown(:)
+        integer :: n
+
+        if (any(names == name)) return
+        n = size(names)
+        allocate (grown(n + 1))
+        grown(:n) = names
+        grown(n + 1) = name
+        call move_alloc(grown, names)
+    end subroutine append_smod_name
+
+    subroutine lowercase_inplace(text)
+        character(len=*), intent(inout) :: text
+
+        integer :: i
+
+        do i = 1, len_trim(text)
+            if (text(i:i) >= 'A' .and. text(i:i) <= 'Z') then
+                text(i:i) = achar(iachar(text(i:i)) + 32)
+            end if
+        end do
+    end subroutine lowercase_inplace
+
+    logical function starts_with_submodule(text) result(matches)
+        character(len=*), intent(in) :: text
+
+        integer :: open_pos
+
+        matches = .false.
+        if (index(text, 'submodule') /= 1) return
+        open_pos = index(text, '(')
+        if (open_pos == 0) return
+        if (open_pos > 10) then
+            if (len_trim(text(10:open_pos - 1)) > 0) return
+        end if
+        matches = .true.
+    end function starts_with_submodule
 
     subroutine scan_file(filename, unit_info, ierr, allow_regex_fallback, &
             diagnostic)
@@ -208,6 +374,13 @@ contains
         integer :: status, dot
 
         if (present(diagnostic)) diagnostic = ''
+        if (.not. present(allow_regex_fallback)) then
+            call scan_recall(filename, unit_info, hit)
+            if (hit .and. .not. unit_info%recovered) then
+                ierr = 0
+                return
+            end if
+        end if
         call content_scan_key(filename, allow_regex_fallback, digest, key)
         if (len(key) > 0) then
             if (failed_scan_cached(key, .false.)) then
@@ -224,6 +397,7 @@ contains
             end if
         end if
         call scan_file(filename, unit_info, ierr, allow_regex_fallback, diagnostic)
+        if (ierr == 0) call read_module_facts(filename, unit_info)
         if (len(key) > 0) then
             call sha256_file(filename, after, status)
             if (status == 0 .and. after == digest) then
@@ -670,6 +844,7 @@ contains
         character(len=512) :: diagnostic
         type(string_list_t) :: files
         integer :: sub_ierr, n_files, i
+        logical, allocatable :: known(:)
         logical :: cache_hit
 
         ierr = 0
@@ -689,28 +864,33 @@ contains
             return
         end if
 
-        allocate (units(n_files), paths(n_files))
+        allocate (units(n_files), paths(n_files), known(n_files))
+        known = .false.
         do i = 1, n_files
             paths(i) = files%items(i)%s
         end do
 
         if (.not. regex_only) then
-            call scan_cache_load(dirname, paths, units, cache_hit)
+            call scan_cache_load(dirname, paths, units, known, cache_hit)
             if (cache_hit) then
                 n_units = n_files
                 return
             end if
-            call prefetch_scan_cache(paths(1:n_files), allow_regex_fallback)
+            call prefetch_scan_cache(pack(paths, .not. known), allow_regex_fallback)
         end if
 
         do i = 1, n_files
             n_units = n_units + 1
+            if (known(i)) then
+                if (n_units /= i) units(n_units) = units(i)
+                cycle
+            end if
             if (regex_only) then
                 call scan_file_regex(trim(paths(i)), units(n_units), sub_ierr)
                 cycle
             end if
-            ! One edited file invalidates the directory record; the
-            ! content-keyed record keeps every unchanged file from a reparse.
+            ! The content-keyed record keeps a file that was only touched, or
+            ! has older content again, from a reparse.
             call scan_file_cached(trim(paths(i)), units(n_units), sub_ierr, &
                 allow_regex_fallback=allow_regex_fallback, diagnostic=diagnostic)
             if (sub_ierr /= 0) then
@@ -726,6 +906,9 @@ contains
                         write (error_unit, '(a)') 'fo: '//trim(diagnostic)
                     end if
                     n_units = n_units - 1
+                else
+                    call read_module_facts(trim(paths(i)), units(n_units))
+                    units(n_units)%recovered = .true.
                 end if
             end if
         end do
@@ -825,21 +1008,24 @@ contains
         !! directory too small to shard (app/main.f90 using every module)
         !! still parses in parallel with the others.
         character(len=*), intent(in) :: dirs(:)
-        character(len=MAX_PATH), allocatable :: paths(:)
+        character(len=MAX_PATH), allocatable :: paths(:), more(:)
         type(string_list_t) :: files
-        integer :: d, k, status, n
+        logical, allocatable :: known(:)
+        integer :: d, k, status
 
         allocate (paths(0))
-        n = 0
         do d = 1, size(dirs)
             if (len_trim(dirs(d)) == 0) cycle
             call source_files(trim(dirs(d)), files, status)
+            allocate (more(files%n))
             do k = 1, files%n
-                paths = [character(len=MAX_PATH) :: paths, files%items(k)%s]
+                more(k) = files%items(k)%s
             end do
-            n = n + files%n
+            call scan_cache_known(trim(dirs(d)), more, known)
+            paths = [paths, pack(more, .not. known)]
+            deallocate (more)
         end do
-        if (n > 0) call prefetch_scan_cache(paths(1:n))
+        if (size(paths) > 0) call prefetch_scan_cache(paths)
     end subroutine prefetch_scan_dirs
 
     subroutine run_scan_shard(self, list, fallback)
