@@ -33,7 +33,7 @@ program test_mcp_protocol_contract
     input = input//mcp_call(4, '{"action":"clean","cache":true,"cache":false,"dir":'// &
         mcp_quote(project)//'}')//nl
     input = input//mcp_call(5, '{"action":"lint","fix":1,"dir":'//mcp_quote(project)//'}')//nl
-    input = input//mcp_call(6, '{"action":"lint","deep":null,"dir":'// &
+    input = input//mcp_call(6, '{"action":"lint","fix":null,"dir":'// &
         mcp_quote(project)//'}')//nl
     input = input//mcp_call(7, '{"action":"install","prefix":5,"dir":'// &
         mcp_quote(project)//'}')//nl
@@ -68,7 +68,7 @@ program test_mcp_protocol_contract
     call invalid_params(replies(6), 'graph dot of the wrong type')
     call invalid_params(replies(7), 'duplicate clean cache option')
     call invalid_params(replies(8), 'lint fix of the wrong type')
-    call invalid_params(replies(9), 'lint deep of the wrong type')
+    call invalid_params(replies(9), 'lint fix without a value')
     call invalid_params(replies(10), 'install prefix of the wrong type')
     call invalid_params(replies(11), 'duplicate dir')
     call cursor_rejected(replies(12), 'oversized cursor')

@@ -494,21 +494,16 @@ contains
         call add_warning(warnings, n_warnings, cur_file, cur_line, cur_col, clean)
     end subroutine parse_gfortran_warning
 
-    function lint_all_json(imports, n_imports, warnings, n_warnings, &
-            deep_json, deep_count, deep_error) &
-            result(json)
+    function lint_all_json(imports, n_imports, warnings, n_warnings) result(json)
         character(len=*), intent(in) :: imports     !! a JSON array
         integer, intent(in) :: n_imports
         type(lint_warning_t), intent(in) :: warnings(*)
         integer, intent(in) :: n_warnings
-        character(len=*), intent(in), optional :: deep_json, deep_error
-        integer, intent(in), optional :: deep_count
         character(len=:), allocatable :: json
 
         integer :: i, total, n_emitted
 
         total = n_imports + n_warnings
-        if (present(deep_count)) total = total + deep_count
         json = '{"unused_imports":'//imports//',"warnings":['
 
         n_emitted = 0
@@ -524,11 +519,6 @@ contains
         end do
 
         json = trim(json)//'],"count":'//trim(json_int(total))
-        if (present(deep_json)) json = json//',"deep_diagnostics":'//deep_json
-        if (present(deep_error)) then
-            if (len(deep_error) > 0) json = json//',"deep_error":"'// &
-                json_escape_string(deep_error)//'"'
-        end if
         json = json//'}'
     end function lint_all_json
 

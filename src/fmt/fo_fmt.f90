@@ -71,14 +71,14 @@ contains
         deallocate (files)
     end subroutine write_source_list
 
-    subroutine fmt_sources(dir, selection, check, deep, files, n_files, output, exitcode)
+    subroutine fmt_sources(dir, selection, check, files, n_files, output, exitcode)
         !! Format or check Fortran sources. `selection` picks all project sources,
         !! the listed `files`, or the dirty changed sources. With `check`, nothing
         !! is modified and `output` reports differences; for FMT_SELECT_CHANGED the listed
-        !! `files` are the fallback when there is no worktree. `deep` uses fluff.
+        !! `files` are the fallback when there is no worktree.
         character(len=*), intent(in) :: dir
         integer, intent(in) :: selection
-        logical, intent(in) :: check, deep
+        logical, intent(in) :: check
         character(len=*), intent(in) :: files(:)
         integer, intent(in) :: n_files
         character(len=*), intent(out) :: output
@@ -96,7 +96,7 @@ contains
         scan_root = trim(dir)
         if (b%kind /= BACKEND_NONE) scan_root = b%project_dir
         config_file = ''
-        if (.not. deep) call find_fprettify_config(scan_root, config_file)
+        call find_fprettify_config(scan_root, config_file)
 
         call make_tmpfile('fo_fmt_files', list_file)
         select case (selection)
@@ -117,12 +117,8 @@ contains
             call write_source_list(scan_root, list_file)
         end select
 
-        if (check .and. deep) then
-            call fo_fmt_deep_check_list(list_file, output, exitcode)
-        else if (check) then
+        if (check) then
             call fo_fmt_check_list(config_file, list_file, output, exitcode)
-        else if (deep) then
-            call fo_fmt_deep_list(list_file, exitcode)
         else if (selection == FMT_SELECT_CHANGED .and. changed_ok) then
             ! Same scope as the commit check: only the changed lines.
             call fmt_changed_in_place(scan_root, config_file, list_file, output, &
@@ -1057,77 +1053,5 @@ contains
         call cache_store_root(root)
         path = trim(root)//'/'//action_id(1:2)//'/'//trim(action_id)//'-fmt'
     end subroutine fmt_marker_path
-
-    subroutine fo_fmt_deep_list(list_file, exitcode)
-        character(len=*), intent(in) :: list_file
-        integer, intent(out) :: exitcode
-
-        character(len=512) :: fpath
-        character(len=:), allocatable :: packed
-        integer :: u, ios, fmt_exit, n_args
-
-        exitcode = 0
-
-        open (newunit=u, file=trim(list_file), status='old', iostat=ios)
-        if (ios /= 0) return
-
-        do
-            read (u, '(a)', iostat=ios) fpath
-            if (ios /= 0) exit
-            if (len_trim(fpath) == 0) cycle
-
-            n_args = 0
-            packed = ''
-            call argv_push(packed, n_args, 'fluff')
-            call argv_push(packed, n_args, 'format')
-            call argv_push(packed, n_args, trim(fpath))
-            call process_run_argv_logged('', packed, n_args, '/dev/null', &
-                .false., 120, fmt_exit)
-
-            if (fmt_exit /= 0) exitcode = 1
-        end do
-        close (u)
-    end subroutine fo_fmt_deep_list
-
-    subroutine fo_fmt_deep_check_list(list_file, output, exitcode)
-        character(len=*), intent(in) :: list_file
-        character(len=*), intent(out) :: output
-        integer, intent(out) :: exitcode
-
-        character(len=512) :: fpath, errfile
-        character(len=:), allocatable :: packed
-        integer :: u, ios, fmt_exit, n_args, n_bad
-
-        exitcode = 0
-        output = ''
-        n_bad = 0
-
-        open (newunit=u, file=trim(list_file), status='old', iostat=ios)
-        if (ios /= 0) return
-
-        do
-            read (u, '(a)', iostat=ios) fpath
-            if (ios /= 0) exit
-            if (len_trim(fpath) == 0) cycle
-
-            call make_tmpfile('fo_fmt_deep_check', errfile)
-            n_args = 0
-            packed = ''
-            call argv_push(packed, n_args, 'fluff')
-            call argv_push(packed, n_args, 'check')
-            call argv_push(packed, n_args, trim(fpath))
-            call process_run_argv_logged('', packed, n_args, trim(errfile), &
-                .false., 120, fmt_exit)
-
-            if (fmt_exit /= 0) then
-                n_bad = n_bad + 1
-                output = trim(output)//trim(fpath)//': needs formatting'//achar(10)
-            end if
-            call delete_tmpfile(errfile)
-        end do
-        close (u)
-
-        if (n_bad > 0) exitcode = 1
-    end subroutine fo_fmt_deep_check_list
 
 end module fo_fmt

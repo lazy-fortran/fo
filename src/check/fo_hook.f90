@@ -362,7 +362,7 @@ contains
                 end do
             else
                 formatting = repeat(' ', 16384)
-                call fmt_sources(snapshot, FMT_SELECT_FILES, .true., .false., files, &
+                call fmt_sources(snapshot, FMT_SELECT_FILES, .true., files, &
                     nfiles, formatting, status)
             end if
             if (status /= 0) then
