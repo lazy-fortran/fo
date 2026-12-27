@@ -13,6 +13,7 @@ module fo_source_files
     type :: search_t
         type(string_list_t) :: found
         logical :: is_project = .false.
+        logical :: is_repository = .false.
         integer :: n_seen = 0
         integer(int64), allocatable :: seen(:, :)
     end type search_t
@@ -35,9 +36,13 @@ contains
         type(string_list_t), intent(out) :: files
         integer, intent(out) :: ierr
         type(search_t) :: search
+        type(file_info_t) :: info
+        type(status_t) :: status
 
         allocate (search%seen(2, 64))
         search%is_project = file_exists(root//'/fpm.toml')
+        call file_info(root//'/.git', info, status)       ! a folder or, in a worktree, a file
+        search%is_repository = status%ok()
         call collect(search, root, 0, ierr)
         if (ierr /= 0) return
         call search%found%sort()
@@ -73,6 +78,8 @@ contains
         end if
         do k = 1, names%n
             if (is_left_out(names%items(k)%s, search%is_project, depth)) cycle
+            ! As with make. Below a source folder it can hold sources.
+            if (search%is_repository .and. depth == 0 .and. names%items(k)%s == 'build') cycle
             path = folder//'/'//names%items(k)%s
             if (kinds(k) /= KIND_FILE .and. kinds(k) /= KIND_FOLDER) then
                 call file_info(path, info, status)
@@ -116,8 +123,7 @@ contains
         !! Hidden folders never hold sources of the project. fpm reads only the
         !! configured source folders, so below them a folder named "venv" is an
         !! ordinary one, and the other names count only directly in the project.
-        !! Without fpm.toml they count at any depth, except "build", which below
-        !! other folders can hold sources.
+        !! Without fpm.toml they count at any depth.
         character(len=*), intent(in) :: name
         logical, intent(in) :: is_project
         integer, intent(in) :: depth
@@ -126,7 +132,7 @@ contains
 
         is_left_out = index(name, '.') == 1 .or. name == 'CMakeFiles' .or. name == '_skbuild'
         if (is_left_out .or. (is_project .and. depth > 0)) return
-        is_left_out = any(name == LEFT_OUT) .or. (depth == 0 .and. name == 'build')
+        is_left_out = any(name == LEFT_OUT)
         if (is_project) is_left_out = is_left_out .or. index(name, 'build') == 1 .or. name == 'SRC'
     end function is_left_out
 

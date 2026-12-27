@@ -34,6 +34,7 @@ program test_lint
     call test_idle_test()
     call test_ignored_status()
     call test_copies_in_build()
+    call test_sources_in_build()
     call test_fix()
     call test_fix_with_error()
     call finish_assertions()
@@ -188,9 +189,11 @@ contains
     end subroutine test_ignored_status
 
     subroutine test_copies_in_build()
-        !! Without fpm.toml, as with make: what stands in build is a copy.
+        !! A repository without fpm.toml, as with make: what stands in build is
+        !! a copy.
         call new_project('copies')
         call remove_path(join_path(project, 'fpm.toml'))
+        call make_directory(join_path(project, '.git'))
         call make_directory(join_path(project, 'build'))
         call write_text(join_path(project, 'src/first.f90'), unused('first'))
         call write_text(join_path(project, 'build/first.f90'), unused('first'))
@@ -199,6 +202,22 @@ contains
         call assert_true(read_text(join_path(project, 'build/first.f90')) == unused('first'), &
             'the copy stays')
     end subroutine test_copies_in_build
+
+    subroutine test_sources_in_build()
+        !! fo reads src as a folder of its own. A folder build in it has sources.
+        type(string_list_t) :: arguments
+
+        call new_project('inner')
+        call make_directory(join_path(project, 'src/build'))
+        call write_text(join_path(project, 'src/build/inner.f90'), &
+            'module inner'//nl//'    implicit none'//nl//'end module inner'//nl)
+        call write_text(join_path(project, 'src/outer.f90'), &
+            'module outer'//nl//'    use inner'//nl//'    implicit none'//nl// &
+            'end module outer'//nl)
+        call list_add(arguments, 'build')
+        call run_fo(driver, arguments, project, cache, result)
+        call assert_equal_integer(result%exit_code, 0, 'src/build is built: '//result%stderr)
+    end subroutine test_sources_in_build
 
     subroutine test_fix()
         character(len=*), parameter :: name = 'src/s.f90'
