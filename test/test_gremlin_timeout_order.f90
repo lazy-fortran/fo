@@ -17,7 +17,8 @@ program test_gremlin_timeout_order
 
     character(:), allocatable :: driver, scratch, project, cache, state, lane
     character(:), allocatable :: started, pid_path, done, gate, hold, release, entered
-    character(:), allocatable :: compiler, compiler_dir, compiler_source, path_value, cwd, c_compiler, compiler_wrapper, path_separator
+    character(:), allocatable :: compiler, compiler_dir, compiler_source, path_value, cwd, c_compiler, compiler_wrapper, &
+        path_separator
     character(:), allocatable :: session, generation
     character(len=4096) :: c_compiler_buffer
     type(string_list_t) :: args, extra, command

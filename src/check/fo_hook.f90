@@ -269,7 +269,7 @@ contains
             call git_text(root, git_words('diff-tree', '--no-commit-id', &
                 '--name-only', '-r', '-z', 'HEAD', tree), text, status, strip=.false.)
             has_base = status == 0
-            if (status /= 0) call git_text(root, git_words(&
+            if (status /= 0) call git_text(root, git_words( &
                 'ls-tree', '-r', '-z', '--name-only', tree), text, status, strip=.false.)
             if (status /= 0) then
                 message = 'cannot enumerate staged paths'
@@ -721,7 +721,7 @@ contains
         call make_tmpfile('fo-hook-checkout', log)
         env = 'GIT_INDEX_FILE='//trim(indexfile)
         call git_run(source, git_words('read-tree', tree), log, status, env)
-        if (status == 0) call git_run(source, git_words(&
+        if (status == 0) call git_run(source, git_words( &
             'checkout-index', '--all', '--prefix='//destination//'/'), log, status, env)
         call delete_tmpfile(trim(indexfile))
         call delete_tmpfile(trim(log))

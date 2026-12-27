@@ -19,7 +19,7 @@ program fo_fpm_argv_counter
     end interface
 
     character(len=4096) :: real_fpm, log_path, argument
-    character(kind=c_char), allocatable, target :: argument_bytes(:,:)
+    character(kind=c_char), allocatable, target :: argument_bytes(:, :)
     type(c_ptr), allocatable :: arguments(:)
     integer :: argument_count, argument_length, i, j, unit, status
 

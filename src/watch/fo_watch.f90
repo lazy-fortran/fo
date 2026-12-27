@@ -106,7 +106,7 @@ contains
     end subroutine format_reconciled_tree
 
     subroutine format_in_place(file)
-        !! Format one changed file in place with fo's native formatter, so
+        !! Format one changed file in place with the formatter of `fo fmt`, so
         !! watch --fmt and the `fo fmt` / format-check path agree. Best-effort:
         !! a formatting failure is ignored (the rebuild reports real errors).
         character(len=*), intent(in) :: file

@@ -143,7 +143,7 @@ program test_cmake_capture_inputs
         declared_found = .false.
         child_found = .false.
         do i = 1, inventory%entry_count
-            associate(entry => inventory%entries(i))
+            associate (entry => inventory%entries(i))
                 if (entry%relative_path == 'nested/value.h') then
                     header_found = len_trim(entry%content_digest) == 64
                 end if

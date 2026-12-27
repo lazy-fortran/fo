@@ -65,7 +65,7 @@ jobs:
             "$FPM" build
             "$FPM" run fo -- fmt --check
             "$FPM" test test_dag test_fpm_config test_fpm_project_model \
-              test_cache test_fmt test_lint test_check'
+              test_cache test_fmt_cli test_lint test_check'
       - name: Release cache
         if: github.event_name == 'push'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

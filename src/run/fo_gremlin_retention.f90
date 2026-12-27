@@ -400,7 +400,7 @@ contains
         tried = .false.
         do k = 1, size(views)
             if (total <= goal) return
-            i = minloc(views%used, dim=1, mask=.not. tried)
+            i = minloc(views%used, dim=1, mask= .not. tried)
             tried(i) = .true.
             ! A new owner may have come. It never uses an old view, but looks at
             ! all of them when it starts.

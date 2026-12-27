@@ -1634,7 +1634,7 @@ contains
                 end if
                 call encode_c_string(scratch_paths(i)%value, path_bytes)
                 rc = c_remove_tree(path_bytes)
-                if (rc /= 0) call record_failure(&
+                if (rc /= 0) call record_failure( &
                     'remove fixture scratch directory: ' // scratch_paths(i)%value)
             end do
             deallocate(scratch_paths)

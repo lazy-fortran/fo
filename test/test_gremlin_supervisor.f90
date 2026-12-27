@@ -532,7 +532,7 @@ contains
             '","lane_id":"readiness","state":"testing",'// &
             '"active_generation":"'//generation// &
             '","candidate_generation":"'//generation// &
-            '","requirement_digest":"'//repeat('e',64)//'","event_epoch":0,'// &
+            '","requirement_digest":"'//repeat('e', 64)//'","event_epoch":0,'// &
             '"gate_required":1,"completed":0,"selected":3,"seed":9,'// &
             '"last_outcome":"NONE","last_exitcode":0}'
         call gremlin_session_publish(session, trim(status_text), ierr, message)
@@ -565,7 +565,7 @@ contains
             trim(session%session_id)//'","lane_id":"readiness",'// &
             '"generation":"'//generation//'","case_id":"test_fast_one",'// &
             '"status":"PASS","outcome":"pass","gate_required":true,"requirement_digest":"'// &
-            repeat('e',64)//'"}'
+            repeat('e', 64)//'"}'
         call journal_append(trim(journal_path), trim(id), trim(record), ierr, message)
         call check(ierr == 0, 'records one explicitly required gate case')
 
@@ -645,7 +645,7 @@ contains
             '","lane_id":"readiness","state":"building",'// &
             '"active_generation":"'//generation// &
             '","candidate_generation":"'//pending_generation// &
-            '","requirement_digest":"'//repeat('e',64)//'","event_epoch":0,'// &
+            '","requirement_digest":"'//repeat('e', 64)//'","event_epoch":0,'// &
             '"gate_required":1,"completed":3,"selected":3,"seed":9,'// &
             '"last_outcome":"NONE","last_exitcode":0}'
         call gremlin_session_publish(session, trim(status_text), ierr, message)
@@ -668,7 +668,7 @@ contains
             '","lane_id":"readiness","state":"testing",'// &
             '"active_generation":"'//generation// &
             '","candidate_generation":"'//generation// &
-            '","requirement_digest":"'//repeat('e',64)//'","event_epoch":0,'// &
+            '","requirement_digest":"'//repeat('e', 64)//'","event_epoch":0,'// &
             '"gate_required":1,"completed":4,"selected":3,"seed":9,'// &
             '"last_outcome":"FAIL","last_exitcode":1}'
         call gremlin_session_publish(session, trim(status_text), ierr, message)

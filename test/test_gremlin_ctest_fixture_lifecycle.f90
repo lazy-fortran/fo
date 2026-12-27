@@ -89,12 +89,12 @@ program test_gremlin_ctest_fixture_lifecycle
         events = json_member(reply, 'events')
         do i = 1, json_size(events)
             receipt = json_element(events, i)
-            select case(gremlin_field(receipt, 'case_id'))
-            case('first')
+            select case (gremlin_field(receipt, 'case_id'))
+            case ('first')
                 first = gremlin_field(receipt, 'status') == 'PASS'
-            case('second')
+            case ('second')
                 second = gremlin_field(receipt, 'status') == 'PASS'
-            case('setup', 'cleanup')
+            case ('setup', 'cleanup')
                 helper = .true.
             end select
         end do
