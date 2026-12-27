@@ -53,126 +53,97 @@ contains
         character(len=*), intent(in) :: project_dir
         integer, intent(out) :: ierr
 
-        character(len=512) :: root
-        character(len=512), allocatable :: visited(:)
-        integer :: n_visited
+        !! Packages are read level by level, as fpm does: where two of them pin
+        !! one dependency apart, the declaration nearest to the root wins, and
+        !! among equally near ones the first. Acquiring the other one too would
+        !! replace the checkout, and the next run would find it moved again.
+        character(len=512) :: root, package_key
+        character(len=512), allocatable :: packages(:), git_names(:)
+        type(fpm_config_t), allocatable :: root_config, config
+        integer :: n_packages, n_git_names, next, i
 
         call normalize_path(project_dir, root)
-        n_visited = 0
-        ierr = 0
-        call acquire_package(root, root, .true., visited, n_visited, 0, ierr)
+        call fpm_config_allocate(root_config)
+        call fpm_config_parse(root, root_config, ierr)
+        if (ierr /= 0) return
+        call fpm_config_allocate(config)
+        n_packages = 0
+        n_git_names = 0
+        call add_name(packages, n_packages, root)
+        next = 0
+        do while (next < n_packages)
+            next = next + 1
+            call fpm_config_parse(packages(next), config, ierr)
+            if (ierr /= 0) return
+            package_key = trim(config%name)//'@'//trim(config%version)
+            do i = 1, config%n_deps
+                ! what the root declares was acquired with the root
+                if (next > 1 .and. is_declared(config%deps(i), root_config)) cycle
+                call acquire(config%deps(i))
+                if (ierr /= 0) return
+            end do
+            if (next > 1) cycle
+            do i = 1, config%n_dev_deps
+                if (is_declared(config%dev_deps(i), config)) cycle
+                call acquire(config%dev_deps(i))
+                if (ierr /= 0) return
+            end do
+        end do
+
+    contains
+
+        subroutine acquire(dep)
+            type(fpm_dep_t), intent(in) :: dep
+            character(len=512) :: dep_dir
+            logical :: is_new
+
+            select case (dep_kind(dep))
+            case (DEP_PATH)
+                call join_path(packages(next), trim(dep%path), dep_dir)
+            case (DEP_GIT)
+                if (.not. safe_dependency_name(trim(dep%name))) then
+                    write (error_unit, '(a)') 'fo: unsafe Git dependency name: '// &
+                        trim(dep%name)
+                    ierr = 1
+                    return
+                end if
+                call add_name(git_names, n_git_names, dep%name, is_new)
+                if (.not. is_new) return
+                dep_dir = trim(root)//'/build/dependencies/'//trim(dep%name)
+                call acquire_git_checkout(dep, packages(next), package_key, dep_dir, ierr)
+            case (DEP_REGISTRY)
+                call registry_resolve(dep, root, dep_dir, ierr)
+            case default
+                return
+            end select
+            if (ierr == 0) call add_name(packages, n_packages, dep_dir)
+        end subroutine acquire
     end subroutine dep_acquire_sources
 
-    recursive subroutine acquire_package(package_dir, root, include_dev, &
-            visited, n_visited, depth, ierr)
-        character(len=*), intent(in) :: package_dir, root
-        logical, intent(in) :: include_dev
-        character(len=512), allocatable, intent(inout) :: visited(:)
-        integer, intent(inout) :: n_visited
-        integer, intent(in) :: depth
-        integer, intent(out) :: ierr
-
-        type(fpm_config_t), allocatable :: config
-        character(len=512) :: package_key
-        integer :: i, parse_ierr
-
-        ierr = 0
-        if (depth > 64) then
-            write (error_unit, '(a)') 'fo: dependency nesting exceeds 64 levels'
-            ierr = 1
-            return
-        end if
-        do i = 1, n_visited
-            if (trim(visited(i)) == trim(package_dir)) return
-        end do
-        n_visited = n_visited + 1
-        call reserve(visited, n_visited)
-        visited(n_visited) = trim(package_dir)
-
-        call fpm_config_allocate(config)
-        call fpm_config_parse(package_dir, config, parse_ierr)
-        if (parse_ierr /= 0) then
-            ierr = parse_ierr
-            return
-        end if
-        package_key = trim(config%name)//'@'//trim(config%version)
-        do i = 1, config%n_deps
-            call acquire_edge(config%deps(i), package_dir, root, package_key, visited, &
-                n_visited, depth, ierr)
-            if (ierr /= 0) return
-        end do
-        if (.not. include_dev) return
-        do i = 1, config%n_dev_deps
-            if (any(config%deps(:config%n_deps)%name == &
-                    config%dev_deps(i)%name)) cycle
-            call acquire_edge(config%dev_deps(i), package_dir, root, package_key, &
-                visited, n_visited, depth, ierr)
-            if (ierr /= 0) return
-        end do
-    end subroutine acquire_package
-
-    recursive subroutine acquire_edge(dep, package_dir, root, package_key, &
-            visited, n_visited, depth, ierr)
+    logical function is_declared(dep, config)
         type(fpm_dep_t), intent(in) :: dep
-        character(len=*), intent(in) :: package_dir, root, package_key
-        character(len=512), allocatable, intent(inout) :: visited(:)
-        integer, intent(inout) :: n_visited
-        integer, intent(in) :: depth
-        integer, intent(out) :: ierr
+        type(fpm_config_t), intent(in) :: config
 
-        character(len=512) :: dep_dir, root_key
-        type(fpm_config_t), allocatable :: root_config
+        is_declared = any(config%deps(:config%n_deps)%name == dep%name)
+    end function is_declared
+
+    subroutine add_name(names, n, name, is_new)
+        !! At the end, unless it is there already.
+        character(len=512), allocatable, intent(inout) :: names(:)
+        integer, intent(inout) :: n
+        character(len=*), intent(in) :: name
+        logical, intent(out), optional :: is_new
         integer :: i
 
-        ierr = 0
-        if (trim(package_dir) /= trim(root)) then
-            call fpm_config_allocate(root_config)
-            call fpm_config_parse(root, root_config, ierr)
-            if (ierr /= 0) return
-            do i = 1, root_config%n_deps
-                if (trim(root_config%deps(i)%name) /= trim(dep%name)) cycle
-                root_key = trim(root_config%name)//'@'//trim(root_config%version)
-                call acquire_edge(root_config%deps(i), root, root, root_key, &
-                    visited, n_visited, depth, ierr)
-                return
-            end do
-        end if
-        select case (dep_kind(dep))
-        case (DEP_PATH)
-            call join_path(package_dir, trim(dep%path), dep_dir)
-            call acquire_package(trim(dep_dir), root, .false., visited, &
-                n_visited, depth + 1, ierr)
-        case (DEP_GIT)
-            if (.not. safe_dependency_name(trim(dep%name))) then
-                write (error_unit, '(a)') 'fo: unsafe Git dependency name: '// &
-                    trim(dep%name)
-                ierr = 1
-                return
-            end if
-            dep_dir = trim(root)//'/build/dependencies/'//trim(dep%name)
-            ! Where two packages pin one dependency apart, the first declaration
-            ! wins, as in fpm: acquiring the later one too replaced the checkout,
-            ! and the next run (the hook's offline build) found it moved again.
-            if (trim(package_dir) /= trim(root)) then
-                do i = 1, n_visited
-                    if (trim(visited(i)) == 'git:'//trim(dep%name)) return
-                end do
-            end if
-            if (n_visited < size(visited)) then
-                n_visited = n_visited + 1
-                visited(n_visited) = 'git:'//trim(dep%name)
-            end if
-            call acquire_git_checkout(dep, package_dir, package_key, dep_dir, ierr)
-            if (ierr /= 0) return
-            call acquire_package(trim(dep_dir), root, .false., visited, &
-                n_visited, depth + 1, ierr)
-        case (DEP_REGISTRY)
-            call registry_resolve(dep, root, dep_dir, ierr)
-            if (ierr /= 0) return
-            call acquire_package(trim(dep_dir), root, .false., visited, &
-                n_visited, depth + 1, ierr)
-        end select
-    end subroutine acquire_edge
+        if (present(is_new)) is_new = .false.
+        do i = 1, n
+            if (names(i) == name) return
+        end do
+        n = n + 1
+        call reserve(names, n)
+        names(n) = name
+        if (present(is_new)) is_new = .true.
+    end subroutine add_name
 
     subroutine acquire_git_checkout(dep, package_dir, package_key, destination, ierr)
         type(fpm_dep_t), intent(in) :: dep
