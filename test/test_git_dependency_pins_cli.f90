@@ -79,9 +79,20 @@ program test_git_dependency_pins_cli
     call remove_tree(cache)
     call fo('build')
     call probe('42', 'of two pins of one dependency the first declared wins')
+    ! Of two at different depth the nearer one wins, though it is read later.
+    call write_text(join_path(consumer, 'outer/fpm.toml'), 'name = "outer"' // new_line('a') // &
+        '[dependencies]' // new_line('a') // 'first = { path = "../first" }' // new_line('a'))
+    call write_text(join_path(consumer, 'outer/src/outer_m.f90'), &
+        'module outer_m' // new_line('a') // 'end module outer_m' // new_line('a'))
+    call write_text(join_path(consumer, 'fpm.toml'), 'name = "pin_probe"' // new_line('a') // &
+        '[dependencies]' // new_line('a') // 'outer = { path = "outer" }' // new_line('a') // &
+        'second = { path = "second" }' // new_line('a'))
+    call remove_tree(join_path(consumer, 'build'))
+    call fo('build')
+    call probe('43', 'the pin nearer to the project wins')
     call remove_tree(bare)
     call fo('build')
-    call probe('42', 'and building again needs no clone')
+    call probe('43', 'and building again needs no clone')
 
     call remove_tree(scratch)
     call finish_assertions()
