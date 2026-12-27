@@ -563,6 +563,7 @@ contains
                 [wanted, spread(.false., 1, n_dep)], roots, safety_findings, n_safety, &
                 inventory, safety_error, &
                 dependency=[spread(.false., 1, n_files), spread(.true., 1, n_dep)])
+            call drop_known(mistakes, safety_findings, n_safety)
             do i = 1, n_safety
                 if (safety_findings(i)%definite) n_safety_errors = n_safety_errors + 1
                 safety_findings(i)%file = repo_relative(safety_findings(i)%file, root)
@@ -680,6 +681,31 @@ contains
         call json_array_end(json)
         text = json_to_string(json)
     end function language_json
+
+    subroutine drop_known(mistakes, findings, n)
+        !! Values, memory and indices are checked by fortcheck too. Its message
+        !! about a line stands for the one of the older analysis.
+        use fo_lint_safety, only: safety_finding_t
+        type(message_t), intent(in) :: mistakes(:)
+        type(safety_finding_t), intent(inout) :: findings(:)
+        integer, intent(inout) :: n
+        integer, parameter :: LAST_CODE = 806
+        integer :: i, j, kept
+
+        kept = 0
+        do i = 1, n
+            if (findings(i)%code <= LAST_CODE) then
+                do j = 1, size(mistakes)
+                    if (mistakes(j)%file == findings(i)%file .and. &
+                        mistakes(j)%line == findings(i)%line) exit
+                end do
+                if (j <= size(mistakes)) cycle
+            end if
+            kept = kept + 1
+            findings(kept) = findings(i)
+        end do
+        n = kept
+    end subroutine drop_known
 
     logical function gated(code, possible)
         !! Possible findings of codes whose sampled precision is still below

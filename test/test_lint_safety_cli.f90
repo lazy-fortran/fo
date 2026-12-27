@@ -98,6 +98,22 @@ program test_lint_safety_cli
         &assigned but not allocated', 'definite finding in the program')
     call assert_equal_integer(result%exit_code, 1, 'a definite finding fails')
 
+    call write_text(join_path(project, 'app/main.f90'), &
+        'program main'//nl// &
+        '    implicit none'//nl// &
+        '    real :: t(4)'//nl// &
+        '    integer :: i'//nl// &
+        '    do i = 1, 4'//nl// &
+        '        t(i + 1) = 0.0'//nl// &
+        '    end do'//nl// &
+        '    print *, t'//nl// &
+        'end program main'//nl)
+    call lint([character(len=32) :: 'lint', '--all'])
+    call assert_contains(result%stdout, 'main.f90:6:11: error: above the upper bound in &
+        &the last round of a loop', 'index of the last round')
+    call assert_not_contains(result%stdout, '[806', 'one message for one mistake')
+    call assert_equal_integer(result%exit_code, 1, 'a wrong index fails')
+
     call write_text(join_path(project, 'src/solver.f90'), &
         'module solver'//nl// &
         '    implicit none'//nl// &
