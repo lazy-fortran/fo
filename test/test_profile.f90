@@ -29,6 +29,8 @@ contains
     subroutine test_debug_has_fcheck()
         call check(index(profile_flags('debug'), '-fcheck=all') > 0, &
             'debug includes -fcheck=all')
+        call check(index(profile_flags('debug'), 'no-recursion') > 0, &
+            'debug lets two threads be in the same procedure')
         call check(index(profile_flags('debug'), '-g') > 0, &
             'debug includes -g')
     end subroutine test_debug_has_fcheck
