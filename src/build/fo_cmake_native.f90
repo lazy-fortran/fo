@@ -21,7 +21,6 @@ contains
         character(len=512), allocatable :: includes(:), objects(:)
         character(len=128), allocatable :: libraries(:)
         character(:), allocatable :: module_dir, obj_dir, source, compile_flags
-        character(len=1024) :: scan_diagnostic
         integer, allocatable :: selected(:)
         integer :: i, j, k, n, compiled, at, io_status
         logical :: duplicate
@@ -99,11 +98,10 @@ contains
                     exit
                 end if
                 units = [units, scan_unit_t()]
-                call scan_file(source, units(size(units)), io_status, &
-                               allow_regex_fallback=.true., diagnostic=scan_diagnostic)
+                call scan_file(source, units(size(units)), io_status)
                 if (io_status /= 0) then
                     plan%error = 'native CMake: cannot scan declared Fortran source '// &
-                                 source//': '//trim(scan_diagnostic)
+                                 source
                     exit
                 end if
                 if (plan%targets(i)%kind == 'EXECUTABLE' .and. &

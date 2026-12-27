@@ -11,14 +11,14 @@ module fo_scan_cache
     implicit none
     private
 
-    character(len=16), parameter :: CACHE_MAGIC = 'fo-scan-v10'
+    character(len=16), parameter :: CACHE_MAGIC = 'fo-scan-v11'
     !! FO_SCAN_CACHE_MAX_SIZE bounds scan/v1 (default 1G, 0 = no bound);
     !! saves trim it at most every TRIM_PERIOD seconds, and loads that hit
     !! refresh the file mtime at most every TOUCH_AGE seconds.
     integer, parameter :: TRIM_PERIOD = 300, TOUCH_AGE = 3600
 
-    public :: scan_cache_load, scan_cache_known, scan_cache_load_trusted, scan_cache_save
-    public :: scan_recall
+    public :: scan_cache_load, scan_cache_load_trusted, scan_cache_save
+    public :: scan_recall, scan_remember
 
     type :: remembered_t
         integer(c_long_long) :: state(5) = 0
@@ -32,25 +32,27 @@ module fo_scan_cache
 
 contains
 
-    subroutine scan_cache_load(root, paths, units, known, hit)
+    subroutine scan_cache_load(root, paths, units, states, known, hit)
         !! Units of the paths whose files are as they were at the last scan of
         !! root. hit: all of them, and root had no other files.
+        !! states: of the files now, 0 for one that cannot be read. They go with the
+        !! scans that follow, so a file written meanwhile is scanned again.
         character(len=*), intent(in) :: root
         character(len=*), intent(in) :: paths(:)
         type(scan_unit_t), intent(inout) :: units(:)
+        integer(c_long_long), intent(out) :: states(:, :)
         logical, intent(out) :: known(:)
         logical, intent(out) :: hit
 
         character(len=MAX_PATH) :: file, stored_root, stored_path
         character(len=16) :: magic
-        integer(c_long_long) :: stored_state(5), state(5)
+        integer(c_long_long) :: stored_state(5)
         type(scan_unit_t) :: unit
         integer :: u, ios, i, k, at, n_stored
-        logical :: ok
 
         hit = .false.
         do i = 1, size(paths)
-            call scan_recall(paths(i), units(i), known(i))
+            call scan_recall(paths(i), units(i), states(:, i), known(i))
         end do
         hit = all(known) .and. size(paths) > 0
         if (hit) return
@@ -77,12 +79,10 @@ contains
                 if (paths(at) == stored_path) exit
             end do
             if (k > size(paths)) cycle
-            call file_state(paths(at), state, ok)
-            if (.not. ok) cycle
-            if (any(state /= stored_state)) cycle
+            if (all(stored_state == 0) .or. any(states(:, at) /= stored_state)) cycle
             units(at) = unit
             known(at) = .true.
-            call remember(paths(at), state, unit)
+            call scan_remember(paths(at), stored_state, unit)
         end do
         close (u)
         hit = ios == 0 .and. n_stored == size(paths) .and. all(known)
@@ -91,16 +91,16 @@ contains
         call trim_cache(file)
     end subroutine scan_cache_load
 
-    subroutine file_state(path, state, ok)
+    subroutine file_state(path, state)
         !! Differs after every write, even one that restores size and time.
+        !! 0: the file cannot be read.
         character(len=*), intent(in) :: path
         integer(c_long_long), intent(out) :: state(5)
-        logical, intent(out) :: ok
 
-        ok = fs_stat_key(path, state(1), state(2), state(3), state(4), state(5)) == 0
+        if (fs_stat_key(path, state(1), state(2), state(3), state(4), state(5)) /= 0) state = 0
     end subroutine file_state
 
-    subroutine remember(path, state, unit)
+    subroutine scan_remember(path, state, unit)
         character(len=*), intent(in) :: path
         integer(c_long_long), intent(in) :: state(5)
         type(scan_unit_t), intent(in) :: unit
@@ -108,6 +108,7 @@ contains
         integer(int64) :: at
         integer :: i
 
+        if (all(state == 0)) return
         !$omp critical (scan_memory)
         if (.not. remembered_at%get(trim(path), at)) then
             if (.not. allocated(remembered)) allocate (remembered(256))
@@ -124,21 +125,19 @@ contains
         end if
         remembered(at) = remembered_t(state, unit)
         !$omp end critical (scan_memory)
-    end subroutine remember
+    end subroutine scan_remember
 
-    subroutine scan_recall(path, unit, found)
+    subroutine scan_recall(path, unit, state, found)
         !! The scan this process already has of the file, if it is unchanged.
         character(len=*), intent(in) :: path
         type(scan_unit_t), intent(inout) :: unit
+        integer(c_long_long), intent(out) :: state(5)       !! of the file now
         logical, intent(out) :: found
-        integer(c_long_long) :: state(5)
         integer(int64) :: at
-        logical :: ok
 
         found = .false.
-        if (n_remembered == 0) return
-        call file_state(path, state, ok)
-        if (.not. ok) return
+        call file_state(path, state)
+        if (n_remembered == 0 .or. all(state == 0)) return
         !$omp critical (scan_memory)
         if (remembered_at%get(trim(path), at)) then
             if (all(remembered(at)%state == state)) then
@@ -148,18 +147,6 @@ contains
         end if
         !$omp end critical (scan_memory)
     end subroutine scan_recall
-
-    subroutine scan_cache_known(root, paths, known)
-        !! Which paths scan_cache_load would find.
-        character(len=*), intent(in) :: root
-        character(len=*), intent(in) :: paths(:)
-        logical, allocatable, intent(out) :: known(:)
-        type(scan_unit_t), allocatable :: units(:)
-        logical :: hit
-
-        allocate (units(size(paths)), known(size(paths)))
-        call scan_cache_load(root, paths, units, known, hit)
-    end subroutine scan_cache_known
 
     subroutine scan_cache_load_trusted(root, units, hit)
         !! Load a scan after a caller has independently validated the complete
@@ -206,15 +193,14 @@ contains
         call trim_cache(file)
     end subroutine scan_cache_load_trusted
 
-    subroutine scan_cache_save(root, paths, units)
+    subroutine scan_cache_save(root, paths, units, states)
         character(len=*), intent(in) :: root
         character(len=*), intent(in) :: paths(:)
         type(scan_unit_t), intent(in) :: units(:)
+        integer(c_long_long), intent(in) :: states(:, :)     !! of the files before the scan
 
         character(len=MAX_PATH) :: file, tmpfile, stored_root, stored_path
-        integer(c_long_long) :: state(5)
         integer :: u, ios, i, rc
-        logical :: ok
 
         if (size(paths) /= size(units)) return
         call cache_file(root, file)
@@ -231,16 +217,9 @@ contains
             return
         end if
         do i = 1, size(paths)
-            call file_state(paths(i), state, ok)
-            if (.not. ok) then
-                close (u)
-                call delete_tmpfile(tmpfile)
-                return
-            end if
             stored_path = paths(i)
-            if (root(:min(12, len(root))) /= '/content-v1/') &
-                call remember(paths(i), state, units(i))
-            write (u, iostat=ios) stored_path, state
+            call scan_remember(paths(i), states(:, i), units(i))
+            write (u, iostat=ios) stored_path, states(:, i)
             if (ios == 0) call write_scan_unit(u, units(i), ios)
             if (ios /= 0) then
                 close (u)
@@ -286,8 +265,8 @@ contains
         write(unit, iostat=ios) record%filename, record%module_name, &
             record%program_name, record%is_program, record%is_test, &
             record%has_other_units, &
-            record%has_module_facts, record%defines_module, record%smods_certain, &
-            record%stands_alone, record%recovered, &
+            record%defines_module, record%smods_certain, &
+            record%stands_alone, &
             record%source_line, record%source_column, record%n_deps, n_modules, n_smods
         if (ios /= 0) return
         if (n_smods > 0) write (unit, iostat=ios) record%smods
@@ -314,8 +293,8 @@ contains
         read(unit, iostat=ios) record%filename, record%module_name, &
             record%program_name, record%is_program, record%is_test, &
             record%has_other_units, &
-            record%has_module_facts, record%defines_module, record%smods_certain, &
-            record%stands_alone, record%recovered, &
+            record%defines_module, record%smods_certain, &
+            record%stands_alone, &
             record%source_line, record%source_column, record%n_deps, n_modules, n_smods
         if (ios /= 0) return
         if (n_smods < 0 .or. int(n_smods, c_long_long)*MAX_NAME > file_bytes(unit)) then

@@ -15,18 +15,14 @@ module fo_scan_types
         logical :: is_program = .false.
         logical :: is_test = .false.
         !! The file holds a module or submodule and also a program, procedure
-        !! or block data outside it. True when the scanner cannot tell (the
-        !! regex fallback), so affected selection links such a file everywhere.
+        !! or block data outside it. True when the scanner cannot tell, so
+        !! affected selection links such a file everywhere.
         logical :: has_other_units = .false.
-        !! Set by a scan of the file itself, not by one of its preprocessed text:
-        !! whether a line of it starts a module, the .smod files it writes, and
-        !! whether it has no include, no probe for one and no macro of the time.
-        logical :: has_module_facts = .false.
+        !! Whether a line starts a module, the .smod files it writes, and whether
+        !! it has no include, no probe for one and no macro of the time.
         logical :: defines_module = .false.
         logical :: smods_certain = .false.
         logical :: stands_alone = .false.
-        !! The parser failed and the line scanner took over.
-        logical :: recovered = .false.
         character(len=2*MAX_NAME + 1), allocatable :: smods(:)
         integer :: source_line = 0
         integer :: source_column = 0

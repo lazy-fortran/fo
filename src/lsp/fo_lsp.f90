@@ -1,10 +1,8 @@
 module fo_lsp
-    use fx_lsp, only: lsp_server_t, lsp_server_init, lsp_server_run
-    use fx_diag, only: diag_t
-    use fortfront_compiler, only: compiler_frontend_options_t, &
-                                  compiler_frontend_result_t, &
-                               compile_frontend_from_string, get_compiler_diagnostics, &
-                                  INPUT_MODE_STANDARD, OPERATING_MODE_INFER
+    use fo_language, only: language_check_document, message_t
+    use fortstd_system, only: file_exists
+    use fx_diag, only: diag_t, DIAG_ERROR
+    use fx_lsp, only: lsp_server_t, lsp_server_init, lsp_server_run, lsp_uri_to_path
     implicit none
     private
     public :: lsp_serve
@@ -26,35 +24,56 @@ contains
     end subroutine lsp_serve
 
     subroutine diagnose_document(uri, text, diags)
+        !! The document is checked with the modules it uses, as they are on disk.
         character(len=*), intent(in) :: uri, text
         type(diag_t), allocatable, intent(out) :: diags(:)
-        type(compiler_frontend_options_t) :: options
-        type(compiler_frontend_result_t) :: result
+        type(message_t), allocatable :: messages(:)
+        character(len=:), allocatable :: path, reason
         integer :: i
 
-        options = compiler_frontend_options_t()
-        options%input_mode = INPUT_MODE_STANDARD
-        options%operating_mode = OPERATING_MODE_INFER
-        options%run_semantics = .true.
-        call compile_frontend_from_string(text, result, options)
-        associate (frontend => get_compiler_diagnostics(result))
-            allocate (diags(size(frontend)))
-            do i = 1, size(frontend)
-                diags(i)%file = uri
-                diags(i)%line = frontend(i)%span%start%line
-                diags(i)%col = utf16_column(text, diags(i)%line, &
-                                            frontend(i)%span%start%column)
-                diags(i)%end_line = frontend(i)%span%end%line
-                diags(i)%end_col = utf16_column(text, diags(i)%end_line, &
-                                                frontend(i)%span%end%column)
-                diags(i)%severity = max(0, min(3, frontend(i)%severity - 1))
-                diags(i)%code = frontend(i)%code
-                if (allocated(frontend(i)%message)) then
-                    diags(i)%message = frontend(i)%message
-                end if
-            end do
-        end associate
+        path = trim(lsp_uri_to_path(uri))
+        call language_check_document(project_of(path), path, text, messages, reason)
+        allocate (diags(size(messages)))
+        do i = 1, size(messages)
+            associate (message => messages(i), diag => diags(i))
+                diag%file = uri
+                diag%line = message%line
+                diag%end_line = message%line
+                diag%col = utf16_column(text, message%line, message%column)
+                diag%end_col = utf16_column(text, message%line, &
+                    message%column + word_length(message%source, message%column))
+                diag%severity = DIAG_ERROR
+                diag%message = message%reason
+            end associate
+        end do
     end subroutine diagnose_document
+
+    function project_of(path) result(root)
+        !! The nearest folder above with a manifest, else the one of the file.
+        character(len=*), intent(in) :: path
+        character(len=:), allocatable :: root
+        integer :: last
+
+        last = index(path, '/', back=.true.)
+        do while (last > 1)
+            root = path(:last - 1)
+            if (file_exists(root//'/fpm.toml')) return
+            if (file_exists(root//'/CMakePresets.json')) return
+            last = index(root, '/', back=.true.)
+        end do
+        root = path(:max(index(path, '/', back=.true.) - 1, 1))
+    end function project_of
+
+    pure integer function word_length(line, column) result(length)
+        !! At least 1. A column that is not known gives the whole line.
+        character(len=*), intent(in) :: line
+        integer, intent(in) :: column
+
+        length = len(line)
+        if (column < 1 .or. column > len(line)) return
+        length = verify(line(column:)//' ', 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_') - 1
+        length = max(length, 1)
+    end function word_length
 
     integer function utf16_column(text, line, column) result(converted)
         character(len=*), intent(in) :: text

@@ -89,7 +89,7 @@ contains
         inventory%reasons = ''
         allocate (units(n_files), state(n_files), order(n_files))
         do i = 1, n_files
-            call scan_file(trim(files(i)), units(i), ierr, allow_regex_fallback=.true.)
+            call scan_file(trim(files(i)), units(i), ierr)
             if (ierr /= 0) units(i)%n_deps = 0
         end do
         call use_edges(units, n_files, uses)

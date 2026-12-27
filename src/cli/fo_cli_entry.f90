@@ -8,10 +8,9 @@ module fo_cli_entry
         backend_test, backend_test_names, BACKEND_NONE, &
         BACKEND_NATIVE, BACKEND_CMAKE, profile_flags, backend_profile
     use fo_check, only: fo_changed_modules, &
-        collect_failed_test_names, should_report_frontend_diagnostics
+        collect_failed_test_names
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, &
-        array_temporary_warnings_from_log, frontend_diagnostics_from_file, &
-        FO_DIAG_SEVERITY_ERROR
+        array_temporary_warnings_from_log
     use fo_reserve, only: reserve
     use fo_util, only: make_tmpfile, delete_tmpfile, wall_time_seconds
     use fo_fs, only: fs_stat, fs_canonical_path
@@ -54,6 +53,7 @@ module fo_cli_entry
     use fo_lock, only: lock_write
     use fo_scaffold, only: scaffold_project
     use fo_version_info, only: FO_VERSION
+    use fo_language, only: language_work
     use fo_progress, only: progress_suppress
     use fo_test_cache, only: test_cache_run, test_case_digests
     use fo_case_list, only: case_list_read, case_list_parse
@@ -69,34 +69,15 @@ module fo_cli_entry
 
 contains
 
-    subroutine scan_shard_cli(nargs)
-        !! Internal worker of the parallel cold scan (fo_scan).
-        use fo_scan, only: scan_shard_main
-        integer, intent(in) :: nargs
-        character(len=4096) :: list, mode
-
-        list = ''
-        mode = ''
-        if (nargs >= 2) call get_command_argument(2, list)
-        if (nargs >= 3) call get_command_argument(3, mode)
-        if (len_trim(list) > 0) call scan_shard_main(trim(list), trim(mode) == 'fallback')
-        ! A worker's results are the scan cache entries it wrote; leave the
-        ! shared hash memo to the parent instead of rewriting it per worker.
-        call exit(0)
-    end subroutine scan_shard_cli
-
     subroutine cli_entry()
         character(len=256) :: action
         integer :: nargs
 
+        call language_work()
         call driver_remember_image()
         nargs = command_argument_count()
         action = ''
         if (nargs > 0) call get_command_argument(1, action)
-        if (trim(action) == '__scan-shard') then
-            call scan_shard_cli(nargs)
-            return
-        end if
         ! Help is a parser result, not a command execution. Resolve it before the
         ! command dispatcher configures the process environment or any handler can
         ! acquire a project lock, build, refresh, or install.

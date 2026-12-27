@@ -23,8 +23,7 @@ module fo_cmake_build
         cmake_context_build_path
     use fo_cmake_model, only: cmake_plan_t, cmake_target_t, cmake_group_t, &
         cmake_plan_load, cmake_split_fragment
-    use fo_scan, only: scan_unit_t, scan_file_preprocessed, scan_file_regex, &
-        scan_file_cached
+    use fo_scan, only: scan_unit_t, scan_file_preprocessed, scan_file_cached
     use fo_gfortran_build, only: native_action_t, native_compile_actions, &
         native_link_exact, native_archive_target, make_obj_path
     use fo_compiler_dialect, only: compiler_dialect, compiler_dialect_t
@@ -788,7 +787,7 @@ contains
                     slot = iand(slot, mask) + 1
                 end do
                 if (route%actions(t)%a(k)%language /= 'Fortran') cycle
-                call scan_file_regex(source, unit, ierr)
+                call scan_file_cached(source, unit, ierr)
                 if (ierr /= 0) cycle
                 call register_module(unit%module_name)
                 if (allocated(unit%additional_modules)) then
@@ -931,11 +930,8 @@ contains
                     call argv_push_split_nl(packed, n_args, actions(n_units)%argv)
                     if (index(nl//actions(n_units)%argv//nl, &
                         nl//'-nocpp'//nl) > 0) n_args = 0
-                    ! The compiler, not the optional AST frontend, decides
-                    ! what is valid Fortran: a source the frontend cannot
-                    ! parse is scanned for module statements instead.
                     call scan_file_preprocessed(source, units(n_units), ierr, &
-                        packed, n_args, allow_regex_fallback=.true.)
+                        packed, n_args)
                     if (ierr /= 0) then
                         call native_failure(log_file, &
                             'cannot scan Fortran source '//source)
@@ -1113,7 +1109,7 @@ contains
 
         donor = 0
         message = ''
-        call scan_file_cached(source, program_unit, ierr, allow_regex_fallback=.true.)
+        call scan_file_cached(source, program_unit, ierr)
         if (ierr /= 0) then
             message = 'cannot scan '//trim(source)
             return
@@ -1127,8 +1123,7 @@ contains
                 if (plan%targets(t)%src_group(i) < 1) cycle
                 if (plan%targets(t)%groups(plan%targets(t)%src_group(i))% &
                     language /= 'Fortran') cycle
-                call scan_file_cached(plan%targets(t)%sources(i)%s, unit, ierr, &
-                    allow_regex_fallback=.true.)
+                call scan_file_cached(plan%targets(t)%sources(i)%s, unit, ierr)
                 if (ierr /= 0) cycle
                 do m = 1, program_unit%n_deps
                     if (found(m)) cycle

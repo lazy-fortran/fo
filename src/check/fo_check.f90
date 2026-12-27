@@ -19,7 +19,7 @@ module fo_check
     implicit none
     private
     public :: check_result_t, test_result_t, fo_check_run, fo_changed_modules
-    public :: should_report_frontend_diagnostics
+    public :: should_report_language
     public :: collect_failed_test_names
 
 
@@ -60,15 +60,13 @@ module fo_check
 
 contains
 
-    logical function should_report_frontend_diagnostics(res) result(report)
-        !! FortFront is a diagnostic supplement, not the project's compiler.
-        !! Run it only to enrich an actual compiler build failure. In
-        !! particular, do not let its incomplete legacy-Fortran coverage turn
-        !! a successful compiler build (or a missing backend) into a failure.
+    logical function should_report_language(res) result(report)
+        !! The compiler decides whether a build is right. Its first failure
+        !! is followed by all mistakes that the rules of the language show.
         type(check_result_t), intent(in) :: res
 
         report = .not. res%build_ok .and. trim(res%stage) == 'build'
-    end function should_report_frontend_diagnostics
+    end function should_report_language
 
     subroutine fo_changed_modules(dir, dag, changed_ids, n_changed, &
             affected_ids, n_affected, n_cached, ierr, &

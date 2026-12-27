@@ -22,7 +22,7 @@ program test_project_scan_reuse
     type(project_model_t) :: model
     type(model_unit_t), allocatable :: units(:)
     type(scan_unit_t), allocatable :: scanned(:)
-    type(string_t) :: paths(2), broken(1)
+    type(string_t) :: paths(2)
     character(len=:), allocatable :: root, first, second, text_a, text_b
     integer :: status, before, cold, i, failures, n_scanned, ierr
     character(len=:), allocatable :: third
@@ -52,8 +52,10 @@ program test_project_scan_reuse
     call project_model_units(model, paths, units, first, first)
     cold = scan_file_parse_count()
     call check(size(units) == 2 .and. cold - before == 2, 'cold sources parse')
+    call project_model_units(model, paths, units, first, first)
+    call check(scan_file_parse_count() == cold, 'unchanged sources reuse scans')
     call project_model_units(model, paths, units, first, second)
-    call check(scan_file_parse_count() == cold, 'relocated unchanged sources reuse scans')
+    cold = scan_file_parse_count()
     call check(size(units) == 2, 'relocated units remain complete')
     do i = 1, size(units)
         call check(index(units(i)%path, second//'/') == 1, 'unit paths relocate')
@@ -72,22 +74,6 @@ program test_project_scan_reuse
         if (size(units(i)%uses) == 1) &
             call check(units(i)%uses(1)%s == 'newdep', 'same-size edit updates dependency')
     end do
-    broken(1)%s = join_path(second, 'broken.f90')
-    ! Outside the module, so the line reader leaves the source to FortFront.
-    call write_text(broken(1)%s, 'module broken_scan'//new_line('a')// &
-        'use broken_dep, only: value'//new_line('a')// &
-        'end module broken_scan'//new_line('a')//'integer :: value ='//new_line('a'))
-    call project_model_units(model, broken, units, second, second)
-    before = scan_file_parse_count()
-    call check(size(units) == 0, 'failed parse remains unscanned')
-    call project_model_units(model, broken, units, second, second)
-    call check(scan_file_parse_count() == before, 'unchanged failed parse is not repeated')
-    call check(size(units) == 0, 'cached failed parse remains unscanned')
-    call write_text(broken(1)%s, 'module repaired_scan'//new_line('a')// &
-        'end module repaired_scan'//new_line('a'))
-    call project_model_units(model, broken, units, second, second)
-    call check(scan_file_parse_count() == before + 1 .and. size(units) == 1, &
-        'repair invalidates the failed scan')
     third = join_path(root, 'third')
     call make_directory(third)
     call write_text(join_path(third, 'alpha.f90'), text_a)

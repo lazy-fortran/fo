@@ -171,7 +171,7 @@ CPU and memory; a single heavy lane can compile in parallel.
 - `src/watch/`: shared event provider; #148 removes competing watch semantics.
 - `src/proc/`: narrow OS process/ownership boundary; no duplicate source policy.
 - `src/mcp/`: framing/envelopes/adapters; #185 removes transport-owned scheduling.
-- `src/lsp/`: LSP behavior; #56 unsaved diagnostics remains adjacent scope.
+- `src/lsp/`: language server; checks the unsaved text with the modules on disk.
 - `src/check/`, `src/diag/`: public result assembly and diagnostics.
 - `src/lint/`, `src/fmt/`: cheap native lint and formatting.
 - `test/`, `test-support/`, `test-fixtures/`: independent native oracles/helpers.
@@ -185,10 +185,11 @@ share the production defect it is meant to detect.
 
 ## Lint scope
 
-Keep cheap text-level checks and compiler warnings available without an AST
-provider. Rules requiring type/scope/AST analysis belong in fluff/FortFront and
-are explicitly opt-in through #59; build/test never automatically invokes them.
-Do not reimplement a second AST analysis stack in fo to improve impact ranking.
+The rules of the language and everything that needs names, types or the flow of
+values belong to [fortcheck](https://github.com/lazy-fortran/fortcheck). fo
+passes files to it (`src/check/fo_language.f90`) in `fo lint`, in the language
+server and after a failed `fo check`. fo itself keeps checks of the text and the
+warnings of the compiler. The scanner reads FortFront's tokens, never the tree.
 Optional runtime coverage is a later audit experiment, not default instrumentation.
 
 ## Implementation and test rules

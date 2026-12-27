@@ -3,9 +3,8 @@ module fo_gfortran_build
         fpm_config_allocate, manifest_exe_name, &
         manifest_test_args, manifest_example_name, dep_kind, &
         DEP_PATH, DEP_REGISTRY, valid_manifest_module_name
-    use fo_scan, only: scan_provides_name, scan_unit_t, scan_dir, scan_dir_regex, &
-        scan_dir_cached, &
-        source_defines_module, source_smod_names, is_slow_test, &
+    use fo_scan, only: scan_provides_name, scan_unit_t, scan_dir, scan_dir_cached, scan_file_cached, &
+        is_slow_test, &
         MAX_NAME, MAX_PATH
     use fo_dag_bridge, only: build_dag_from_units, dag_find_source_provider, &
         dag_cycle_path
@@ -2608,7 +2607,6 @@ contains
             all_units = declared_units
             n_deps_resolved = 0
         else
-            if (include_apps) call prefetch_project_dirs(project_dir, src_dir, config)
             call scan_dir(trim(project_dir)//'/'//trim(src_dir), units_a, na, ierr)
             if (include_apps) then
                 call scan_project_app_units(project_dir, config, units_b, nb, ierr)
@@ -3541,26 +3539,25 @@ contains
     subroutine source_module_files(units, unit_of, filename, modules, smods, &
             certain)
         !! Names of the .mod and .smod files the compiler writes for a source.
-        !! The scan of the source has them. Without one the source is read.
         type(scan_unit_t), intent(in) :: units(:)
         type(str_map_t), intent(in) :: unit_of
         character(len=*), intent(in) :: filename
         character(len=MAX_NAME), allocatable, intent(out) :: modules(:)
         character(len=2*MAX_NAME + 1), allocatable, intent(out) :: smods(:)
         logical, intent(out) :: certain
+        type(scan_unit_t) :: unit
         integer(int64) :: i
+        integer :: ierr
 
         if (unit_of%get(trim(filename), i)) then
-            call source_module_names(units(i), modules)
-            if (units(i)%has_module_facts) then
-                smods = units(i)%smods
-                certain = units(i)%smods_certain
-                return
-            end if
+            unit = units(i)
         else
-            allocate (modules(0))
+            call scan_file_cached(filename, unit, ierr)
         end if
-        call source_smod_names(filename, smods, certain)
+        call source_module_names(unit, modules)
+        if (.not. allocated(unit%smods)) allocate (unit%smods(0))
+        smods = unit%smods
+        certain = unit%smods_certain
     end subroutine source_module_files
 
     logical function stands_alone(units, unit_of, filename)
@@ -3571,7 +3568,7 @@ contains
 
         stands_alone = .false.
         if (unit_of%get(trim(filename), i)) &
-            stands_alone = units(i)%has_module_facts .and. units(i)%stands_alone
+            stands_alone = units(i)%stands_alone
     end function stands_alone
 
     subroutine source_module_names(unit, names)
@@ -3579,12 +3576,8 @@ contains
         character(len=MAX_NAME), allocatable, intent(out) :: names(:)
         integer :: j, k
         character(len=MAX_NAME) :: swap
-        logical :: defines_module
 
-        defines_module = unit%defines_module
-        if (.not. unit%has_module_facts) &
-            defines_module = source_defines_module(unit%filename)
-        if (.not. defines_module) then
+        if (.not. unit%defines_module) then
             allocate (names(0))
             return
         end if
@@ -4026,25 +4019,6 @@ contains
         parts(3) = sha256_string(text)
         key = cache_digest(parts, 3)
     end function text_content_key
-
-    subroutine prefetch_project_dirs(project_dir, src_dir, config)
-        !! Library and program sources parse in one parallel cold prefetch.
-        use fo_scan, only: prefetch_scan_dirs
-        character(len=*), intent(in) :: project_dir, src_dir
-        type(fpm_config_t), intent(in) :: config
-        character(len=MAX_PATH), allocatable :: dirs(:)
-        integer :: d
-
-        allocate (dirs(config%n_exes + 2))
-        dirs = ''
-        dirs(1) = trim(project_dir)//'/'//trim(src_dir)
-        dirs(2) = trim(project_dir)//'/'//trim(config%app_dir)
-        do d = 1, config%n_exes
-            if (trim(config%exes(d)%source_dir) == trim(config%app_dir)) cycle
-            dirs(d + 2) = trim(project_dir)//'/'//trim(config%exes(d)%source_dir)
-        end do
-        call prefetch_scan_dirs(dirs)
-    end subroutine prefetch_project_dirs
 
     subroutine scan_project_app_units(project_dir, config, units, n_units, ierr)
         !! Use the executable roots already declared and captured by the manifest.
@@ -5663,7 +5637,7 @@ contains
             if (units(i)%is_program) cycle
             if (file_defines_program(units(i)%filename)) cycle
             if (.not. units(i)%has_other_units) then
-                if (source_defines_module(units(i)%filename)) cycle
+                if (units(i)%defines_module) cycle
             end if
             node_id = dag_find_source_provider(units, size(units), dag, &
                 units(i)%module_name)

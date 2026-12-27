@@ -16,12 +16,14 @@ module-naming = false
 library = false
 
 [dependencies]
-fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "dde042af9c3e4abd32f92e678f7a38a3e20a1602" }
-fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "7b0533e8b5d49755f487901f9d2da31a5e39d264" }
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "10cb049bc7cc15bfb047d0cbdd1e19369f8e0542" }
+fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "16e11d8efd3db4e4e377af652348255c9f61b7b8" }
 fortcache = { git = "https://github.com/lazy-fortran/fortcache.git", rev = "8fb6a909a6f14f3d5f2185c29bbf94a01b8e36f4" }
 # Explicit arena defaults support the full Flang bootstrap.
 fortfront_old = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "269d6e83094f7a9c2a10c63ce904e6a99c435b08" }
-fortfmt = { git = "https://github.com/lazy-fortran/fortfmt.git", rev = "0c538b232ac81c168d03f3e43581af79f0d2080d" }
+fortfront = { git = "https://github.com/lazy-fortran/fortfront", rev = "0a1be4d8e217c8ebfcea1dd51f0488938b55319f" }
+fortcheck = { git = "https://github.com/lazy-fortran/fortcheck", rev = "05c9d490d82f3900541e58f6993d50ca18a4de31" }
+fortfmt = { git = "https://github.com/lazy-fortran/fortfmt.git", rev = "d9fa9950c83a256d7992ac8518f6cc80028bada7" }
 openmp = "*"
 
 [dev-dependencies]

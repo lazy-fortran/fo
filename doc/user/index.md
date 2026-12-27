@@ -14,14 +14,14 @@ fo verify                  static checks, build, tests, lint, format check
 fo check --json=compact    one bounded JSON object with build and test status
 fo changed                 changed modules and their reverse dependents
 fo graph [--dot]           module dependency graph
-fo lint                    native source checks, compiler warnings, safety
+fo lint                    errors of the language, compiler warnings, safety
 fo fmt [--check]           format sources or check formatting
 fo clean [--cache]         remove the build tree (and the shared cache)
 fo install [--prefix DIR]  install release builds of the applications
 fo doc [--no-examples]     documentation site with fdoc
 fo info                    backend, compiler and cache information
 fo mcp-server              MCP JSON-RPC server on stdin/stdout
-fo lsp                     LSP diagnostics for unsaved buffers
+fo lsp                     language server: errors of unsaved text, with its modules
 ```
 
 `fo help` lists all commands and options. Build output goes to `build/fo`;
