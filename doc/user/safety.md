@@ -15,8 +15,13 @@ app/main.f90:11:24: advice: all threads write this shared variable in the proced
 | error | against the language, or wrong each time the statement is reached: values, memory, indices, integers beyond their range, broken contracts |
 | advice | no mistake of the language, but better changed. The name of the rule stands behind it |
 
-Both fail `fo lint`. `fo`, `fo check` and `fo test` stop at errors and at the rules `unused-import`, `cannot-fail`, `data-race` and
-`dangling-pointer`.
+fortcheck decides what is reported, and `fo lint` says the same as the program `fortcheck`. fo adds the warnings of the compiler.
+
+| Command | Files | Fails at |
+| --- | --- | --- |
+| `fo lint` | all | every error, advice and warning of the compiler |
+| `fo check` | changed since the last commit | every error and advice, after the build and the affected tests |
+| `fo test` | none, it only runs tests | |
 
 | Option | Effect |
 | --- | --- |

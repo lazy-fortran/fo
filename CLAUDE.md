@@ -87,8 +87,8 @@ fo test NAME                # named focused correctness test
 fo test --only-changed      # affected selection; see #189 completeness limits
 fo test --all               # explicitly include slow correctness tests
 fo                          # start/attach default resident Gremlin lane
-fo verify                   # broad staged verification checkpoint
-fo check --json             # structured build/test status
+fo check                    # build, affected tests, lint and format of changed files
+fo check --json             # the same as JSON
 fo exec TARGET [ARGS...]    # resolve/build and execute through fo
 fo exec --release --no-build TARGET [ARGS...]
 fo lint
@@ -100,7 +100,7 @@ fo install --prefix /path   # explicit controlled installation only
 
 Bare `fo` starts or attaches to the default resident Gremlin lane. Explicit
 controller-assigned lanes use `fo gremlin start --lane development` (or the
-assigned lane ID). `fo verify` runs the former staged pipeline at checkpoints.
+assigned lane ID). `fo check` is the checkpoint of a change.
 
 Commands above use `fo` as shorthand for that selected driver. Never execute a
 wildcard/newest build artifact to bypass freshness. Use the updated CLI after a

@@ -1,18 +1,15 @@
 module fo_cli_entry
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, real64, int64
     use, intrinsic :: iso_c_binding, only: c_long_long
-    use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
-    use fx_dag, only: dag_t, dag_topo_sort
-    use fo_dag_bridge, only: build_dag_from_units
+    use fo_scan, only: MAX_PATH
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &
         backend_test, backend_test_names, BACKEND_NONE, &
         BACKEND_NATIVE, BACKEND_CMAKE, profile_flags, backend_profile
-    use fo_check, only: fo_changed_modules, &
-        collect_failed_test_names
+    use fo_check, only: collect_failed_test_names
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, &
         array_temporary_warnings_from_log
     use fo_reserve, only: reserve
-    use fo_util, only: make_tmpfile, delete_tmpfile, wall_time_seconds
+    use fo_util, only: make_tmpfile, delete_tmpfile
     use fo_fs, only: fs_stat, fs_canonical_path
     use fo_build_tree, only: native_output_dir
     use fo_test_results, only: test_result_entry_t, &
@@ -26,12 +23,10 @@ module fo_cli_entry
     use fo_project_load, only: project_set_changed_base
     use fo_project_load, only: project_has_model, &
         project_run_cases, project_list_text, project_list_json, &
-        project_select, project_run_affected, &
-        project_load, project_inventory_cases, project_build_cases, &
+        project_select, project_load, project_inventory_cases, project_build_cases, &
         project_list_expand
     use fo_test_budget, only: test_set_retry_options, test_strict_flaky
-    use fo_fmt, only: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED, &
-        write_git_changed_source_list
+    use fo_fmt, only: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
     use fo_process, only: process_exit, process_run_argv_logged, argv_push, &
         process_configure_openmp, process_enter_toolchain, &
         process_restore_toolchain, process_export_self_driver, &
@@ -119,8 +114,6 @@ contains
             else
                 call cmd_test()
             end if
-        case ('verify')
-            call cmd_verify()
         case ('gremlin')
             call gremlin_cli_run()
         case ('cover')
@@ -175,177 +168,6 @@ contains
 
     contains
 
-        subroutine cmd_verify()
-            ! staged pipeline: static -> build -> test -> lint
-            type(backend_t) :: b
-            type(dag_t) :: dag
-            type(scan_unit_t), allocatable :: units(:)
-            integer :: n_units, ierr, exitcode
-            integer, allocatable :: order(:), changed_ids(:), affected_ids(:)
-            integer :: n_order, n_changed, n_affected
-            integer :: n_cached, i, n_test_names
-            real(real64) :: t0, t1
-            character(len=MAX_PATH), allocatable :: filenames(:), changed_files(:)
-            character(len=512) :: build_log, test_log
-            character(len=:), allocatable :: failed_tests(:)
-            integer :: n_failed_tests
-            logical :: has_cycle
-
-            t0 = wall_time_seconds()
-
-            b = detect_backend(fs_canonical_path('.'))
-            if (b%kind == BACKEND_NONE) then
-                write (output_unit, '(a)') 'fo: no Fortran project detected'
-                return
-            end if
-
-            ! 1. static: scan + DAG cycle check
-            call scan_dir(trim(b%project_dir), units, n_units, ierr)
-            if (ierr /= 0) then
-                write (error_unit, '(a)') 'Static: FAIL scan error'
-                stop 1
-            end if
-
-            ! graceful skip for non-Fortran directories
-            if (n_units == 0) return
-
-            call build_dag_from_units(units, n_units, dag)
-            allocate (order(dag%n_nodes))
-            call dag_topo_sort(dag, order, n_order, has_cycle)
-            if (has_cycle) then
-                write (error_unit, '(a,i0,a,i0,a)') &
-                    'Static: warning: ', dag%n_nodes - n_order, ' of ', dag%n_nodes, &
-                    ' modules in possible cycle (continuing with build)'
-            end if
-
-            ! compute changed modules (rebuilds dag internally)
-            call fo_changed_modules(trim(b%project_dir), dag, changed_ids, n_changed, &
-                affected_ids, n_affected, n_cached, ierr, &
-                filenames=filenames)
-            if (ierr /= 0) then
-                write (error_unit, '(a)') 'Static: FAIL scan or dag error'
-                stop 1
-            end if
-
-            write (output_unit, '(a,i0,a,i0,a,i0,a)') &
-                'Static: OK (', dag%n_nodes, ' modules, ', n_changed, &
-                ' changed, ', n_affected, ' affected)'
-
-            ! 2. build through the action/output store
-            call make_tmpfile('fo-build', build_log)
-            call backend_build(b, exitcode, log_file=build_log)
-            if (exitcode /= 0) then
-                write (error_unit, '(a)') 'Build: FAIL'
-                call report_build_result(build_log)
-                call process_exit(1)
-            end if
-            call report_array_temporary_warnings(build_log)
-            call delete_tmpfile(build_log)
-            write (output_unit, '(a)') 'Build: OK'
-
-            ! 3. test: the cases the Git delta affects (the selection of
-            ! `fo test --only-changed`; the default selection, slow excluded)
-            call make_tmpfile('fo-test', test_log)
-            call project_run_affected(b, '', .false., test_log, exitcode, &
-                n_test_names)
-            if (n_test_names == 0 .and. exitcode == 0) then
-                call delete_tmpfile(test_log)
-                t1 = wall_time_seconds()
-                write (output_unit, '(a,f0.1,a)') &
-                    'Tests: skipped, no affected tests (', t1 - t0, 's)'
-            else
-                if (exitcode /= 0) then
-                    call collect_failed_test_names(test_log, failed_tests, &
-                        n_failed_tests)
-                    write (error_unit, '(a)') 'Tests: FAIL'
-                    call report_failed_tests(failed_tests, n_failed_tests)
-                    call process_exit(1)
-                end if
-                call delete_tmpfile(test_log)
-                write (output_unit, '(a)') 'Tests: OK'
-            end if
-
-            ! 4. lint: the rules that read only the source, without the warnings of
-            ! the compiler.
-            block
-                use fo_language, only: is_urgent, language_check, message_t, message_text
-                use fortstd_string, only: string_list_t
-                type(message_t), allocatable :: mistakes(:), advice(:)
-                type(string_list_t) :: checked
-                character(len=:), allocatable :: reason
-                logical :: is_complete
-                character(len=MAX_PATH), allocatable :: lint_files_list(:)
-                character(len=MAX_PATH) :: lint_line
-                character(len=512) :: lint_list_file
-                integer :: li, lint_unit, lint_ios, n_lint_files
-                logical :: git_ok
-
-                call reserve(lint_files_list, n_changed)
-                call make_tmpfile('fo-lint-files', lint_list_file)
-                call write_git_changed_source_list(trim(b%project_dir), &
-                    lint_list_file, git_ok, &
-                    n_lint_files)
-                if (git_ok) then
-                    n_lint_files = 0
-                    open (newunit=lint_unit, file=trim(lint_list_file), &
-                        status='old', iostat=lint_ios)
-                    if (lint_ios == 0) then
-                        do
-                            read (lint_unit, '(a)', iostat=lint_ios) lint_line
-                            if (lint_ios /= 0) exit
-                            n_lint_files = n_lint_files + 1
-                            call reserve(lint_files_list, n_lint_files)
-                            lint_files_list(n_lint_files) = trim(lint_line)
-                        end do
-                        close (lint_unit)
-                    end if
-                else
-                    n_lint_files = n_changed
-                    do i = 1, n_changed
-                        lint_files_list(i) = filenames(changed_ids(i))
-                    end do
-                end if
-                call delete_tmpfile(lint_list_file)
-
-                do li = 1, n_lint_files
-                    if (.not. checked%has(trim(lint_files_list(li)))) &
-                        call checked%push(trim(lint_files_list(li)))
-                end do
-                call language_check(trim(b%project_dir), checked, mistakes, &
-                    is_complete, reason, advice)
-                advice = pack(advice, is_urgent(advice))
-                do li = 1, size(mistakes)
-                    write (error_unit, '(a)', advance='no') message_text(mistakes(li))
-                end do
-                do li = 1, size(advice)
-                    write (error_unit, '(a)', advance='no') message_text(advice(li))
-                end do
-                if (size(mistakes) + size(advice) > 0) then
-                    write (error_unit, '(2(a,i0),a)') 'Lint: FAIL (', &
-                        size(mistakes), ' errors, ', size(advice), ' advice)'
-                    stop 1
-                end if
-            end block
-            write (output_unit, '(a)') 'Lint: OK'
-
-            ! 5. fmt --check
-            block
-                integer :: fmt_exit
-                character(len=8192) :: fmt_out
-                call reserve(changed_files, n_changed)
-                do i = 1, n_changed
-                    changed_files(i) = filenames(changed_ids(i))
-                end do
-                call fmt_sources(trim(b%project_dir), FMT_SELECT_CHANGED, .true., &
-                    changed_files, n_changed, fmt_out, fmt_exit)
-                if (len_trim(fmt_out) > 0) write (error_unit, '(a)') trim(fmt_out)
-                if (fmt_exit /= 0) write (error_unit, '(a)') 'Fmt: WARN'
-            end block
-
-            t1 = wall_time_seconds()
-            write (output_unit, '(a,f0.1,a)') 'All stages passed (', t1 - t0, 's)'
-        end subroutine cmd_verify
-
         subroutine print_usage()
             write (output_unit, '(a)') 'fo - Fortran build driver'
             write (output_unit, '(a)') ''
@@ -355,7 +177,6 @@ contains
             write (output_unit, '(a)') 'usage: fo [command]'
             write (output_unit, '(a)') ''
             write (output_unit, '(a)') '  (none)     start or attach Gremlin for this project'
-            write (output_unit, '(a)') '  verify     static -> build -> test -> lint -> fmt hint'
             write (output_unit, '(a)') '  build      build only (--flag "-O0")'
             write (output_unit, '(a)') &
                 '  build --tests   also build test programs (--case NAME: what NAME needs)'
@@ -372,7 +193,7 @@ contains
                 '  run --native <source> [args]  compile with ffc, then run'
             write (output_unit, '(a)') &
                 '  build --native [-o <exe>] <source>...  compile and link with ffc'
-            write (output_unit, '(a)') '  check      build + test, one-line status'
+            write (output_unit, '(a)') '  check      build, affected tests, lint and format of changed files'
             write (output_unit, '(a)') '  check --json=compact  bounded agent JSON'
             write (output_unit, '(a)') '  check --json=full  JSON status with diagnostics'
             write (output_unit, '(a)') '  changed    list changed and affected modules'
@@ -490,9 +311,6 @@ contains
                 call print_install_usage()
             case ('test')
                 call print_test_usage()
-            case ('verify')
-                write (output_unit, '(a)') &
-                    'usage: fo verify  static checks, build, tests, lint and format hint'
             case ('exec')
                 call print_exec_usage()
             case ('run')

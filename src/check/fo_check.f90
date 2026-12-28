@@ -16,10 +16,11 @@ module fo_check
     use fo_fs, only: fs_collect_files
     use fo_test_results, only: read_logical_line
     use fo_reserve, only: reserve
+    use fo_language, only: check_changed, message_t
     implicit none
     private
     public :: check_result_t, test_result_t, fo_check_run, fo_changed_modules
-    public :: should_report_language
+    public :: check_passed, should_report_language
     public :: collect_failed_test_names
 
 
@@ -33,6 +34,9 @@ module fo_check
     type :: check_result_t
         logical :: build_ok = .false.
         logical :: tests_ok = .false.
+        !! What fortcheck finds in the changed files.
+        type(message_t), allocatable :: findings(:)
+        character(len=:), allocatable :: not_checked
         integer :: n_modules = 0
         integer :: n_cached = 0
         integer :: n_changed = 0
@@ -59,6 +63,13 @@ module fo_check
     end type check_result_t
 
 contains
+
+    logical function check_passed(res)
+        type(check_result_t), intent(in) :: res
+
+        check_passed = res%build_ok .and. res%tests_ok
+        if (allocated(res%findings)) check_passed = check_passed .and. size(res%findings) == 0
+    end function check_passed
 
     logical function should_report_language(res) result(report)
         !! The compiler decides whether a build is right. Its first failure
@@ -491,22 +502,38 @@ contains
             res%hint = 'no tests selected by the Git delta; '// &
                 'run fo test for the default suite'
             res%rerun = 'fo test'
-            t1 = wall_time_seconds()
-            res%elapsed = real(t1 - t0)
-            return
-        end if
-        res%tests_ok = (exitcode == 0)
-        call parse_test_log(test_log, res%test_results, res%n_test_results)
-        if (.not. res%tests_ok) then
-            call summarize_backend_failure('test', test_log, 'fo test', res)
         else
-            call reconcile_test_outcome(res, test_log)
-            if (res%tests_ok) call delete_tmpfile(test_log)
+            res%tests_ok = (exitcode == 0)
+            call parse_test_log(test_log, res%test_results, res%n_test_results)
+            if (.not. res%tests_ok) then
+                call summarize_backend_failure('test', test_log, 'fo test', res)
+            else
+                call reconcile_test_outcome(res, test_log)
+                if (res%tests_ok) call delete_tmpfile(test_log)
+            end if
+        end if
+        if (res%tests_ok) then
+            call check_changed(trim(project_dir), res%findings, res%not_checked)
+            if (size(res%findings) > 0) call report_findings(res)
         end if
 
         t1 = wall_time_seconds()
         res%elapsed = real(t1 - t0)
     end subroutine fo_check_run
+
+    subroutine report_findings(res)
+        type(check_result_t), intent(inout) :: res
+        character(len=16) :: digits
+
+        write (digits, '(i0)') size(res%findings)
+        associate (first => res%findings(1))
+            call set_failure(res, 'lint', '', trim(digits)//' finding(s) in changed files, first: '// &
+                first%reason, 'fo lint has all findings', 'fo lint', '')
+            res%diag_file = first%file
+            res%diag_line = first%line
+            res%diag_column = first%column
+        end associate
+    end subroutine report_findings
 
     subroutine reconcile_test_outcome(res, log_file)
         !! The runner exit code and the summary lines the suites print are two

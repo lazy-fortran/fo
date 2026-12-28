@@ -4,7 +4,7 @@ program test_lint
     use fo_test_harness, only: string_list_t, process_result_t, list_add
     use fo_test_harness, only: make_scratch, make_directory, join_path, write_text, &
         read_text, remove_path, assert_true, assert_equal_integer, assert_contains, &
-        assert_not_contains, finish_assertions
+        assert_not_contains, finish_assertions, run_git
     use fo_test_cli, only: resolve_driver, run_fo
     implicit none
 
@@ -32,6 +32,7 @@ program test_lint
     call test_macro_in_include()
     call test_order_of_evaluation()
     call test_idle_test()
+    call test_short_checks()
     call test_ignored_status()
     call test_copies_in_build()
     call test_sources_in_build()
@@ -143,7 +144,7 @@ contains
         !! A test that cannot fail stops also the short check, other programs do not.
         character(len=*), parameter :: text = 'implicit none'//nl// &
             'print *, "some tests failed"'//nl//'end program'//nl
-        type(string_list_t) :: verify
+        type(string_list_t) :: check
 
         call new_project('idle')
         call make_directory(join_path(project, 'app'))
@@ -163,12 +164,61 @@ contains
         call assert_contains(result%stdout, 'test/test_prints.f90:1:9: advice: ', &
             'its place')
         call assert_contains(result%stdout, '[cannot-fail]', 'the rule')
-        call list_add(verify, 'verify')
-        call run_fo(driver, verify, project, cache, result)
-        call assert_equal_integer(result%exit_code, 1, 'the short check')
+        call list_add(check, 'check')
+        call run_fo(driver, check, project, cache, result)
+        call assert_equal_integer(result%exit_code, 1, 'the check')
         call assert_contains(result%stderr, '[cannot-fail]', 'its reason')
-        call assert_contains(result%stderr, 'Lint: FAIL (0 errors, 1 advice)', 'its end')
     end subroutine test_idle_test
+
+    subroutine test_short_checks()
+        !! `check` stops at what `lint` reports, in the files that changed.
+        character(len=*), parameter :: race = 'src/race.f90:6:17: advice: '// &
+            'another iteration writes this element [data-race]'
+        character(len=*), parameter :: status = 'src/s.f90:4:32: advice: '
+        type(string_list_t) :: check, json
+
+        call new_project('short')
+        call git([character(len=4) :: 'init', '-q'])
+        call list_add(check, 'check')
+        call list_add(json, 'check')
+        call list_add(json, '--json=compact')
+        call write_text(join_path(project, 'src/s.f90'), &
+            'subroutine s()'//nl//'    implicit none'//nl//'    integer :: ios'//nl// &
+            '    open (10, file="x", iostat=ios)'//nl//'end subroutine s'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, status, 'lint')
+        call run_fo(driver, check, project, cache, result)
+        call assert_equal_integer(result%exit_code, 1, 'check stops')
+        call assert_contains(result%stderr, status, 'check says the same')
+        call git([character(len=8) :: 'add', 'src', 'fpm.toml'])
+        call git([character(len=24) :: '-c', 'user.name=t', '-c', &
+            'user.email=t@example.org', 'commit', '-q', '-m', 's'])
+        call run_fo(driver, check, project, cache, result)
+        call assert_equal_integer(result%exit_code, 0, 'an old finding does not stop')
+
+        call write_text(join_path(project, 'src/race.f90'), &
+            'subroutine race(a)'//nl//'    implicit none'//nl// &
+            '    real, intent(inout) :: a(:)'//nl//'    integer :: i'//nl// &
+            '    do concurrent (i = 2:size(a))'//nl//'        a(i) = a(i - 1)'//nl// &
+            '    end do'//nl//'end subroutine race'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, race, 'lint')
+        call run_fo(driver, check, project, cache, result)
+        call assert_equal_integer(result%exit_code, 1, 'check stops at a new file')
+        call assert_contains(result%stderr, race, 'check says the same')
+        call assert_not_contains(result%stderr, status, 'and nothing of the old file')
+        call run_fo(driver, json, project, cache, result)
+        call assert_equal_integer(result%exit_code, 1, 'check as JSON stops')
+        call assert_contains(result%stdout, '"ok":false,"stage":"lint"', 'its stage')
+    end subroutine test_short_checks
+
+    subroutine git(arguments)
+        character(len=*), intent(in) :: arguments(:)
+        integer :: exit_code
+
+        call run_git(project, arguments, exit_code)
+        call assert_equal_integer(exit_code, 0, 'git '//trim(arguments(1)))
+    end subroutine git
 
     subroutine test_ignored_status()
         !! Tests compare results, so only other files are named.

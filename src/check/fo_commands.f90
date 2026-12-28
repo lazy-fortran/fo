@@ -12,9 +12,10 @@ module fo_commands
     use fo_cache, only: cache_schema, cache_store_root
     use fo_capabilities, only: capabilities_t, detect_capabilities, &
         capabilities_text, capabilities_json
-    use fo_check, only: check_result_t, fo_check_run, fo_changed_modules, &
+    use fo_check, only: check_passed, check_result_t, fo_check_run, fo_changed_modules, &
         should_report_language
     use fo_check_output, only: check_result_compact_json, check_result_full_json
+    use fo_fmt, only: fmt_sources, FMT_SELECT_CHANGED
     use fo_language, only: language_check, message_t, message_text
     use fo_unused_imports, only: fix_unused_imports, is_import
     use fo_install, only: install_native_executables
@@ -331,7 +332,13 @@ contains
 
         call err%clear()
         if (should_report_language(res)) call language_report(trim(dir), err)
-        ok = res%build_ok .and. res%tests_ok
+        if (allocated(res%findings)) then
+            do i = 1, size(res%findings)
+                call err%add(message_text(res%findings(i)))
+            end do
+        end if
+        if (allocated(res%not_checked)) call err%add(not_checked_text(res%not_checked))
+        ok = check_passed(res)
         exitcode = 0
         if (.not. ok) exitcode = 1
 
@@ -346,8 +353,11 @@ contains
                 call add_summary(out, res)
                 if (res%n_in_cycle > 0) call add_line(err, 'Warning: '// &
                     trim(cycle_text(res)))
+                call add_format_hint(trim(dir), err)
             else if (.not. res%build_ok) then
                 call add_line(out, 'Build: FAIL '//trim(res%error_msg))
+            else if (res%tests_ok) then
+                call add_line(out, 'Build: OK Lint: FAIL '//trim(res%error_msg))
             else
                 write (elapsed, '(i0,a,i0,a,i0,a)') res%n_cached, ' cached, ', &
                     res%n_changed, ' changed, ', res%n_affected, ' affected'
@@ -362,6 +372,27 @@ contains
         call strip_dir(text, dir)
         call strip_dir(err_text, dir)
     end subroutine command_check
+
+    pure function not_checked_text(reason) result(text)
+        character(len=*), intent(in) :: reason
+        character(len=:), allocatable :: text
+
+        text = ''
+        if (len(reason) > 0) text = 'fo lint: not checked:'//LF//reason//LF
+    end function not_checked_text
+
+    subroutine add_format_hint(dir, err)
+        character(len=*), intent(in) :: dir
+        type(builder_t), intent(inout) :: err
+        character(len=1), parameter :: no_files(0) = [character(len=1) ::]
+        character(len=8192) :: list
+        integer :: status
+
+        call fmt_sources(dir, FMT_SELECT_CHANGED, .true., no_files, 0, list, status)
+        if (status == 0) return
+        if (len_trim(list) > 0) call add_line(err, trim(list))
+        call add_line(err, 'Fmt: WARN, fo fmt --changed formats the changed files')
+    end subroutine add_format_hint
 
     function failed_tests_text(failed, n_failed) result(text)
         !! List every failing test, not just the first: a single reported
@@ -563,8 +594,7 @@ contains
             call add_line(out, trim(scratch))
             tail = out%str()
         end if
-        if (len(language_reason) > 0) err_text = err_text// &
-            'fo lint: not checked:'//LF//language_reason//LF
+        err_text = err_text//not_checked_text(language_reason)
         if (n_advice + n_warnings + n_mistakes > 0) exitcode = 1
         call strip_dir(text, dir)
     end subroutine command_lint

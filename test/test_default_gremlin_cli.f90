@@ -8,12 +8,12 @@ program test_default_gremlin_cli
     use fo_test_json, only: json_invalid
     implicit none
 
-    character(:), allocatable :: driver, scratch, project, cache, state, verify_dir
+    character(:), allocatable :: driver, scratch, project, cache, state
     character(:), allocatable :: first_session, second_session, message
     type(string_list_t) :: arguments
-    type(process_result_t) :: first, second, verify_result, query_result
+    type(process_result_t) :: first, second, query_result
     type(json_value_t) :: first_json, second_json, query_json, field
-    logical :: valid, compiled_module_exists
+    logical :: valid
     integer :: summary_bytes, full_bytes
 
     call gremlin_setup(driver, scratch, project, cache, state)
@@ -136,33 +136,9 @@ program test_default_gremlin_cli
     if (len(first_session) > 0) &
         call gremlin_stop_lane(driver, project, cache, state, 'default', first_session)
 
-    verify_dir = join_path(scratch, 'verify-project')
-    call make_directory(join_path(verify_dir, 'src'))
-    call write_text(join_path(verify_dir, 'fpm.toml'), 'name = "verify_probe"'// &
-        new_line('a'))
-    call write_text(join_path(verify_dir, 'src/verify_module.f90'), &
-        'module verify_module'//new_line('a')//'implicit none'//new_line('a')// &
-        'integer, parameter :: verify_value = 19'//new_line('a')// &
-        'end module verify_module'//new_line('a'))
-    arguments = string_list_t()
-    call list_add(arguments, 'verify')
-    call gremlin_run(driver, verify_dir, cache, state, arguments, verify_result, &
-        timeout=30000)
-    call assert_process_ok(verify_result, 'fo verify runs the existing pipeline')
-    call assert_contains(verify_result%stdout, 'Static: OK', &
-        'verify executes the static pipeline stage')
-    call assert_contains(verify_result%stdout, 'Build: OK', &
-        'verify executes the native build stage')
-    inquire (file=join_path(verify_dir, 'build/fo/mod/verify_module.mod'), &
-        exist=compiled_module_exists)
-    call assert_true(compiled_module_exists, &
-        'verify produces the native module artifact')
-    call assert_contains(verify_result%stdout, 'All stages passed', &
-        'verify reaches the prior pipeline completion path')
-
     call remove_tree(scratch)
     call finish_assertions()
-    write (*, '(a)') 'default-gremlin-cli: summary/full routing and verify pass'
+    write (*, '(a)') 'default-gremlin-cli: summary/full routing pass'
 contains
 
     subroutine run_query(action, detail, wait_ms, driver, project, &

@@ -10,8 +10,8 @@ fo test [NAME ...]         build and run tests
 fo test --only-changed     run tests affected by changed modules
 fo run NAME [ARGS...]      build and run an application or example
 fo run FILE.f90 [ARGS...]  run a scratch program against a CMake build tree
-fo verify                  static checks, build, tests, lint, format check
-fo check --json=compact    one bounded JSON object with build and test status
+fo check                   build, affected tests, lint and format of changed files
+fo check --json=compact    the same as one bounded JSON object
 fo changed                 changed modules and their reverse dependents
 fo graph [--dot]           module dependency graph
 fo lint                    errors, races, contracts, compiler warnings
