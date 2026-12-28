@@ -210,17 +210,25 @@ contains
     end subroutine test_index_set_cost
 
     subroutine test_index_retain(ix, model)
-        !! Drop the cases the model no longer has.
+        !! Drop the cases the model no longer has. The cases of an executable
+        !! that this run did not list stay.
         use fo_project_model, only: model_find_case
+        use fo_test_cases, only: CASE_SEP
         type(test_index_t), intent(inout) :: ix
         type(project_model_t), intent(in) :: model
         type(test_index_t) :: kept
-        integer :: k
+        integer :: k, at, parent
 
         allocate (kept%names(0), kept%status(0), kept%digests(0), kept%programs(0))
         allocate (kept%cpu_ms(0), kept%peak_kb(0), kept%write_bytes(0))
         do k = 1, ix%n
-            if (model_find_case(model, ix%names(k)%s) == 0) cycle
+            if (model_find_case(model, ix%names(k)%s) == 0) then
+                at = index(ix%names(k)%s, CASE_SEP)
+                if (at < 2) cycle
+                parent = model_find_case(model, ix%names(k)%s(1:at - 1))
+                if (parent == 0) cycle
+                if (model%cases(parent)%expanded) cycle
+            end if
             call test_index_set(kept, ix%names(k)%s, ix%status(k)%s, &
                 ix%digests(k)%s, ix%programs(k)%s)
             call test_index_set_cost(kept, ix%names(k)%s, ix%cpu_ms(k), &

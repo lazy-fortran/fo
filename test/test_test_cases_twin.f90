@@ -131,6 +131,27 @@ contains
             backend//' slow case')
         call assert_contains(result%stdout//result%stderr, 'SLOW', &
             backend//' a SLOW line is shown')
+
+        ! failed() finds the failed cases of an executable that lists them,
+        ! also after a run of another executable.
+        call remove_path(state)
+        call run(dir, env, 'flaky fails', result, [character(len=24) :: 'test', &
+            'test_sched::steady', 'test_sched::flaky', '--retries', '0'])
+        call run(dir, env, 'other', result, [character(len=24) :: 'test', 'test_multi'])
+        call run(dir, env, 'failed', result, [character(len=24) :: 'test', 'test_*', &
+            '-E', 'failed()', '--json=full'])
+        call assert_equal_integer(json_size(json_member(parsed(result), 'tests')), 2, &
+            backend//' failed() runs the failed cases: '//result%stdout//result%stderr)
+        call assert_not_contains(result%stdout, 'test_sched::steady', &
+            backend//' failed() leaves out a case that passed')
+        call assert_contains(result%stdout, 'test_sched::flaky', &
+            backend//' failed() runs a failed case')
+        call run(dir, env, 'not failed', result, [character(len=24) :: 'test', &
+            'test_sched', '-E', '!failed()', '--list'])
+        call assert_contains(result%stdout, 'test_sched::steady', &
+            backend//' !failed() finds a passed case beside a failed one')
+        call assert_not_contains(result%stdout, 'test_sched::slow', &
+            backend//' !failed() leaves out the failed case')
     end subroutine run_backend
 
     subroutine run(dir, env, label, result, arguments)

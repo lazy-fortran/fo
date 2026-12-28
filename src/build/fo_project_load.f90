@@ -327,20 +327,36 @@ contains
         type(model_request_t), intent(out) :: local
         type(test_index_t) :: recorded
         logical :: uses_affected, uses_failed
-        integer :: i, k
+        integer :: i, k, at
 
         local = request
         call filter_flags(request, uses_affected, uses_failed)
         if (.not. uses_failed) return
         call test_index_load(test_index_dir(model, trim(b%project_dir)), recorded)
-        allocate (local%failed(model%n_cases))
+        allocate (local%failed(model%n_cases), local%some_failed(model%n_cases))
         local%failed = .false.
+        local%some_failed = .false.
         do i = 1, model%n_cases
             k = test_index_find(recorded, model%cases(i)%name)
-            if (k == 0) cycle
-            local%failed(i) = recorded%status(k)%s == 'FAIL' .or. &
-                recorded%status(k)%s == 'TIMEOUT' .or. recorded%status(k)%s == 'LIMIT'
+            if (k > 0) local%failed(i) = failed(k)
         end do
+        do k = 1, recorded%n
+            if (.not. failed(k)) cycle
+            at = index(recorded%names(k)%s, CASE_SEP)
+            if (at < 2) cycle
+            i = model_find_case(model, recorded%names(k)%s(1:at - 1))
+            if (i == 0) cycle
+            local%some_failed(i) = .not. model%cases(i)%expanded
+        end do
+
+    contains
+
+        logical function failed(k)
+            integer, intent(in) :: k
+
+            failed = recorded%status(k)%s == 'FAIL' .or. &
+                recorded%status(k)%s == 'TIMEOUT' .or. recorded%status(k)%s == 'LIMIT'
+        end function failed
     end subroutine attach_recorded_failures
 
     subroutine resolve_loaded(model, request, selection, ierr, message)
@@ -1885,6 +1901,7 @@ contains
         logical, intent(in), optional :: build
         logical, intent(out), optional :: built
         character(len=1024) :: log_file
+        type(model_request_t) :: local
         integer :: n, code
 
         ierr = 0
@@ -1902,7 +1919,8 @@ contains
         end if
         call expand_listed(b, flags, model, selection%cases, n, ierr, message)
         if (ierr /= 0 .or. n == 0) return
-        call resolve_loaded(model, request, selection, ierr, message)
+        call attach_recorded_failures(b, model, request, local)
+        call resolve_loaded(model, local, selection, ierr, message)
     end subroutine project_list_expand
 
     subroutine project_expand_cases(b, flags, model, n_expanded, ierr, message, &
