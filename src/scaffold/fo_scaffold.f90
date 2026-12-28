@@ -117,10 +117,11 @@ contains
         if (ierr /= 0) return
 
         write (unit, '(a)') 'program main'
-        write (unit, '(a)') '    use lib_'//trim(name)//', only: greet'
+        write (unit, '(a)') '    use, intrinsic :: iso_fortran_env, only: output_unit'
+        write (unit, '(a)') '    use lib_'//trim(name)//', only: greeting'
         write (unit, '(a)') '    implicit none'
         write (unit, '(a)') ''
-        write (unit, '(a)') '    call greet()'
+        write (unit, '(a)') '    write (output_unit, ''(a)'') greeting()'
         write (unit, '(a)') ''
         write (unit, '(a)') 'end program main'
 
@@ -140,15 +141,15 @@ contains
         write (unit, '(a)') 'module lib_'//trim(name)
         write (unit, '(a)') '    implicit none'
         write (unit, '(a)') '    private'
-        write (unit, '(a)') '    public :: greet'
+        write (unit, '(a)') '    public :: greeting'
         write (unit, '(a)') ''
         write (unit, '(a)') 'contains'
         write (unit, '(a)') ''
-        write (unit, '(a)') '    subroutine greet()'
-        write (unit, '(a)') '        use, intrinsic :: iso_fortran_env, only: output_unit'
-        write (unit, '(a)') '        write (output_unit, ''(a)'') ''Hello from ' &
-            //trim(name)//''''
-        write (unit, '(a)') '    end subroutine greet'
+        write (unit, '(a)') '    pure function greeting() result(text)'
+        write (unit, '(a)') '        character(len=:), allocatable :: text'
+        write (unit, '(a)') ''
+        write (unit, '(a)') '        text = ''Hello from '//trim(name)//''''
+        write (unit, '(a)') '    end function greeting'
         write (unit, '(a)') ''
         write (unit, '(a)') 'end module lib_'//trim(name)
 
@@ -166,10 +167,10 @@ contains
         if (ierr /= 0) return
 
         write (unit, '(a)') 'program test_'//trim(name)
-        write (unit, '(a)') '    use lib_'//trim(name)//', only: greet'
+        write (unit, '(a)') '    use lib_'//trim(name)//', only: greeting'
         write (unit, '(a)') '    implicit none'
         write (unit, '(a)') ''
-        write (unit, '(a)') '    call greet()'
+        write (unit, '(a)') '    if (greeting() /= ''Hello from '//trim(name)//''') error stop ''wrong greeting'''
         write (unit, '(a)') ''
         write (unit, '(a)') 'end program test_'//trim(name)
 

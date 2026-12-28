@@ -456,10 +456,11 @@ contains
             'integer(c_int) function getpid() bind(C, name="'//gremlin_pid_binding()//'")'// &
             new_line('a')//'import :: c_int'//new_line('a')// &
             'end function getpid'//new_line('a')//'end interface'//new_line('a')// &
-            'integer :: unit, gate_unit'//new_line('a')// &
+            'integer :: unit, gate_unit, open_status'//new_line('a')// &
             'character :: token'//new_line('a')// &
             'open(newunit=unit, file="'//ready_path// &
-                '", status="replace", action="write")'//new_line('a')// &
+                '", status="replace", action="write", iostat=open_status)'//new_line('a')// &
+            'if (open_status /= 0) error stop "no ready file"'//new_line('a')// &
             'write(unit, "(i0)") getpid()'//new_line('a')//'close(unit)'// &
             new_line('a')//gremlin_gate_read_source(gate_path)
         if (present(completed_path)) body = body//new_line('a')// &

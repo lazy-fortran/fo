@@ -11,6 +11,7 @@ program test_check
         RUN_RERUN_PENDING, RUN_FINISHED
     use fo_capabilities, only: capabilities_t, detect_capabilities, &
         capabilities_text, capabilities_json
+    use fo_language, only: language_work
     use fo_fmt, only: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, &
         FMT_SELECT_CHANGED
     use fo_cache, only: cache_store_root
@@ -24,6 +25,7 @@ program test_check
     character(len=1), parameter :: no_files(0) = [character(len=1) ::]
     integer :: n_pass, n_fail
 
+    call language_work()                    ! the check starts this program again
     n_pass = 0
     n_fail = 0
 

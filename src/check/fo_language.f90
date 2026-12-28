@@ -2,10 +2,11 @@ module fo_language
     !! The rules of the language, which fortcheck checks: every mistake in one
     !! run, also those that gfortran lets pass. A file is checked together with
     !! the sources of the modules it uses.
-    use fo_fmt, only: declares_generated_source
+    use fo_fmt, only: write_git_changed_source_list
     use fo_lint, only: collect_dependency_sources, is_test_source, project_test_dir
     use fo_scan, only: scan_file_cached, scan_source, scan_unit_t
     use fo_source_files, only: source_files
+    use fo_util, only: delete_tmpfile, make_tmpfile
     use fortcheck, only: check_files, check_options_t, message_t, message_text
     use fortstd_program, only: program_arguments
     use fortstd_status, only: status_t
@@ -14,7 +15,7 @@ module fo_language
     use fortcheck_worker, only: run_worker
     implicit none
     private
-    public :: is_urgent, language_check, language_check_document, language_work, message_t, message_text
+    public :: check_changed, language_check, language_check_document, language_work, message_t, message_text
 
     character(len=*), parameter :: WORK = '__check-language'
 
@@ -24,10 +25,18 @@ contains
         !! Does the work and ends the program if `check_files` has started it.
         type(string_list_t) :: arguments
 
+        if (.not. is_worker()) return
         call program_arguments(arguments)
-        if (arguments%n < 2) return
-        if (arguments%items(1)%s == WORK) call run_worker(2)
+        if (arguments%n > 1) call run_worker(2)
     end subroutine language_work
+
+    logical function is_worker()
+        type(string_list_t) :: arguments
+
+        call program_arguments(arguments)
+        is_worker = arguments%n > 0
+        if (is_worker) is_worker = arguments%items(1)%s == WORK
+    end function is_worker
 
     subroutine language_check(root, files, messages, is_complete, reason, advice, &
             is_strict)
@@ -52,15 +61,40 @@ contains
         if (present(advice)) advice = pack(all, all%is_advice)
     end subroutine language_check
 
-    elemental logical function is_urgent(advice)
-        !! Stops the short check too. The other rules have many findings in our
-        !! projects, which are repaired first.
-        type(message_t), intent(in) :: advice
+    subroutine check_changed(root, findings, reason)
+        !! What `fo lint` says without the compiler, in the files that differ
+        !! from the last commit. Without git: in all files. `reason`: what was
+        !! not checked and why, or empty.
+        character(len=*), intent(in) :: root
+        type(message_t), allocatable, intent(out) :: findings(:)
+        character(len=:), allocatable, intent(out) :: reason
+        type(string_list_t) :: files
+        type(check_options_t) :: options
+        character(len=512) :: list, line
+        integer :: unit, status, count
+        logical :: is_git, is_complete
 
-        is_urgent = advice%rule == 'unused-import' .or. &
-            advice%rule == 'cannot-fail' .or. advice%rule == 'data-race' .or. &
-            advice%rule == 'dangling-pointer'
-    end function is_urgent
+        call make_tmpfile('fo-changed-files', list)
+        call write_git_changed_source_list(root, list, is_git, count)
+        if (is_git) then
+            open (newunit=unit, file=trim(list), status='old', iostat=status)
+            do while (status == 0)
+                read (unit, '(a)', iostat=status) line
+                if (status /= 0) exit
+                if (.not. files%has(trim(line))) call files%push(trim(line))
+            end do
+            close (unit)
+        else
+            call source_files(root, files, status)
+        end if
+        call delete_tmpfile(list)
+        if (files%n > 0) then
+            call check(root, files, options, findings, is_complete, reason)
+        else
+            allocate (findings(0))
+            reason = ''
+        end if
+    end subroutine check_changed
 
     subroutine language_check_document(root, file, text, messages, reason)
         !! The file as an editor has it. The messages contain the advice.
@@ -92,14 +126,24 @@ contains
         integer :: i
 
         chosen = options
-        chosen%input%language = 'gnu'           ! what the compiler accepts too
-        chosen%are_tests = .true.
         reason = ''
         is_complete = .false.
+        if (is_worker()) then
+            ! Without this, a program that never calls language_work starts
+            ! itself again and again.
+            allocate (messages(0))
+            reason = 'this program does not call language_work at its start'
+            return
+        end if
         call program_own(chosen%program, status)
         call chosen%arguments%push(WORK)
         if (status%ok()) then
             all = with_modules(root, files, options)
+            call project_test_dir(root, test_folder)
+            do i = 1, all%n
+                if (is_test_source(root, all%items(i)%s, test_folder)) &
+                    call chosen%tests%push(all%items(i)%s)
+            end do
             call add_include_folders(root, chosen%input%folders)
             call check_files(all, chosen, found, missing, unread, is_complete, status)
         end if
@@ -110,20 +154,8 @@ contains
         end do
         allocate (messages(0))
         if (.not. allocated(found)) return
-        call project_test_dir(root, test_folder)
         do i = 1, size(found)
-            if (.not. files%has(found(i)%file)) cycle
-            if (found(i)%is_advice) then
-                if (declares_generated_source(found(i)%file)) cycle
-                ! A test compares what comes out, and its arrays are small.
-                if (any(found(i)%rule == [character(len=14) :: 'ignored-status', 'loop-order']) .and. &
-                    is_test_source(root, found(i)%file, test_folder)) cycle
-                if (found(i)%rule == 'cannot-fail') then
-                    ! Benchmarks only measure.
-                    if (index(found(i)%reason, ': bench_') > 0) cycle
-                    if (.not. is_test_source(root, found(i)%file, test_folder)) cycle
-                end if
-            end if
+            if (.not. files%has(found(i)%file)) cycle       ! of a dependency
             messages = [messages, found(i)]
         end do
         if (is_complete .or. size(messages) > 0 .or. size(found) == 0) return
@@ -174,14 +206,15 @@ contains
         type(string_list_t) :: all
         type(string_list_t) :: known, needed
         character(len=512), allocatable :: dependencies(:)
-        integer :: i, n, status
+        integer :: i, n, ignored
 
         all = files
         do i = 1, files%n
             call add_needs(files%items(i)%s, options, needed)
         end do
         if (needed%n == 0) return
-        call source_files(root, known, status)
+        ! Without a file, its modules are unknown, and nothing is said about them.
+        call source_files(root, known, ignored)
         call add_providers(known, options, needed, all)
         if (needed%n == 0) return
         call collect_dependency_sources(root, dependencies, n)
@@ -199,11 +232,11 @@ contains
         type(string_list_t), intent(inout) :: needed, all
         type(scan_unit_t), allocatable :: units(:)
         type(string_list_t) :: left
-        integer :: at, i, status
+        integer :: at, i, ignored
 
         allocate (units(known%n))
         do i = 1, known%n
-            call scan_file_cached(known%items(i)%s, units(i), status)
+            call scan_file_cached(known%items(i)%s, units(i), ignored)
         end do
         at = 0
         do while (at < needed%n)
@@ -226,12 +259,12 @@ contains
         type(check_options_t), intent(in) :: options
         type(string_list_t), intent(inout) :: needed
         type(scan_unit_t) :: unit
-        integer :: i, status
+        integer :: i, ignored
 
         if (is_open(file, options)) then
             call scan_source(options%input%open_text, file, unit)
         else
-            call scan_file_cached(file, unit, status)
+            call scan_file_cached(file, unit, ignored)
         end if
         do i = 1, unit%n_deps
             if (.not. needed%has(trim(unit%deps(i)))) call needed%push(trim(unit%deps(i)))

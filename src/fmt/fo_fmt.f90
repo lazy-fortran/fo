@@ -11,9 +11,9 @@ module fo_fmt
     use fortstd_string, only: to_lower
     use fx_path, only: path_dirname
     use fo_reserve, only: reserve
+    use fortcheck, only: is_generated
     implicit none
     private
-    public :: declares_generated_source
     public :: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
     public :: write_git_changed_source_list, fmt_check_lines, fmt_diff_lines
 
@@ -455,8 +455,11 @@ contains
                 read (header(start:stop_at), *, iostat=ios) first
             else
                 read (header(start:start + comma - 2), *, iostat=ios) first
-                read (header(start + comma:stop_at), *, iostat=ios) count
+                if (ios == 0) read (header(start + comma:stop_at), *, iostat=ios) count
             end if
+            if (ios == 0) return
+            first = 1
+            count = 1
         end subroutine side_counts
     end subroutine fmt_hunk_counts
 
@@ -832,32 +835,8 @@ contains
         character(len=*), intent(in) :: root, path
 
         fmt_skips_source = skip_generated_source(root, path, .false.)
-        if (.not. fmt_skips_source) fmt_skips_source = declares_generated_source(path)
+        if (.not. fmt_skips_source) fmt_skips_source = is_generated(trim(path))
     end function fmt_skips_source
-
-    logical function declares_generated_source(path)
-        !! True when one of the first five lines is a comment containing both
-        !! "generated" and "do not edit", case-insensitively.
-        character(len=*), intent(in) :: path
-
-        character(len=512) :: line, lowered
-        integer :: u, ios, k
-
-        declares_generated_source = .false.
-        open (newunit=u, file=trim(path), status='old', action='read', iostat=ios)
-        if (ios /= 0) return
-        do k = 1, 5
-            read (u, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            lowered = to_lower(adjustl(line))
-            if (index(lowered, '!') /= 1) cycle
-            if (index(lowered, 'generated') == 0) cycle
-            if (index(lowered, 'do not edit') == 0) cycle
-            declares_generated_source = .true.
-            exit
-        end do
-        close (u)
-    end function declares_generated_source
 
     logical function is_fortran_source(path)
         character(len=*), intent(in) :: path

@@ -1,5 +1,5 @@
 module fo_check_output
-    use fo_check, only: check_result_t
+    use fo_check, only: check_passed, check_result_t
     use fo_json_object, only: json_value_raw
     use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_array_start, json_array_end, json_key, &
@@ -17,7 +17,7 @@ contains
 
         if (len_trim(res%summary) > 0) then
             summary = res%summary
-        else if (res%build_ok .and. res%tests_ok) then
+        else if (check_passed(res)) then
             if (res%n_tests_selected == 0) then
                 summary = 'build passed; no affected tests ran'
             else
@@ -40,7 +40,7 @@ contains
         write (elapsed, '(f12.3)') res%elapsed
         ! The verdict comes first so a reader can stop after one line.
         call json_key_string(jb, 'summary', trim(agent_summary(res)))
-        call json_key_bool(jb, 'ok', res%build_ok .and. res%tests_ok)
+        call json_key_bool(jb, 'ok', check_passed(res))
         call json_key_string(jb, 'stage', trim(res%stage))
         call json_key_string(jb, 'target', trim(res%target))
         call json_key_string(jb, 'hint', trim(res%hint))
@@ -110,7 +110,7 @@ contains
         call compact_members(jb, res)
         call json_key(jb, 'diagnostics')
         call json_array_start(jb)
-        if (.not. (res%build_ok .and. res%tests_ok)) then
+        if (.not. check_passed(res)) then
             call json_object_start(jb)
             call json_key_string(jb, 'kind', trim(res%stage))
             call json_key_string(jb, 'file', trim(res%diag_file))
