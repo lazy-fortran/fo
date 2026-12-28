@@ -7,6 +7,14 @@ Issues define observable success and this plan orders delivery. Apply
 smallest complete change, and preserve supported behaviour and independent
 failure detection. The workspace master plan, when present, owns delivery order.
 
+## Role in the stack (2026-12-28)
+
+The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, dat keeps data, fx keeps tasks.
+
+- [ ] fo supplies the store of [dat](https://github.com/lazy-fortran/dat) to fx, and its own remote tier and size limits end there.
+- [ ] Gremlin runs as background tasks of fx, which any machine of the user may take.
+- [ ] Results carry their cost, so a full disk removes the cheapest ones first.
+
 ## System interface (2026-12-26)
 
 fo reaches the operating system only through the [system interface](https://github.com/lazy-fortran/fortstd/blob/main/SYSTEM.md) of fortstd, on Linux, macOS and
