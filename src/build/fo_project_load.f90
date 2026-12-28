@@ -1838,20 +1838,29 @@ contains
         character(len=*), intent(in) :: names(:)
         type(string_t), intent(in) :: filters(:)
         type(string_t), allocatable, intent(out) :: selected(:)
-        integer :: k, pos, next
+        integer :: k, n, pos, next
 
-        allocate (selected(0))
+        n = 0
+        do k = 1, size(names)
+            n = n + 1
+            do pos = 1, len(filters(k)%s) - 1
+                if (filters(k)%s(pos:pos) == new_line('a')) n = n + 1
+            end do
+        end do
+        allocate (selected(n))
+        n = 0
         do k = 1, size(names)
             if (len(filters(k)%s) == 0) then
-                selected = [selected, string_t(trim(names(k)))]
+                n = n + 1
+                selected(n)%s = trim(names(k))
                 cycle
             end if
             pos = 1
             do while (pos <= len(filters(k)%s))
                 next = index(filters(k)%s(pos:), new_line('a'))
                 if (next == 0) next = len(filters(k)%s) - pos + 2
-                selected = [selected, string_t(trim(names(k))//CASE_SEP// &
-                    filters(k)%s(pos:pos + next - 2))]
+                n = n + 1
+                selected(n)%s = trim(names(k))//CASE_SEP//filters(k)%s(pos:pos + next - 2)
                 pos = pos + next
             end do
         end do

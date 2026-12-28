@@ -27,9 +27,11 @@ module fo_gfortran_build
     use fo_fs, only: fs_sleep_ms
     use fo_process, only: process_set_memory_limit, TIMEOUT_MEMORY
     use fo_test_budget, only: test_timeout_seconds, test_budget_seconds, &
-        test_wall_cap_seconds, timeout_detail_into, test_policy, test_strict_flaky
+        test_wall_cap_seconds, timeout_detail_into, test_policy, test_strict_flaky, &
+        run_time_limit, run_time_seed
+    use fo_test_random, only: random_order
     use fo_test_cases, only: CASE_SEP, case_listing_t, case_list, &
-        case_matches, case_run_setup, case_filter_add, NO_PROTOCOL_REASON
+        case_choice_t, case_run_setup, NO_PROTOCOL_REASON
     use fx_action_cache, only: cache_set_file_hash_hook
     use fo_compdb, only: compdb_write
     use fo_diagnostics, only: COMPILE_DIRECTORY_LINE
@@ -125,6 +127,7 @@ module fo_gfortran_build
         integer(8) :: need_kb = 0
         logical :: flaky = .false.
         logical :: ran = .false.
+        logical :: failed_before = .false.
         !! Project-relative source, for the test-group match of its policy.
         character(len=MAX_PATH) :: source = ''
         !! One listed case of the executable (expand_current_cases): the
@@ -2080,7 +2083,8 @@ contains
 
         type(current_test_t), allocatable :: out(:)
         type(case_listing_t) :: listing
-        character(len=:), allocatable :: filter, args, env
+        character(len=:), allocatable :: args, env
+        type(case_choice_t) :: choice
         integer :: i, k, n
         logical :: any_case
 
@@ -2089,9 +2093,9 @@ contains
         do i = 1, n_tests
             call test_policy(config, trim(tests(i)%name), trim(tests(i)%source), &
                 tests(i)%retries, tests(i)%slow_period, tests(i)%slow_after)
-            filter = selected_filter(tests(i)%name, selected_names, n_selected)
+            choice = selected_cases(tests(i)%name, selected_names, n_selected)
             if (len_trim(tests(i)%args) > 0) then
-                if (len(filter) > 0) then
+                if (choice%n > 0) then
                     call fail_test(tests(i), 'cannot select cases of '// &
                         trim(tests(i)%name)//': it runs with arguments')
                 end if
@@ -2100,7 +2104,7 @@ contains
             end if
             call case_list(trim(tests(i)%bin), execution_cwd, listing)
             if (size(listing%names) == 0) then
-                if (len(filter) > 0) then
+                if (choice%n > 0) then
                     call fail_test(tests(i), 'cannot select cases of '// &
                         trim(tests(i)%name)//': '//listing%reason)
                 else if (listing%reason /= NO_PROTOCOL_REASON .and. &
@@ -2113,7 +2117,7 @@ contains
             end if
             any_case = .false.
             do k = 1, size(listing%names)
-                if (.not. case_matches(filter, listing%names(k)%s)) cycle
+                if (.not. choice%has(listing%names(k)%s)) cycle
                 any_case = .true.
                 call case_run_setup(listing%adapter, listing%names(k)%s, args, env)
                 call append_test(tests(i))
@@ -2126,7 +2130,7 @@ contains
             end do
             if (.not. any_case) then
                 call fail_test(tests(i), 'no case of '//trim(tests(i)%name)// &
-                    ' matches '//filter)
+                    ' matches '//choice%first)
                 call append_test(tests(i))
             end if
         end do
@@ -2166,21 +2170,20 @@ contains
         close (u)
     end subroutine fail_test
 
-    function selected_filter(name, selected_names, n_selected) result(filter)
-        !! The newline-joined case globs of the `name::glob` selections.
+    function selected_cases(name, selected_names, n_selected) result(choice)
+        !! The case names and globs of the `name::glob` selections.
         character(len=*), intent(in) :: name, selected_names(:)
         integer, intent(in) :: n_selected
-        character(len=:), allocatable :: filter
+        type(case_choice_t) :: choice
         integer :: i, p
 
-        filter = ''
         do i = 1, n_selected
             p = index(selected_names(i), CASE_SEP)
             if (p < 2) cycle
             if (trim(name) /= selected_names(i)(1:p - 1)) cycle
-            call case_filter_add(filter, trim(selected_names(i)(p + len(CASE_SEP):)))
+            call choice%add(trim(selected_names(i)(p + len(CASE_SEP):)))
         end do
-    end function selected_filter
+    end function selected_cases
 
     subroutine run_current_team(project_dir, execution_cwd, config, tests, n_tests)
         !! Run independent test executables as an OpenMP team, `FO_JOBS`-wide.
@@ -2195,7 +2198,9 @@ contains
         integer :: rerun_log
         integer :: team_width, n_shardable, shard_allow
         character(len=8) :: shard_txt
-        integer(8) :: clk0, clk1, clk_rate
+        integer(8) :: clk0, clk1, clk_rate, started
+        integer, allocatable :: order(:)
+        integer :: n_left
 
         ! The team is the concurrency. A conformance walker running inside a
         ! team member must not shard its own corpus on top of it: 24 test
@@ -2252,21 +2257,71 @@ contains
             team_omp_threads = max(1, native_jobs() / min(n_tests, native_jobs()))
         team_cases_done = 0
         call plan_memory_admission(project_dir, config, tests, n_tests)
+        order = team_order(tests(1:n_tests))
+        call system_clock(started)
         !$omp parallel do if (n_tests > 1) num_threads(max(1, min(n_tests, native_jobs()))) &
         !$omp& schedule(dynamic) private(i, rerun_log, clk0, clk1, clk_rate)
         do i = 1, n_tests
-            call run_one_current_test(project_dir, execution_cwd, config, tests(i), &
-                n_tests)
+            if (time_is_up(started)) cycle
+            call run_one_current_test(project_dir, execution_cwd, config, &
+                tests(order(i)), n_tests)
         end do
         !$omp end parallel do
+        n_left = count(.not. tests(1:n_tests)%ran)
+        if (n_left > 0) call note_time_limit(n_left, n_tests)
         ! Reruns are serial, in isolation, with the machine to themselves.
         team_omp_threads = 0
         ! A failure may have lost a race with a concurrent test; rerun each once,
         ! serially and in isolation, to tell a genuine failure from flakiness.
         do i = 1, n_tests
+            if (time_is_up(started)) exit
             call rerun_failed_current_test(execution_cwd, config, tests(i))
         end do
     end subroutine run_current_team
+
+    function team_order(tests) result(order)
+        !! As listed. With a time limit, cases that failed in their last run
+        !! and random others by turns: repairs show at once, and the rest is
+        !! sampled for new failures however many are known.
+        type(current_test_t), intent(in) :: tests(:)
+        integer, allocatable :: order(:)
+        integer, allocatable :: mixed(:), failed(:), others(:)
+        integer :: i, k
+
+        order = [(i, i = 1, size(tests))]
+        if (run_time_limit == 0) return
+        mixed = random_order(size(tests), run_time_seed)
+        failed = pack(mixed, tests(mixed)%failed_before)
+        others = pack(mixed, .not. tests(mixed)%failed_before)
+        k = 0
+        do i = 1, max(size(failed), size(others))
+            if (i <= size(failed)) then
+                k = k + 1
+                order(k) = failed(i)
+            end if
+            if (i <= size(others)) then
+                k = k + 1
+                order(k) = others(i)
+            end if
+        end do
+    end function team_order
+
+    logical function time_is_up(started)
+        integer(8), intent(in) :: started
+        integer(8) :: now, rate
+
+        time_is_up = .false.
+        if (run_time_limit == 0) return
+        call system_clock(now, rate)
+        time_is_up = now - started >= run_time_limit*rate
+    end function time_is_up
+
+    subroutine note_time_limit(n_left, n_tests)
+        integer, intent(in) :: n_left, n_tests
+
+        write (error_unit, '(a,i0,a,i0,a,i0,a)') 'fo: ', n_left, ' of ', n_tests, &
+            ' case(s) not run in ', run_time_limit, ' s'
+    end subroutine note_time_limit
 
     subroutine rerun_failed_current_test(execution_cwd, config, test)
         !! Retry a failed test alone, up to its retries times: a pass after a
@@ -2371,7 +2426,10 @@ contains
             close (u)
         end if
         do i = 1, n_tests
-            if (.not. tests(i)%ran) cycle
+            if (.not. tests(i)%ran) then
+                call delete_tmpfile(tests(i)%log)
+                cycle
+            end if
             if (tests(i)%flaky) then
                 call append_test_stdout_block(tests(i)%log, log_file, tests(i)%name)
             else if (tests(i)%exit == 0) then
@@ -4854,6 +4912,8 @@ contains
             k = test_index_find(recorded, trim(tests(i)%name))
             if (k == 0) cycle
             if (recorded%peak_kb(k) >= 0) tests(i)%need_kb = recorded%peak_kb(k)
+            tests(i)%failed_before = any(recorded%status(k)%s == &
+                [character(len=7) :: 'FAIL', 'TIMEOUT', 'LIMIT'])
         end do
     end subroutine plan_memory_admission
 

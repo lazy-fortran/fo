@@ -20,6 +20,7 @@ module fo_test_cache
     !! too if its PASS was recorded with the same program key: its own
     !! program, all programs of the project that are no tests, its linked
     !! shared libraries, and its closure by `use` alone.
+    use, intrinsic :: iso_fortran_env, only: error_unit
     use fortstd_hash, only: sha256_string
     use fo_stat_memo, only: memo_hash_file
     use fo_build_backend, only: backend_t
@@ -304,14 +305,26 @@ contains
         character(len=64), intent(in) :: digests(:), programs(:)
         type(test_result_entry_t), allocatable :: entries(:)
         type(test_index_t) :: recorded
-        integer :: n_entries, ierr, i, c
+        character(len=:), allocatable :: broken, repaired
+        integer :: n_entries, ierr, i, c, k, n_broken, n_repaired
 
         call parse_test_results(log_file, entries, n_entries, ierr)
         if (ierr /= 0) return
         call test_index_load(dir, recorded)
+        broken = ''
+        repaired = ''
+        n_broken = 0
+        n_repaired = 0
         do i = 1, n_entries
             c = model_find_case(model, trim(entries(i)%name))
             if (c == 0) cycle
+            k = test_index_find(recorded, model%cases(c)%name)
+            if (k > 0) then
+                if (recorded%status(k)%s == 'PASS' .and. is_failure(entries(i)%status)) &
+                    call note(broken, n_broken, model%cases(c)%name)
+                if (is_failure(recorded%status(k)%s) .and. entries(i)%status == 'PASS') &
+                    call note(repaired, n_repaired, model%cases(c)%name)
+            end if
             select case (trim(entries(i)%status))
             case ('PASS')
                 call test_index_set(recorded, model%cases(c)%name, 'PASS', &
@@ -326,6 +339,30 @@ contains
         end do
         call test_index_retain(recorded, model)
         call test_index_save(dir, recorded, ierr)
+        if (n_repaired > 0) write (error_unit, '(a,i0,a)') &
+            'fo: passes again: ', n_repaired, repaired
+        if (n_broken > 0) write (error_unit, '(a,i0,a)') &
+            'fo: newly failing: ', n_broken, broken
+
+    contains
+
+        logical function is_failure(status)
+            character(len=*), intent(in) :: status
+
+            is_failure = any(status == [character(len=7) :: 'FAIL', 'TIMEOUT', 'LIMIT'])
+        end function is_failure
+
+        subroutine note(list, n, name)
+            !! The first names, in lines of their own.
+            character(len=:), allocatable, intent(inout) :: list
+            integer, intent(inout) :: n
+            character(len=*), intent(in) :: name
+            integer, parameter :: MOST = 20
+
+            n = n + 1
+            if (n <= MOST) list = list//achar(10)//'  '//name
+            if (n == MOST + 1) list = list//achar(10)//'  ...'
+        end subroutine note
     end subroutine record_results
 
 end module fo_test_cache

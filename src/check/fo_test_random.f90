@@ -3,7 +3,7 @@ module fo_test_random
     implicit none
     private
 
-    public :: select_random_tests
+    public :: select_random_tests, random_order
 
 contains
 
@@ -14,28 +14,33 @@ contains
         character(len=*), intent(out) :: selected(:)
         integer, intent(out) :: n_selected
 
-        character(len=len(names)) :: temporary
-        character(len=len(names)), allocatable :: shuffled(:)
-        integer :: i, j
-        integer(int64) :: state
+        integer :: order(max(0, n_names))
 
         n_selected = 0
         if (n_names < 1 .or. requested < 1) return
         if (n_names > size(names) .or. &
             size(selected) < min(n_names, requested)) return
-        allocate(shuffled(n_names))
-        shuffled = names(:n_names)
+        order = random_order(n_names, seed)
+        n_selected = min(n_names, requested)
+        selected(:n_selected) = names(order(:n_selected))
+    end subroutine select_random_tests
+
+    pure function random_order(n, seed) result(order)
+        !! 1 to n, mixed.
+        integer, intent(in) :: n, seed
+        integer :: order(n), i, j, kept
+        integer(int64) :: state
+
+        order = [(i, i = 1, n)]
         state = modulo(int(seed, int64), 2147483646_int64) + 1_int64
-        do i = n_names, 2, -1
+        do i = n, 2, -1
             call park_miller_step(state)
             j = 1 + int(modulo(state, int(i, int64)))
-            temporary = shuffled(i)
-            shuffled(i) = shuffled(j)
-            shuffled(j) = temporary
+            kept = order(i)
+            order(i) = order(j)
+            order(j) = kept
         end do
-        n_selected = min(n_names, requested)
-        selected(:n_selected) = shuffled(:n_selected)
-    end subroutine select_random_tests
+    end function random_order
 
     pure subroutine park_miller_step(state)
         integer(int64), intent(inout) :: state

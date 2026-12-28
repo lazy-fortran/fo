@@ -14,6 +14,14 @@ module fo_test_results
     public :: format_test_results_text, read_logical_line
     public :: extract_captured_stdout
 
+    type, public :: result_log_t
+        !! A log that is searched for many cases: read once, and the search
+        !! goes on where the last one ended, since the order is the same.
+        character(len=:), allocatable :: text
+        integer :: at = 1
+        logical :: is_of_ctest = .false.
+    end type result_log_t
+
     !! Initial capacity only. The entry buffer grows on demand, so a suite with
     !! more tests than this still reports every result: truncating the list used
     !! to hide failures behind a passing-looking count.
@@ -478,6 +486,7 @@ contains
         logical, optional, intent(in) :: bounded
         !! Project directory whose build tree keeps the retained failure logs.
         character(len=*), optional, intent(in) :: log_dir
+        type(result_log_t) :: log
         integer :: i, n_pass, n_fail, n_skip, n_untested, n_flaky
         real(real64) :: total_secs
         character(len=:), allocatable :: line, captured, excerpt, source_log, handle
@@ -513,7 +522,7 @@ contains
                 trim(entries(i)%status) == 'TIMEOUT' .or. &
                 trim(entries(i)%status) == 'LIMIT' .or. &
                 trim(entries(i)%status) == 'FLAKY') then
-                call extract_captured_stdout(source_log, entries(i)%name, captured)
+                call extract_captured_stdout(source_log, entries(i)%name, captured, log)
                 if (len(captured) > 0) then
                     cut = .false.
                     if (limit_output) then
@@ -607,13 +616,14 @@ contains
     end function format_status_field
 
 
-    subroutine extract_captured_stdout(log_file, test_name, captured)
+    subroutine extract_captured_stdout(log_file, test_name, captured, log)
         !! Return the stdout the build side wrote for test_name, wrapped in
         !! name-keyed delimiters. The block may appear anywhere in the master
         !! log (TEST_RESULT summary lines are emitted separately, at the end),
         !! so scan the whole file rather than reading forward from a marker.
         character(len=*), intent(in) :: log_file, test_name
         character(len=:), allocatable, intent(out) :: captured
+        type(result_log_t), intent(inout) :: log
 
         character(len=:), allocatable :: line
         character(len=:), allocatable :: start_marker, end_marker
@@ -627,6 +637,14 @@ contains
         captured = ''
         start_marker = '--- stdout '//trim(test_name)//' ---'
         end_marker = '--- end stdout '//trim(test_name)//' ---'
+        if (.not. allocated(log%text)) then
+            call read_text_file_alloc(log_file, line, ios)
+            if (ios /= 0) return
+            log%text = achar(10)//line//achar(10)
+            log%is_of_ctest = index(log%text, ' Test') > 0
+        end if
+        call marked_block(log, start_marker, end_marker, captured, in_block)
+        if (in_block .or. .not. log%is_of_ctest) return
         in_block = .false.
         ctest_block = .false.
 
@@ -666,6 +684,36 @@ contains
         end do
         close (u)
     end subroutine extract_captured_stdout
+
+    subroutine marked_block(log, start_marker, end_marker, block, found)
+        !! The lines between two markers, each two columns further right.
+        type(result_log_t), intent(inout) :: log
+        character(len=*), intent(in) :: start_marker, end_marker
+        character(len=:), allocatable, intent(out) :: block
+        logical, intent(out) :: found
+        character, parameter :: nl = achar(10)
+        integer :: first, last, next
+
+        block = ''
+        first = index(log%text(log%at:), nl//start_marker//nl)
+        if (first > 0) then
+            first = first + log%at - 1
+        else
+            first = index(log%text, nl//start_marker//nl)
+        end if
+        found = first > 0
+        if (.not. found) return
+        first = first + len(start_marker) + 2
+        last = index(log%text(first - 1:), nl//end_marker//nl)
+        last = merge(len(log%text), first + last - 2, last == 0)
+        log%at = last
+        do while (first < last)
+            next = first + index(log%text(first:last), nl) - 1
+            if (len(block) > 0) block = block//nl
+            block = block//'  '//log%text(first:next - 1)
+            first = next + 1
+        end do
+    end subroutine marked_block
 
     logical function is_ctest_start_line(line) result(is_start)
         character(len=*), intent(in) :: line
@@ -709,6 +757,7 @@ contains
         character(len=*), optional, intent(in) :: log_dir
         character(len=:), allocatable :: captured
 
+        type(result_log_t) :: log
         integer :: i, n_pass, n_fail, n_skip, n_untested, n_flaky, read_error
         real(real64) :: total_secs
 
@@ -732,7 +781,7 @@ contains
             output = trim(output)//',"seconds":'
             output = trim(output)//format_seconds(real(entries(i)%seconds, real64))
             if (present(log_file)) then
-                call extract_captured_stdout(log_file, entries(i)%name, captured)
+                call extract_captured_stdout(log_file, entries(i)%name, captured, log)
                 output = output//',"output":"'//json_escape_string(captured)//'"'
             end if
             if (allocated(entries(i)%reason)) then
@@ -792,6 +841,7 @@ contains
         character(len=:), allocatable, intent(out) :: output
         character(len=*), optional, intent(in) :: log_file
         character(len=*), optional, intent(in) :: log_dir
+        type(result_log_t) :: log
         integer :: i, n_pass, n_fail, n_skip, n_untested, n_flaky, read_error
         integer :: n_listed
         real(real64) :: total_secs, wall
@@ -856,7 +906,7 @@ contains
                     captured = ''
                     if (len(source_log) > 0 .and. n_listed <= MAX_EXCERPT_CASES) &
                         call extract_captured_stdout(source_log, entries(i)%name, &
-                        captured)
+                        captured, log)
                     if (len(captured) > 0) then
                         call find_location(captured, at, msg)
                         if (len(at) > 0) output = output//',"at":"'// &

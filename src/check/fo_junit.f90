@@ -7,7 +7,8 @@ module fo_junit
     !! nextest spelling) unless the run is strict (--strict-flaky), where it is a
     !! <failure> like the run's exit status.
     use, intrinsic :: iso_fortran_env, only: real64
-    use fo_test_results, only: test_result_entry_t, extract_captured_stdout
+    use fo_test_results, only: test_result_entry_t, extract_captured_stdout, &
+        result_log_t
     use fo_util, only: make_sibling_tmpfile, delete_tmpfile
     use fo_fs, only: fs_rename
     implicit none
@@ -52,6 +53,7 @@ contains
         logical, intent(in), optional :: strict_flaky
         character(len=:), allocatable :: body, captured, reason
         character(len=*), parameter :: nl = achar(10)
+        type(result_log_t) :: log
         integer :: i, n_fail, n_error, n_skip
         real(real64) :: total
         logical :: strict
@@ -82,7 +84,7 @@ contains
                     if (entries(i)%exit_code /= 0) reason = reason//', exit code '// &
                         int_text(entries(i)%exit_code)
                 end if
-                call extract_captured_stdout(log_file, entries(i)%name, captured)
+                call extract_captured_stdout(log_file, entries(i)%name, captured, log)
                 if (len(captured) > MAX_OUTPUT_BYTES) captured = &
                     captured(1:MAX_OUTPUT_BYTES)//nl//'[output truncated]'
                 body = body//'>'//nl//'      <'//element(entries(i)%status)// &
@@ -101,7 +103,7 @@ contains
                     '    </testcase>'//nl
             case ('FLAKY')
                 reason = 'flaky: failed first, passed on retry'
-                call extract_captured_stdout(log_file, entries(i)%name, captured)
+                call extract_captured_stdout(log_file, entries(i)%name, captured, log)
                 if (len(captured) > MAX_OUTPUT_BYTES) captured = &
                     captured(1:MAX_OUTPUT_BYTES)//nl//'[output truncated]'
                 if (strict) then

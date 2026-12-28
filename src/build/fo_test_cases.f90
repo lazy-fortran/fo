@@ -21,10 +21,12 @@ module fo_test_cases
     !! with a reason. A list that came from running the executable is cached
     !! beside it, keyed by its content digest, so listing runs once per build
     !! of the executable.
+    use iso_fortran_env, only: int64
+    use fortstd_map, only: str_map_t
     use fortstd_string, only: string_t
     use fo_cache, only: HASH_LEN
     use fo_fs, only: fs_rename
-    use fo_pattern, only: pattern_glob
+    use fo_pattern, only: pattern_glob, pattern_is_glob
     use fo_process, only: process_run_argv_logged, argv_push, process_getpid
     use fo_stat_memo, only: memo_hash_file
     use fo_util, only: make_tmpfile, delete_tmpfile, read_text_file_alloc
@@ -46,7 +48,20 @@ module fo_test_cases
         type(string_t), allocatable :: names(:)
         !! Per case: `;`-separated project-relative sources, or empty.
         type(string_t), allocatable :: sources(:)
+        integer, private :: n = 0       !! while the arrays grow
     end type case_listing_t
+
+    type, public :: case_choice_t
+        !! The cases of one executable that names and globs select. Without
+        !! any, all are selected.
+        integer :: n = 0
+        character(len=:), allocatable :: first      !! for messages
+        type(str_map_t), private :: names
+        character(len=:), allocatable, private :: globs
+    contains
+        procedure :: add => choice_add
+        procedure :: has => choice_has
+    end type case_choice_t
 
     public :: case_list, case_matches, case_run_setup
     public :: case_valid_name, case_filter_add
@@ -93,6 +108,28 @@ contains
             pos = pos + next
         end do
     end function case_matches
+
+    subroutine choice_add(self, pattern)
+        class(case_choice_t), intent(inout) :: self
+        character(len=*), intent(in) :: pattern
+
+        self%n = self%n + 1
+        if (self%n == 1) self%first = pattern
+        if (pattern_is_glob(pattern)) then
+            call case_filter_add(self%globs, pattern)
+        else
+            call self%names%set(pattern, 1_int64)
+        end if
+    end subroutine choice_add
+
+    logical function choice_has(self, name)
+        class(case_choice_t), intent(in) :: self
+        character(len=*), intent(in) :: name
+
+        choice_has = self%n == 0 .or. self%names%has(name)
+        if (.not. choice_has .and. allocated(self%globs)) &
+            choice_has = case_matches(self%globs, name)
+    end function choice_has
 
     subroutine case_run_setup(adapter, case_name, args, env)
         !! Extra argv lines (newline-joined) and per-process environment
@@ -242,6 +279,7 @@ contains
             end if
             call push(listing, text, source)
         end do
+        call complete(listing)
         if (size(listing%names) == 0) listing%reason = 'the listing named no case'
         if (size(listing%names) > 0) listing%reason = ''
     end subroutine list_fo
@@ -283,6 +321,7 @@ contains
                 call push(listing, suites(k)%s//CASE_SEP//tests(j)%s, '')
             end do
         end do
+        call complete(listing)
         listing%reason = ''
     end subroutine list_testdrive
 
@@ -322,9 +361,30 @@ contains
         type(case_listing_t), intent(inout) :: listing
         character(len=*), intent(in) :: name, source
 
-        listing%names = [listing%names, string_t(name)]
-        listing%sources = [listing%sources, string_t(source)]
+        type(string_t), allocatable :: names(:), sources(:)
+        integer :: i
+
+        if (listing%n >= size(listing%names)) then
+            allocate (names(max(64, 2*listing%n)), sources(max(64, 2*listing%n)))
+            do i = 1, listing%n
+                call move_alloc(listing%names(i)%s, names(i)%s)
+                call move_alloc(listing%sources(i)%s, sources(i)%s)
+            end do
+            call move_alloc(names, listing%names)
+            call move_alloc(sources, listing%sources)
+        end if
+        listing%n = listing%n + 1
+        listing%names(listing%n)%s = name
+        listing%sources(listing%n)%s = source
     end subroutine push
+
+    subroutine complete(listing)
+        !! The arrays end with the last case that push added.
+        type(case_listing_t), intent(inout) :: listing
+
+        listing%names = listing%names(:listing%n)
+        listing%sources = listing%sources(:listing%n)
+    end subroutine complete
 
     logical function cache_read(path, digest, listing) result(hit)
         character(len=*), intent(in) :: path, digest
@@ -349,15 +409,22 @@ contains
                 first = .false.
             else if (line(1:min(8, len(line))) == 'adapter ') then
                 read (line(9:), *, iostat=ios) adapter
-                if (ios /= 0) return
+                if (ios /= 0) then
+                    call complete(listing)
+                    return
+                end if
             else if (line(1:min(7, len(line))) == 'reason ') then
                 listing%reason = line(8:)
             else if (line(1:min(5, len(line))) == 'case ') then
                 tab = index(line, achar(9))
-                if (tab == 0) return
+                if (tab == 0) then
+                    call complete(listing)
+                    return
+                end if
                 call push(listing, line(6:tab - 1), line(tab + 1:))
             end if
         end do
+        call complete(listing)
         if (first) return
         listing%adapter = adapter
         hit = .true.
