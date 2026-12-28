@@ -808,6 +808,16 @@ contains
         call assert(n_units == 2, 'scan spaces: finds source files')
         call assert(n_tests == 1, 'scan spaces: marks test file')
 
+        ! a package in a folder `test`, whose library is scanned alone
+        call make_dir(trim(dir)//'/test/tools/src')
+        call write_file(trim(dir)//'/test/tools/src/lib.f90', lib_lines, 3)
+        call scan_dir(trim(dir)//'/test/tools/src', units, n_units, ierr)
+        call assert(n_units == 1 .and. .not. any(units%is_test), &
+            'a folder above the scanned one makes no test')
+        call scan_dir(trim(dir)//'/test', units, n_units, ierr)
+        call assert(n_units == 2 .and. all(units%is_test), &
+            'the scanned folder counts')
+
         call remove_tree(dir)
     end subroutine test_scan_dir_path_with_spaces
 

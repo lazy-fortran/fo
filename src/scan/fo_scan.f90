@@ -539,8 +539,27 @@ contains
         call scan_cache_load_trusted(dirname, units, hit)
         n_units = size(units)
         ierr = 0
-        if (.not. hit) call scan_dir(dirname, units, n_units, ierr)
+        if (hit) then
+            call mark_tests(dirname, units(:n_units))
+        else
+            call scan_dir(dirname, units, n_units, ierr)
+        end if
     end subroutine scan_dir_cached
+
+    subroutine mark_tests(dirname, units)
+        !! Only the scanned folder and those in it decide. A package can itself
+        !! stand in a folder `test`.
+        character(len=*), intent(in) :: dirname
+        type(scan_unit_t), intent(inout) :: units(:)
+        integer :: i, start
+
+        start = index(trim(dirname), '/', back=.true.) + 1
+        if (start > len_trim(dirname)) &
+            start = index(dirname(:start - 2), '/', back=.true.) + 1
+        do i = 1, size(units)
+            units(i)%is_test = is_test_path('/'//units(i)%filename(start:))
+        end do
+    end subroutine mark_tests
 
     subroutine scan_dir(dirname, units, n_units, ierr)
         character(len=*), intent(in) :: dirname
@@ -573,7 +592,10 @@ contains
         end do
         call scan_cache_load(dirname, paths, units, states, known, hit)
         n_units = files%n
-        if (hit) return
+        if (hit) then
+            call mark_tests(dirname, units)
+            return
+        end if
         n_units = 0
         do i = 1, files%n
             status = 0
@@ -582,6 +604,7 @@ contains
             n_units = n_units + 1
             if (n_units /= i) units(n_units) = units(i)
         end do
+        call mark_tests(dirname, units(:n_units))
         if (n_units == files%n) call scan_cache_save(dirname, paths, units, states)
     end subroutine scan_dir
 
