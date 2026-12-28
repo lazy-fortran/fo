@@ -30,6 +30,18 @@ or per invocation with `FO_TEST_TIMEOUT`, `FO_SLOW_TEST_TIMEOUT` and
 `FO_TEST_WALL_TIMEOUT`, which take precedence. CPU time is read from `/proc` on
 Linux; on other systems the budget is a wall-clock limit.
 
+## A time limit for the whole run
+
+`fo test --time 60` starts no case after 60 seconds, so a suite of any size gives
+an answer in the time you choose. Cases that failed in their last run and random
+others start by turns: a repair shows at once, and the rest is sampled for new
+failures. A case whose recorded pass is still valid does not run, so repeated
+calls go through the whole suite until something changes. `--seed S` repeats an
+order. Cases that are already running finish. Only fpm projects have this option.
+
+After every run fo names the cases that fail now but passed in their last run, and
+those that pass again. For the failures alone, use `fo test -E 'failed()'`.
+
 ## Memory and writes
 
 Every case run by fo reports `cpu_seconds`, `peak_rss_kb` and `write_bytes` in

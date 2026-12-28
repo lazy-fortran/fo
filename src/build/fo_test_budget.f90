@@ -21,7 +21,7 @@ module fo_test_budget
     public :: ctest_default_timeout_seconds
     public :: timeout_detail, timeout_detail_into
     public :: test_policy, test_strict_flaky, test_retries_override
-    public :: test_set_retry_options
+    public :: test_set_retry_options, test_set_time_limit
 
     integer, parameter :: DEFAULT_TEST_TIMEOUT = 10
     integer, parameter :: DEFAULT_SLOW_TEST_TIMEOUT = 300
@@ -34,6 +34,8 @@ module fo_test_budget
     !! `fo test --retries N` and `--strict-flaky` of this process.
     integer, save :: cli_retries = -1
     logical, save :: cli_strict_flaky = .false.
+    !! `fo test --time SECONDS` and `--seed S` of this process; 0 = no limit.
+    integer, save, public, protected :: run_time_limit = 0, run_time_seed = 0
 
 contains
 
@@ -171,6 +173,14 @@ contains
         cli_retries = retries
         cli_strict_flaky = strict_flaky
     end subroutine test_set_retry_options
+
+    subroutine test_set_time_limit(seconds, seed)
+        !! Wall time for all cases together: after it no further case starts.
+        integer, intent(in) :: seconds, seed
+
+        run_time_limit = seconds
+        run_time_seed = seed
+    end subroutine test_set_time_limit
 
     logical function test_strict_flaky() result(strict)
         !! FO_TEST_STRICT_FLAKY (`--strict-flaky`): a FLAKY verdict fails the run.

@@ -3,7 +3,7 @@ module fo_cli_entry
     use, intrinsic :: iso_c_binding, only: c_long_long
     use fo_scan, only: MAX_PATH
     use fo_build_backend, only: backend_t, detect_backend, backend_build, &
-        backend_test, backend_test_names, BACKEND_NONE, &
+        backend_test, backend_test_names, BACKEND_NONE, BACKEND_NATIVE, &
         BACKEND_NATIVE, BACKEND_CMAKE, profile_flags, backend_profile
     use fo_check, only: collect_failed_test_names
     use fo_diagnostics, only: diagnostic_t, diagnostic_from_log, &
@@ -25,7 +25,8 @@ module fo_cli_entry
         project_run_cases, project_list_text, project_list_json, &
         project_select, project_load, project_inventory_cases, project_build_cases, &
         project_list_expand
-    use fo_test_budget, only: test_set_retry_options, test_strict_flaky
+    use fo_test_budget, only: test_set_retry_options, test_set_time_limit, &
+        test_strict_flaky
     use fo_fmt, only: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
     use fo_process, only: process_exit, process_run_argv_logged, argv_push, &
         process_configure_openmp, process_enter_toolchain, &
@@ -398,6 +399,8 @@ contains
             write (out, '(a)') '  --durations N   end the report with the N slowest cases that ran'
             write (out, '(a)') '  --strict-flaky  a FLAKY test fails the run'
             write (out, '(a)') '  --random N      sample N tests without replacement'
+            write (out, '(a)') '  --time SECONDS  start no case after this wall time: cases that'
+            write (out, '(a)') '                  failed last and random others by turns'
             write (out, '(a)') '  --seed S        replay a random sample with seed S'
             write (out, '(a)') '  --verbose       show all tests (default for named runs)'
             write (out, '(a)') '  --json          compact JSON: verdict, failures with excerpts'
@@ -1079,7 +1082,7 @@ contains
             logical :: end_options, flags_seen, list_mode, filtered, no_build
             logical :: run_built
             logical :: strict_flaky
-            integer :: retries, durations
+            integer :: retries, durations, time_limit
             type(string_t), allocatable :: widen_reasons(:)
             type(model_request_t) :: request
             type(model_selection_t) :: selection
@@ -1121,6 +1124,7 @@ contains
             n_arg_names = 0
             random_count = 0
             random_seed = 0
+            time_limit = 0
             skip_next = .false.
             end_options = .false.
             list_mode = .false.
@@ -1218,6 +1222,12 @@ contains
                     read (arg, *, iostat=ierr) random_count
                     if (ierr /= 0 .or. random_count < 1) &
                         call test_usage_error('invalid --random N')
+                    skip_next = .true.
+                case ('--time')
+                    call test_option_value(i, '--time needs SECONDS', arg)
+                    read (arg, *, iostat=ierr) time_limit
+                    if (ierr /= 0 .or. time_limit < 1) &
+                        call test_usage_error('invalid --time SECONDS')
                     skip_next = .true.
                 case ('--seed')
                     if (i >= command_argument_count()) &
@@ -1423,6 +1433,16 @@ contains
                     write (error_unit, '(a)') 'fo: not registered in this build, skipped: '// &
                         selection%unknown(i)%s
                 end do
+            end if
+            if (time_limit > 0) then
+                if (b%kind /= BACKEND_NATIVE) &
+                    call test_usage_error('--time needs an fpm project')
+                if (random_seed == 0) then
+                    call system_clock(clock_count)
+                    random_seed = max(1, clock_count)
+                end if
+                call test_set_time_limit(time_limit, random_seed)
+                write (error_unit, '(a,i0)') 'fo: random seed ', random_seed
             end if
             run_built = .false.
             if (.not. only_changed .and. random_count == 0 .and. &

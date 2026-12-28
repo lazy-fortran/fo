@@ -8,6 +8,8 @@ module fo_test_index
     !! per model case (test_index_retain drops removed cases), so it is
     !! bounded by the case count. A missing or damaged file is an empty
     !! index: nothing is reused and no failure is recalled.
+    use iso_fortran_env, only: int64
+    use fortstd_map, only: str_map_t
     use fortstd_string, only: string_t
     use fo_project_model, only: project_model_t
     use fo_util, only: read_text_file_alloc, make_sibling_tmpfile, delete_tmpfile
@@ -20,6 +22,8 @@ module fo_test_index
 
     type, public :: test_index_t
         integer :: n = 0
+        !! The arrays may be longer than n. `places` finds a name in them.
+        type(str_map_t) :: places
         type(string_t), allocatable :: names(:)
         type(string_t), allocatable :: status(:)
         !! Digest and program key of a PASS, empty if unknown or for any
@@ -93,25 +97,23 @@ contains
         type(test_index_t), intent(in) :: ix
         integer, intent(out) :: ierr
         character(len=4096) :: temporary
-        character(len=:), allocatable :: text
         character(len=80) :: numbers
         integer :: k, unit, ios
 
-        text = MAGIC//achar(10)
-        do k = 1, ix%n
-            write (numbers, '(i0,"|",i0,"|",i0)') ix%cpu_ms(k), ix%peak_kb(k), &
-                ix%write_bytes(k)
-            text = text//ix%status(k)%s//'|'//ix%digests(k)%s//'|'// &
-                ix%programs(k)%s//'|'// &
-                trim(numbers)//'|'//ix%names(k)%s//achar(10)
-        end do
         ierr = 1
         call fs_make_dir(dir)
         call make_sibling_tmpfile(dir//'/fo-test-index', temporary)
         open (newunit=unit, file=trim(temporary), status='new', action='write', &
             access='stream', form='unformatted', iostat=ios)
         if (ios /= 0) return
-        write (unit, iostat=ios) text
+        write (unit, iostat=ios) MAGIC//achar(10)
+        do k = 1, ix%n
+            if (ios /= 0) exit
+            write (numbers, '(i0,"|",i0,"|",i0)') ix%cpu_ms(k), ix%peak_kb(k), &
+                ix%write_bytes(k)
+            write (unit, iostat=ios) ix%status(k)%s//'|'//ix%digests(k)%s//'|'// &
+                ix%programs(k)%s//'|'//trim(numbers)//'|'//ix%names(k)%s//achar(10)
+        end do
         close (unit)
         if (ios == 0) ierr = fs_rename(trim(temporary), dir//'/fo-test-index')
         if (ierr /= 0) call delete_tmpfile(trim(temporary))
@@ -121,10 +123,10 @@ contains
         type(test_index_t), intent(in) :: ix
         character(len=*), intent(in) :: name
 
-        do k = 1, ix%n
-            if (ix%names(k)%s == name) return
-        end do
+        integer(int64) :: place
+
         k = 0
+        if (ix%places%get(name, place)) k = int(place)
     end function test_index_find
 
     subroutine test_index_set(ix, name, status, digest, program)
@@ -133,31 +135,17 @@ contains
         type(test_index_t), intent(inout) :: ix
         character(len=*), intent(in) :: name, status, digest
         character(len=*), intent(in), optional :: program
-        type(string_t), allocatable :: names(:), statuses(:), digests(:), programs(:)
         integer :: k
 
         if (len(name) == 0 .or. scan(name, achar(10)//achar(13)) > 0) return
         if (len(digest) /= 0 .and. len(digest) /= DIGEST_LEN) return
         if (len(status) == 0 .or. scan(status, '|'//achar(10)) > 0) return
-        if (.not. allocated(ix%cpu_ms)) allocate (ix%cpu_ms(ix%n), &
-            ix%peak_kb(ix%n), ix%write_bytes(ix%n), source=-1_8)
         k = test_index_find(ix, name)
         if (k == 0) then
-            allocate (names(ix%n + 1), statuses(ix%n + 1), digests(ix%n + 1), &
-                programs(ix%n + 1))
-            names(1:ix%n) = ix%names(1:ix%n)
-            statuses(1:ix%n) = ix%status(1:ix%n)
-            digests(1:ix%n) = ix%digests(1:ix%n)
-            programs(1:ix%n) = ix%programs(1:ix%n)
+            call make_room(ix)
             ix%n = ix%n + 1
             k = ix%n
-            call move_alloc(names, ix%names)
-            call move_alloc(statuses, ix%status)
-            call move_alloc(digests, ix%digests)
-            call move_alloc(programs, ix%programs)
-            ix%cpu_ms = [ix%cpu_ms, -1_8]
-            ix%peak_kb = [ix%peak_kb, -1_8]
-            ix%write_bytes = [ix%write_bytes, -1_8]
+            call ix%places%set(name, int(k, int64))
             ix%names(k)%s = name
         end if
         ix%status(k)%s = status
@@ -166,6 +154,46 @@ contains
         if (.not. present(program)) return
         if (len_trim(program) == DIGEST_LEN) ix%programs(k)%s = trim(program)
     end subroutine test_index_set
+
+    subroutine make_room(ix)
+        !! For one more case. The arrays double, so many cases cost no more
+        !! than their number.
+        type(test_index_t), intent(inout) :: ix
+        integer(8), allocatable :: grown(:)
+        integer :: room
+
+        if (.not. allocated(ix%names)) allocate (ix%names(0), ix%status(0), &
+            ix%digests(0), ix%programs(0))
+        if (.not. allocated(ix%cpu_ms)) allocate (ix%cpu_ms(0), ix%peak_kb(0), &
+            ix%write_bytes(0))
+        if (ix%n < size(ix%names)) return
+        room = max(64, 2*ix%n)
+        call widen(ix%names)
+        call widen(ix%status)
+        call widen(ix%digests)
+        call widen(ix%programs)
+        allocate (grown(room), source=-1_8)
+        grown(1:ix%n) = ix%cpu_ms(1:ix%n)
+        ix%cpu_ms = grown
+        grown(1:ix%n) = ix%peak_kb(1:ix%n)
+        ix%peak_kb = grown
+        grown(1:ix%n) = ix%write_bytes(1:ix%n)
+        ix%write_bytes = grown
+
+    contains
+
+        subroutine widen(list)
+            type(string_t), allocatable, intent(inout) :: list(:)
+            type(string_t), allocatable :: wider(:)
+            integer :: i
+
+            allocate (wider(room))
+            do i = 1, ix%n
+                call move_alloc(list(i)%s, wider(i)%s)
+            end do
+            call move_alloc(wider, list)
+        end subroutine widen
+    end subroutine make_room
 
     subroutine test_index_set_cost(ix, name, cpu_ms, peak_kb, write_bytes)
         !! The cost of the last run of a recorded case; -1 = unknown.
