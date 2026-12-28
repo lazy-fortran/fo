@@ -186,6 +186,10 @@ module fo_project_model
         !! expression uses affected() or failed().
         character(len=:), allocatable :: filter
         logical, allocatable :: affected(:), failed(:)
+        !! Executables not yet split into their cases, some of which failed:
+        !! failed() can be true or false in them, so they stay selected if
+        !! the expression holds for either.
+        logical, allocatable :: some_failed(:)
         logical :: all = .false.
         !! Named tests the build does not register are skipped (listed in
         !! selection%unknown) instead of failing the selection.
@@ -641,7 +645,7 @@ contains
         logical, allocatable :: named(:), exact(:), layer_wanted(:)
         type(string_t), allocatable :: origin(:)
         integer :: i, k, n_selected
-        logical :: any_match
+        logical :: any_match, holds
         character(len=:), allocatable :: reason, lifted
 
         if (.not. model%finalized) error stop 'model_select: model not finalized'
@@ -786,9 +790,14 @@ contains
                     cycle
                 end if
                 if (filtered) then
-                    if (.not. filter_eval(expression, c%name, c%labels, &
-                            layer_of(c), flag(request%affected, i), &
-                            flag(request%failed, i))) then
+                    holds = filter_eval(expression, c%name, c%labels, &
+                        layer_of(c), flag(request%affected, i), &
+                        flag(request%failed, i))
+                    if (.not. holds .and. flag(request%some_failed, i)) &
+                        holds = filter_eval(expression, c%name, c%labels, &
+                        layer_of(c), flag(request%affected, i), &
+                        .not. flag(request%failed, i))
+                    if (.not. holds) then
                         call mark(i, CASE_FILTERED, 'excluded by filter '// &
                             trim(request%filter))
                         cycle
