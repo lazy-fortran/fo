@@ -179,6 +179,7 @@ contains
         character(len=*), intent(in), optional :: selected(:)
 
         character(len=512) :: moddir
+        character(len=256) :: test_dir
         character(len=512), allocatable :: files(:), folders(:)
         character(len=:), allocatable :: mod_flags, search_flags, options
         character(len=HASH_LEN), allocatable :: keys(:)
@@ -188,6 +189,7 @@ contains
 
         n_warnings = 0
         call reserve(warnings, 0)
+        call project_test_dir(dir, test_dir)
         call find_mod_include_flags(dir, mod_flags, folders)
 
         ! Defence in depth: clear any stray root .mod/.smod/.o before linting, the
@@ -233,6 +235,10 @@ contains
                 !$omp critical (lint_merge)
                 call reserve(warnings, n_warnings + local_n)
                 do k = 1, local_n
+                    ! Speed does not matter there: the arrays are small.
+                    if (index(local_w(k)%message, ARRAY_TEMPORARY_WARNING_FLAG) > 0) then
+                        if (is_test_source(dir, trim(files(i)), test_dir)) cycle
+                    end if
                     n_warnings = n_warnings + 1
                     warnings(n_warnings) = local_w(k)
                 end do

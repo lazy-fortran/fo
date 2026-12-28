@@ -18,6 +18,8 @@ program test_lint_strict_cli
     cache = join_path(scratch, 'cache')
     call test_across_modules()
     call test_dependency()
+    call test_macros()
+    call test_temporary()
     call test_strict()
     call finish_assertions()
 
@@ -99,6 +101,57 @@ contains
         call assert_not_contains(result%stdout, 'app/main.f90:12:', 'elements of their own')
         call assert_not_contains(result%stdout, 'numlib.f90', 'mistakes in dependencies')
     end subroutine test_dependency
+
+    subroutine test_macros()
+        !! The manifest of a dependency decides which branch counts.
+        call open_project('macros')
+        call make_directory(join_path(project, 'build/dependencies/host/src'))
+        call write_text(join_path(project, 'build/dependencies/host/.git'), &
+            'gitdir: elsewhere'//nl)
+        call write_text(join_path(project, 'build/dependencies/host/fpm.toml'), &
+            'name = "host"'//nl//'[preprocess]'//nl//'cpp.macros = ["HAS_HOST"]'//nl)
+        call write_text(join_path(project, 'build/dependencies/host/src/host.F90'), &
+            'module host'//nl// &
+            '    implicit none'//nl// &
+            'contains'//nl// &
+            '    subroutine fill(x)'//nl// &
+            '        integer, intent(inout) :: x(2)'//nl// &
+            '#ifdef HAS_HOST'//nl// &
+            '        x(1) = 1'//nl// &
+            '#endif'//nl// &
+            '    end subroutine fill'//nl// &
+            'end module host'//nl)
+        call write_text(join_path(project, 'app/main.f90'), &
+            'program main'//nl// &
+            '    use host, only: fill'//nl// &
+            '    implicit none'//nl// &
+            '    integer :: x(2)'//nl// &
+            '    call fill(x)'//nl// &
+            '    print *, x(1)'//nl// &
+            'end program main'//nl)
+        call lint(' ')
+        call assert_not_contains(result%stdout, 'has no value here', &
+            'the branch that is compiled gives a value')
+    end subroutine test_macros
+
+    subroutine test_temporary()
+        !! A copy of an array costs time in the program, not in its tests.
+        character(len=*), parameter :: HEAD = '    implicit none'//nl// &
+            '    integer :: x(3, 3) = 1'//nl//'    call s(x(1, :))'//nl// &
+            'contains'//nl//'    subroutine s(y)'//nl// &
+            '        integer, intent(in) :: y(3)'//nl//'        if (y(1) /= 1) error stop 1'//nl// &
+            '    end subroutine s'//nl
+        call open_project('temporary')
+        call make_directory(join_path(project, 'test'))
+        call write_text(join_path(project, 'app/main.f90'), &
+            'program main'//nl//HEAD//'end program main'//nl)
+        call write_text(join_path(project, 'test/check.f90'), &
+            'program check'//nl//HEAD//'end program check'//nl)
+        call lint(' ')
+        call assert_contains(result%stdout, 'app/main.f90:4:11: Warning: Creating array temporary', &
+            'in the program')
+        call assert_not_contains(result%stdout, 'check.f90:4:11: Warning', 'in a test')
+    end subroutine test_temporary
 
     subroutine test_strict()
         !! One procedure at a time decides.

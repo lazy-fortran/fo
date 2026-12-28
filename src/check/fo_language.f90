@@ -3,6 +3,7 @@ module fo_language
     !! run, also those that gfortran lets pass. A file is checked together with
     !! the sources of the modules it uses.
     use fo_fmt, only: write_git_changed_source_list
+    use fo_fpm_config, only: fpm_config_parse, fpm_config_t
     use fo_lint, only: collect_dependency_sources, is_test_source, project_test_dir
     use fo_scan, only: scan_file_cached, scan_source, scan_unit_t
     use fo_source_files, only: source_files
@@ -11,7 +12,7 @@ module fo_language
     use fortstd_program, only: program_arguments
     use fortstd_status, only: status_t
     use fortstd_string, only: string_list_t
-    use fortstd_system, only: KIND_FOLDER, folder_list, program_own
+    use fortstd_system, only: KIND_FOLDER, file_exists, folder_list, program_own
     use fortcheck_worker, only: run_worker
     implicit none
     private
@@ -145,6 +146,7 @@ contains
                     call chosen%tests%push(all%items(i)%s)
             end do
             call add_include_folders(root, chosen%input%folders)
+            call add_macros(all, chosen%input%macros)
             call check_files(all, chosen, found, missing, unread, is_complete, status)
         end if
         if (.not. status%ok()) reason = status%message
@@ -196,6 +198,37 @@ contains
             end associate
         end do
     end subroutine add_include_folders
+
+    subroutine add_macros(files, macros)
+        !! Those of the packages that the files belong to. Without them the
+        !! branches of another system are checked.
+        type(string_list_t), intent(in) :: files
+        type(string_list_t), intent(inout) :: macros
+        type(string_list_t) :: known
+        type(fpm_config_t) :: config
+        character(len=:), allocatable :: folder
+        integer :: i, k, status
+
+        do i = 1, files%n
+            folder = files%items(i)%s
+            do
+                folder = folder(:index(folder, '/', back=.true.) - 1)
+                if (len(folder) == 0) exit
+                if (known%has(folder)) exit
+                call known%push(folder)
+                if (.not. file_exists(folder//'/fpm.toml')) cycle
+                call fpm_config_parse(folder, config, status)
+                if (status /= 0) exit
+                do k = 1, config%n_flags
+                    associate (flag => config%flags(k))
+                        if (flag(:2) == '-D' .and. .not. macros%has(trim(flag(3:)))) &
+                            call macros%push(trim(flag(3:)))
+                    end associate
+                end do
+                exit
+            end do
+        end do
+    end subroutine add_macros
 
     function with_modules(root, files, options) result(all)
         !! `files` and the sources of the modules they need, first those of the
