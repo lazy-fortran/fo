@@ -24,6 +24,10 @@
 name: check
 on:
   workflow_call:
+    inputs:
+      ffc:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -111,6 +115,15 @@ jobs:
         with:
           path: ${{ env.TMPDIR }}/fort*
           key: deps-${{ env.CPU_FLAGS }}-${{ hashFiles('.github/ci/**', 'pyproject.toml') }}
+      - name: ffc
+        if: steps.stale.outputs.skip != 'true' && inputs.ffc
+        run: |
+          ffc="$RUNNER_TEMP/ffc"
+          mkdir -p "$ffc"
+          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+            https://github.com/lazy-fortran/ffc/releases/download/ci/ffc-linux-x86_64.tar.gz |
+            tar -xzf - -C "$ffc"
+          echo "FFC_DIR=$ffc" >> "$GITHUB_ENV"
       - name: Check
         if: steps.stale.outputs.skip != 'true'
         env:
@@ -125,6 +138,11 @@ jobs:
           # pull request's merge commit, or the previous main on a push.
           # shellcheck disable=SC2016
           exec setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh -euc '
-            [ -f .github/ci/check ] && exec ./.github/ci/check
+            if [ -f .github/ci/check ]; then
+              exec ./.github/ci/check
+            fi
             fo build
-            exec fo test $SELECTION'
+            fo test $SELECTION
+            if [ -n "${FFC_DIR:-}" ]; then
+              PATH="$FFC_DIR/bin:$PATH" fpm test --compiler "$FFC_DIR/bin/gfortran"
+            fi'
