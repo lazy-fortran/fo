@@ -9,9 +9,9 @@ failure detection. The workspace master plan, when present, owns delivery order.
 
 ## Role in the stack (2026-12-28)
 
-The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, dat keeps data, fx keeps tasks.
+The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, fortstor keeps data, fx keeps tasks.
 
-- [ ] fo supplies the store of [dat](https://github.com/lazy-fortran/dat) to fx, and its own remote tier and size limits end there.
+- [ ] fo supplies [fortstor](https://github.com/lazy-fortran/fortstor) to fx, and its own remote tier and size limits end there.
 - [ ] Gremlin runs as background tasks of fx, which any machine of the user may take.
 - [ ] Results carry their cost, so a full disk removes the cheapest ones first.
 
