@@ -1,7 +1,7 @@
 program test_test_human_output
     use fo_test_harness, only: process_result_t, string_list_t, list_add
     use fo_test_harness, only: make_scratch, join_path, write_text, make_directory
-    use fo_test_harness, only: remove_tree
+    use fo_test_harness, only: remove_tree, argv, run_list
     use fo_test_harness, only: assert_equal_integer
     use fo_test_harness, only: assert_true, finish_assertions
     use fo_test_cli, only: resolve_driver, run_arguments
@@ -12,10 +12,10 @@ program test_test_human_output
     integer, parameter :: fail_stride = 4
     character(len=*), parameter :: stem = 'test_human_'
     character(:), allocatable :: driver, scratch, child_tmp, cache
-    character(:), allocatable :: name, source
+    character(:), allocatable :: name, source, folders, files
     type(process_result_t) :: result
     type(string_list_t) :: arguments, environment
-    integer :: i, n_failing
+    integer :: i, n_failing, status
 
     n_failing = n_cases / fail_stride
     call resolve_driver(driver)
@@ -66,6 +66,16 @@ program test_test_human_output
     end do
     call assert_true(index(result%stdout, '30 pass, 10 FAIL (') > 0, &
         'the verdict with exact counts is printed last')
+
+    ! Only the runs that wrote a file to their private TMPDIR keep that folder.
+    call run_list(argv('find', '.', '-name', 'fo-test-tmp-*', '-type', 'd'), &
+        status, folders, cwd=child_tmp)
+    call run_list(argv('find', '.', '-name', 'evidence'), status, files, &
+        cwd=child_tmp)
+    call assert_true(count_text(files, 'evidence') > 0, &
+        'a failing case keeps the files of its private folder')
+    call assert_equal_integer(count_text(folders, 'fo-test-tmp-'), &
+        count_text(files, 'evidence'), 'failing cases leave no empty folders')
 
     call remove_tree(scratch)
     call finish_assertions()
@@ -142,6 +152,8 @@ contains
             "        write (*, '(a,i0,a,a)') 'DIAG " // name // " line ', k, " // &
             "' ', repeat('y', 60)" // new_line('a') // &
             '    end do' // new_line('a') // &
+            merge("    call execute_command_line('touch $TMPDIR/evidence')", &
+                  repeat(' ', 55), name == stem // '004') // new_line('a') // &
             '    error stop 10' // new_line('a') // &
             'end program ' // name // new_line('a')
     end function failing_program

@@ -59,6 +59,7 @@ module fo_gfortran_build
         process_start_argv_logged, process_poll_pid, process_cancel_pid
     use fo_lock, only: lock_check
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_remove_file, fs_append_file, &
+        fs_dir_entry_count, &
         fs_collect_files, fs_copy_exec, &
         fs_find_executable, fs_rename, fs_mkdir_excl, fs_identity, fs_path_is_absolute, &
         fs_is_windows, fs_realpath, fs_archive_matches
@@ -4985,7 +4986,7 @@ contains
         if (present(case_env)) extra_env = case_env
         ! A private TMPDIR per run: scratch the test leaves behind, including
         ! logs nested fo commands keep for failures, is removed when the run
-        ! passes and kept as evidence when it fails.
+        ! passes and kept as evidence when it fails and left something.
         call make_tmpfile('fo-test-tmp', test_tmp)
         call fs_make_dir(trim(test_tmp))
         call team_openmp_env_into(team_env)
@@ -5003,7 +5004,8 @@ contains
                 cpu_budget_s=budget, timeout_kind=kind, cpu_seconds=cpu_s, &
                 wall_seconds=wall_s)
         end if
-        if (exitcode == 0) call fs_remove_tree(trim(test_tmp))
+        if (exitcode == 0 .or. fs_dir_entry_count(trim(test_tmp)) == 0) &
+            call fs_remove_tree(trim(test_tmp))
         if (present(cpu_seconds)) cpu_seconds = cpu_s
         if (present(timeout_kind)) timeout_kind = kind
         if (exitcode /= 124) return
