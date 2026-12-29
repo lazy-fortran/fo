@@ -2,7 +2,7 @@ module fo_language
     !! The rules of the language, which fortcheck checks: every mistake in one
     !! run, also those that gfortran lets pass. A file is checked together with
     !! the sources of the modules it uses.
-    use fo_fmt, only: write_git_changed_source_list
+    use fo_fmt, only: git_changed_lines, write_git_changed_source_list
     use fo_fpm_config, only: fpm_config_parse, fpm_config_t
     use fo_lint, only: collect_dependency_sources, is_test_source, project_test_dir
     use fo_scan, only: scan_file_cached, scan_source, scan_unit_t
@@ -16,6 +16,7 @@ module fo_language
     use fortcheck_worker, only: run_worker
     implicit none
     private
+    public :: is_unproven, project_is_strict
     public :: check_changed, language_check, language_check_document, language_work, message_t, message_text
 
     character(len=*), parameter :: WORK = '__check-language'
@@ -64,8 +65,9 @@ contains
 
     subroutine check_changed(root, findings, reason)
         !! What `fo lint` says without the compiler, in the files that differ
-        !! from the last commit. Without git: in all files. `reason`: what was
-        !! not checked and why, or empty.
+        !! from the last commit. Without git: in all files. Places that are not
+        !! proven to be right count in the changed lines only, so that old code
+        !! does not hide them. `reason`: what was not checked and why, or empty.
         character(len=*), intent(in) :: root
         type(message_t), allocatable, intent(out) :: findings(:)
         character(len=:), allocatable, intent(out) :: reason
@@ -90,12 +92,59 @@ contains
         end if
         call delete_tmpfile(list)
         if (files%n > 0) then
+            options%is_strict = is_git .and. project_is_strict(root)
             call check(root, files, options, findings, is_complete, reason)
+            if (options%is_strict) call leave_out_old_places(findings)
         else
             allocate (findings(0))
             reason = ''
         end if
     end subroutine check_changed
+
+    subroutine leave_out_old_places(findings)
+        type(message_t), allocatable, intent(inout) :: findings(:)
+        logical, allocatable :: is_wanted(:), added(:)
+        character(len=:), allocatable :: file
+        logical :: is_known
+        integer :: i, ierr
+
+        allocate (is_wanted(size(findings)), added(0))
+        file = ''
+        is_known = .false.
+        do i = 1, size(findings)
+            is_wanted(i) = .not. is_unproven(findings(i))
+            if (is_wanted(i)) cycle
+            if (findings(i)%file /= file) then
+                file = findings(i)%file
+                call git_changed_lines(file, added, is_known, ierr)
+            end if
+            is_wanted(i) = .not. is_known
+            if (is_known .and. findings(i)%line <= size(added)) is_wanted(i) = added(findings(i)%line)
+        end do
+        findings = pack(findings, is_wanted)
+    end subroutine leave_out_old_places
+
+    elemental logical function is_unproven(message)
+        !! Only the strict check says this: the place is perhaps right.
+        type(message_t), intent(in) :: message
+
+        is_unproven = .false.
+        if (.not. message%is_advice) return
+        is_unproven = any(message%rule == [character(len=12) :: 'not-proven', 'unsafe', 'missing-case'])
+        if (message%rule == 'aliasing') is_unproven = index(message%reason, 'perhaps') == 1
+    end function is_unproven
+
+    logical function project_is_strict(root)
+        !! Unless `strict = false` stands in [extra.fo] of fpm.toml.
+        character(len=*), intent(in) :: root
+        type(fpm_config_t) :: config
+        integer :: status
+
+        project_is_strict = .true.
+        if (.not. file_exists(root//'/fpm.toml')) return
+        call fpm_config_parse(root, config, status)
+        if (status == 0) project_is_strict = config%strict
+    end function project_is_strict
 
     subroutine language_check_document(root, file, text, messages, reason)
         !! The file as an editor has it. The messages contain the advice.
@@ -154,12 +203,8 @@ contains
             if (len(reason) > 0) reason = reason//new_line('a')
             reason = reason//unread%items(i)%s
         end do
-        allocate (messages(0))
-        if (.not. allocated(found)) return
-        do i = 1, size(found)
-            if (.not. files%has(found(i)%file)) cycle       ! of a dependency
-            messages = [messages, found(i)]
-        end do
+        if (.not. allocated(found)) allocate (found(0))
+        messages = pack(found, [(files%has(found(i)%file), i=1, size(found))])       ! not of a dependency
         if (is_complete .or. size(messages) > 0 .or. size(found) == 0) return
         reason = 'stopped by errors in other files, such as '//message_text(found(1))
     end subroutine check

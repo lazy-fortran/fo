@@ -188,6 +188,9 @@ module fo_fpm_config
         !> budget here so the diet is visible in the manifest, not only in fo's
         !> defaults. Empty leaves fo's default (`g0`).
         character(len=32) :: debug_info = ''
+        !> [extra.fo] strict = false: places that are not proven to be right
+        !> are not reported.
+        logical :: strict = .true.
         logical :: pic = .false.
         logical :: link_shared = .false.
         !! Name of the consolidated test executable, if the project uses one
@@ -351,6 +354,7 @@ contains
         c%slow_period = 0
         c%slow_after = 0
         c%debug_info = ''
+        c%strict = .true.
         c%pic = .false.
         c%link_shared = .false.
         c%dispatcher = ''
@@ -1494,6 +1498,8 @@ contains
         case ('test-memory-budget')
             call extract_string(val, str_val)
             config%test_memory_budget = trim(str_val)
+        case ('strict')
+            config%strict = trim(adjustl(val)) /= 'false'
         case ('debug-info')
             call extract_string(val, str_val)
             select case (trim(str_val))

@@ -16,7 +16,7 @@ module fo_commands
         should_report_language
     use fo_check_output, only: check_result_compact_json, check_result_full_json
     use fo_fmt, only: fmt_sources, FMT_SELECT_CHANGED
-    use fo_language, only: language_check, message_t, message_text
+    use fo_language, only: is_unproven, language_check, message_t, message_text, project_is_strict
     use fo_unused_imports, only: fix_unused_imports, is_import
     use fo_install, only: install_native_executables
     use fo_lint, only: lint_warning_t, lint_compiler, &
@@ -30,7 +30,7 @@ module fo_commands
     use fx_path, only: path_normalize, path_is_absolute
     use fortstd_json_build, only: json_array_end, json_array_start, json_builder_t, &
         json_key_int, json_key_string, json_object_end, json_object_start, json_to_string
-    use fortstd_string, only: string_list_t, string_t, builder_t
+    use fortstd_string, only: str, string_list_t, string_t, builder_t
     implicit none
     private
     public :: command_graph, command_info, command_changed, command_clean
@@ -471,7 +471,9 @@ contains
         character(len=*), intent(in) :: dir
         character(len=*), intent(in) :: sources(:)
         logical, intent(in) :: fix, json
-        !! Reports every place that is neither proven nor marked unsafe.
+        !! Every place that is neither proven nor marked unsafe: listed with
+        !! true, left out with false. Without it, a project gets the number for
+        !! each file, and chosen sources get the list.
         logical, intent(in), optional :: strict
         character(len=:), allocatable, intent(out) :: text, tail, err_text
         integer, intent(out) :: exitcode
@@ -487,7 +489,9 @@ contains
         integer :: n_advice, n_imports, n_warnings, i, j, n_files, n_selected
         integer :: n_removed, n_remaining
         logical :: matched, is_complete
-        integer :: n_mistakes
+        integer :: n_mistakes, n_unproven
+        logical :: is_strict, is_listed
+        character(len=:), allocatable :: unproven
         type(string_list_t) :: checked
         type(message_t), allocatable :: mistakes(:)
         character(len=:), allocatable :: language_reason
@@ -555,8 +559,18 @@ contains
         do i = 1, n_selected
             call checked%push(trim(selected(i)))
         end do
+        is_listed = size(sources) > 0
+        if (present(strict)) then
+            is_strict = strict
+            is_listed = strict
+        else
+            is_strict = project_is_strict(root)
+        end if
         call language_check(root, checked, mistakes, is_complete, language_reason, &
-            advice, strict)
+            advice, is_strict)
+        unproven = ''
+        n_unproven = 0
+        if (.not. is_listed) call count_unproven(advice, unproven, n_unproven)
         n_mistakes = size(mistakes)
         n_imports = count(is_import(advice))
         n_advice = size(advice)
@@ -564,10 +578,12 @@ contains
             text = lint_all_json(language_json(pack(advice, is_import(advice))), n_advice, warnings, n_warnings)
             text = text(1:len(text) - 1)//',"advice":'// &
                 language_json(pack(advice, .not. is_import(advice)))// &
+                ',"unproven":'//str(n_unproven)// &
                 ',"language":'//language_json(mistakes)//'}'
             text = text//LF
         else if (n_advice + n_warnings + n_mistakes == 0) then
             text = 'no issues found'//LF
+            tail = unproven
         else
             call out%clear()
             do i = 1, n_mistakes
@@ -592,12 +608,50 @@ contains
                 ' unused import(s), ', n_advice - n_imports, ' other advice, ', &
                 n_warnings, ' warning(s)'
             call add_line(out, trim(scratch))
-            tail = out%str()
+            tail = unproven//out%str()
         end if
         err_text = err_text//not_checked_text(language_reason)
         if (n_advice + n_warnings + n_mistakes > 0) exitcode = 1
         call strip_dir(text, dir)
+        call strip_dir(tail, dir)
     end subroutine command_lint
+
+    subroutine count_unproven(advice, text, n)
+        !! Takes these places out of the advice and names the files with most.
+        type(message_t), allocatable, intent(inout) :: advice(:)
+        character(len=:), allocatable, intent(out) :: text
+        integer, intent(out) :: n
+        integer, parameter :: MOST = 10
+        type(string_list_t) :: files
+        integer, allocatable :: counts(:)
+        integer :: i, k, best
+
+        n = 0
+        text = ''
+        allocate (counts(size(advice)))
+        counts = 0
+        do i = 1, size(advice)
+            if (.not. is_unproven(advice(i))) cycle
+            n = n + 1
+            do k = files%n, 1, -1
+                if (files%items(k)%s == advice(i)%file) exit
+            end do
+            if (k == 0) then
+                call files%push(advice(i)%file)
+                k = files%n
+            end if
+            counts(k) = counts(k) + 1
+        end do
+        if (n == 0) return
+        text = str(n)//' place(s) in '//str(files%n)// &
+            ' file(s) not proven to be right, listed by fo lint FILE:'//LF
+        do i = 1, min(MOST, files%n)
+            best = maxloc(counts, dim=1)
+            text = text//'  '//str(counts(best))//' '//files%items(best)%s//LF
+            counts(best) = 0
+        end do
+        advice = pack(advice, .not. is_unproven(advice))
+    end subroutine count_unproven
 
     function language_json(messages) result(text)
         type(message_t), intent(in) :: messages(:)

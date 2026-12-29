@@ -209,7 +209,8 @@ contains
             write (output_unit, '(a)') '  lint       errors of the language, memory, indices, races, compiler warnings'
             write (output_unit, '(a)') '  lint --json  lint results as JSON'
             write (output_unit, '(a)') '  lint --fix   remove unused imports in place'
-            write (output_unit, '(a)') '  lint --strict            report every place that is neither proven nor marked unsafe'
+            write (output_unit, '(a)') '  lint FILE  the same with every place that is neither proven nor marked unsafe'
+            write (output_unit, '(a)') '  lint --strict | --no-strict  list all these places, or none'
             write (output_unit, '(a)') '  lint --guard [BASE]      weakened contracts, new unsafe markers since BASE'
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
@@ -798,6 +799,7 @@ contains
             end if
             call report_array_temporary_warnings(build_log)
             call delete_tmpfile(build_log)
+            call report_changed_findings(b%project_dir)
             call report_private_fo_driver(b, all_flags)
         end subroutine cmd_build
 
@@ -1568,8 +1570,28 @@ contains
                 digests=digests, changed=changed, targets_json=targets_json, &
                 listed=len(cases_path) > 0, expected=selection%cases)
             call delete_tmpfile(test_log)
+            call report_changed_findings(b%project_dir)
             if (size(changed) > 0) call process_exit(1)
         end subroutine cmd_test
+
+        subroutine report_changed_findings(project_dir)
+            !! What fortcheck finds in the files that differ from the last
+            !! commit. A build or test has done its work, so these are warnings.
+            !! `fo check` fails with them.
+            use fo_language, only: check_changed, message_t, message_text
+            character(len=*), intent(in) :: project_dir
+            integer, parameter :: MOST = 10
+            type(message_t), allocatable :: findings(:)
+            character(len=:), allocatable :: reason
+            integer :: i
+
+            call check_changed(trim(project_dir), findings, reason)
+            do i = 1, min(MOST, size(findings))
+                write (error_unit, '(a)', advance='no') message_text(findings(i))
+            end do
+            if (size(findings) > MOST) write (error_unit, '(a,i0,a)') 'fo: ', &
+                size(findings) - MOST, ' more finding(s) in changed files, fo check has all'
+        end subroutine report_changed_findings
 
         subroutine report_nothing_run(status, use_json, json_full, junit_path, &
                 model, digests, changed)
@@ -2074,7 +2096,7 @@ contains
                 call get_command_argument(i, argument)
                 select case (trim(argument))
                 case ('--fix', '--json', '--json=compact', '--json=full', &
-                      '--strict')
+                      '--strict', '--no-strict')
                     cycle
                 case default
                     if (len_trim(argument) == 0) then
@@ -2107,8 +2129,13 @@ contains
                     'fo lint: --fix cannot combine with selected sources'
                 call process_exit(2)
             end if
-            call command_lint('.', selected(:n_selected), fix, json_mode, text, &
-                tail, err_text, exitcode, has_arg('--strict'))
+            if (has_arg('--strict') .or. has_arg('--no-strict')) then
+                call command_lint('.', selected(:n_selected), fix, json_mode, text, &
+                    tail, err_text, exitcode, has_arg('--strict'))
+            else
+                call command_lint('.', selected(:n_selected), fix, json_mode, text, &
+                    tail, err_text, exitcode)
+            end if
             if (len(text) > 0) write (output_unit, '(a)', advance='no') text
             call emit_command(tail, err_text, exitcode)
         end subroutine cmd_lint
