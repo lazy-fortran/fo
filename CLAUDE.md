@@ -188,7 +188,7 @@ share the production defect it is meant to detect.
 The rules of the language and everything that needs names, types or the flow of
 values belong to [fortcheck](https://github.com/lazy-fortran/fortcheck). fo
 passes files to it (`src/check/fo_language.f90`) in `fo lint`, in the language
-server and after a failed `fo check`. fo itself keeps checks of the text and the
+server, in `fo check` and, for changed files, after `fo build` and `fo test`. fo itself keeps checks of the text and the
 warnings of the compiler. The scanner reads FortFront's tokens, never the tree.
 Optional runtime coverage is a later audit experiment, not default instrumentation.
 

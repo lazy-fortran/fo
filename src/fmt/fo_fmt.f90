@@ -15,7 +15,7 @@ module fo_fmt
     implicit none
     private
     public :: fmt_sources, FMT_SELECT_ALL, FMT_SELECT_FILES, FMT_SELECT_CHANGED
-    public :: write_git_changed_source_list, fmt_check_lines, fmt_diff_lines
+    public :: write_git_changed_source_list, git_changed_lines, fmt_check_lines, fmt_diff_lines
 
     integer, parameter :: FMT_SELECT_ALL = 1, FMT_SELECT_FILES = 2, FMT_SELECT_CHANGED = 3
 
@@ -136,10 +136,11 @@ contains
         character(len=*), intent(inout) :: output
         integer, intent(out) :: exitcode
 
-        character(len=512) :: fpath, difflog, single_list
-        character(len=:), allocatable :: packed, text, report
+        character(len=512) :: fpath, single_list
+        character(len=:), allocatable :: report
         logical, allocatable :: added(:)
-        integer :: u, ios, n_args, status, ierr, fmt_exit
+        logical :: is_known
+        integer :: u, ios, ierr, fmt_exit
 
         exitcode = 0
         open (newunit=u, file=trim(list_file), status='old', iostat=ios)
@@ -148,49 +149,17 @@ contains
             read (u, '(a)', iostat=ios) fpath
             if (ios /= 0) exit
             if (len_trim(fpath) == 0) cycle
-            call make_tmpfile('fo_fmt_changed', difflog)
-            n_args = 0
-            packed = ''
-            call argv_push(packed, n_args, 'git')
-            call argv_push(packed, n_args, '-C')
-            call argv_push(packed, n_args, path_dirname(trim(fpath)))
-            call argv_push(packed, n_args, 'ls-files')
-            call argv_push(packed, n_args, '--error-unmatch')
-            call argv_push(packed, n_args, '--')
-            call argv_push(packed, n_args, trim(fpath))
-            call process_run_argv_logged('', packed, n_args, trim(difflog), .false., 0, &
-                status)
-            if (status == 0) then
-                n_args = 0
-                packed = ''
-                call argv_push(packed, n_args, 'git')
-                call argv_push(packed, n_args, '-C')
-                call argv_push(packed, n_args, path_dirname(trim(fpath)))
-                ! Plumbing ignores diff.algorithm and similar user settings, as
-                ! the hook's diff-tree does, so both see the same changed lines.
-                call argv_push(packed, n_args, 'diff-index')
-                call argv_push(packed, n_args, '-p')
-                call argv_push(packed, n_args, '-U0')
-                call argv_push(packed, n_args, 'HEAD')
-                call argv_push(packed, n_args, '--')
-                call argv_push(packed, n_args, trim(fpath))
-                call process_run_argv_logged('', packed, n_args, trim(difflog), .false., &
-                    0, status)
-            end if
-            if (status == 0) then
-                call read_text_file_alloc(trim(difflog), text, ierr)
-                call delete_tmpfile(difflog)
+            call git_changed_lines(trim(fpath), added, is_known, ierr)
+            if (is_known) then
                 if (ierr /= 0) then
                     exitcode = 1
                     cycle
                 end if
-                call fmt_diff_lines(text, .false., added)
                 report = ''
                 call fmt_check_lines(scan_root, trim(fpath), added, report, exitcode, &
                     apply=.true.)
                 output = trim(output)//report
             else
-                call delete_tmpfile(difflog)
                 call make_tmpfile('fo_fmt_single', single_list)
                 call fs_write_text(trim(single_list), trim(fpath)//achar(10))
                 call fo_fmt_list(config_file, single_list, fmt_exit)
@@ -200,6 +169,56 @@ contains
         end do
         close (u)
     end subroutine fmt_changed_in_place
+
+    subroutine git_changed_lines(path, added, is_known, ierr)
+        !! The lines that differ from HEAD. Without `is_known`, git does not
+        !! track the file yet or has no HEAD, so all of it is new.
+        character(len=*), intent(in) :: path
+        logical, allocatable, intent(out) :: added(:)
+        logical, intent(out) :: is_known
+        integer, intent(out) :: ierr
+        character(len=:), allocatable :: packed, text
+        character(len=512) :: difflog
+        integer :: n_args, status
+
+        ierr = 0
+        call make_tmpfile('fo_fmt_changed', difflog)
+        n_args = 0
+        packed = ''
+        call argv_push(packed, n_args, 'git')
+        call argv_push(packed, n_args, '-C')
+        call argv_push(packed, n_args, path_dirname(path))
+        call argv_push(packed, n_args, 'ls-files')
+        call argv_push(packed, n_args, '--error-unmatch')
+        call argv_push(packed, n_args, '--')
+        call argv_push(packed, n_args, path)
+        call process_run_argv_logged('', packed, n_args, trim(difflog), .false., 0, &
+            status)
+        if (status == 0) then
+            n_args = 0
+            packed = ''
+            call argv_push(packed, n_args, 'git')
+            call argv_push(packed, n_args, '-C')
+            call argv_push(packed, n_args, path_dirname(path))
+            ! Plumbing ignores diff.algorithm and similar user settings, as
+            ! the hook's diff-tree does, so both see the same changed lines.
+            call argv_push(packed, n_args, 'diff-index')
+            call argv_push(packed, n_args, '-p')
+            call argv_push(packed, n_args, '-U0')
+            call argv_push(packed, n_args, 'HEAD')
+            call argv_push(packed, n_args, '--')
+            call argv_push(packed, n_args, path)
+            call process_run_argv_logged('', packed, n_args, trim(difflog), .false., &
+                0, status)
+        end if
+        is_known = status == 0
+        if (is_known) then
+            call read_text_file_alloc(trim(difflog), text, ierr)
+            if (ierr == 0) call fmt_diff_lines(text, .false., added)
+        end if
+        call delete_tmpfile(difflog)
+        if (.not. allocated(added)) allocate (added(0))
+    end subroutine git_changed_lines
 
     subroutine fmt_check_lines(dir, path, changed, output, exitcode, apply)
         !! Check only the lines of dir/path flagged in `changed`, so formatting

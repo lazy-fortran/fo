@@ -19,20 +19,31 @@ fortcheck decides what is reported, and `fo lint` says the same as the program `
 
 | Command | Files | Fails at |
 | --- | --- | --- |
-| `fo lint` | all | every error, advice and warning of the compiler |
-| `fo check` | changed since the last commit | every error and advice, after the build and the affected tests |
-| `fo test` | none, it only runs tests | |
+| `fo lint` | all | every error, advice and warning of the compiler. It counts the places not proven to be right |
+| `fo lint FILE` | the named ones | the same, and it lists the places not proven to be right |
+| `fo check` | changed since the last commit | every error and advice, and places not proven in changed lines, after the build and the affected tests |
+| `fo build`, `fo test` | changed since the last commit | nothing, it prints up to 10 findings of `fo check` as warnings |
 
 | Option | Effect |
 | --- | --- |
-| `--strict` | report every place that is neither proven nor marked unsafe |
+| `--strict` | list every place that is neither proven nor marked unsafe, in all files |
+| `--no-strict` | leave these places out |
 | `--fix` | remove unused imports |
 | `--json` | errors under `language`, unused imports under `unused_imports`, other advice under `advice` |
 | `--guard [BASE]` | fail on contracts removed or changed, assumptions or `unsafe` markers added and test tolerances loosened since BASE (default `origin/main`), unless a commit in BASE..HEAD has the trailer `Safety-sign-off: NAME` |
 
 ## Strict
 
-`--strict` is meant for code written for it from the start, such as a kernel or a compiler. A report about a right place is settled by a
+[Safe Fortran](https://github.com/lazy-fortran/standard/blob/main/docs/safe-fortran.md) is the default. New and changed lines have to be
+proven right or marked, and old lines are only counted, so a large old code can be changed without a repair of all of it. A project that does
+not want this says so in `fpm.toml`:
+
+```toml
+[extra.fo]
+strict = false
+```
+
+A report about a right place is settled by a
 contract or by a clearer program. Pointers, parallel regions and calls to C cannot be proven. They need a line in their file with the reason
 why they are right:
 
@@ -42,7 +53,7 @@ why they are right:
 
 The kinds are `pointer`, `omp` and `ffi`. What strict does not cover yet stands in the
 [README of fortcheck](https://github.com/lazy-fortran/fortcheck#readme), so passing is no proof. The
-[levels](https://github.com/lazy-fortran/standard/blob/main/docs/safe-fortran.md) say which code uses which mode.
+levels of Safe Fortran say which code uses which mode.
 
 ## Contracts
 
@@ -53,4 +64,4 @@ subroutine solve(m, lda, a)
     !$fo require(lda >= max(1, m))
 ```
 
-A call that never fulfils it is an error. With `--strict`, a call that perhaps does not is reported too.
+A call that never fulfils it is an error. A call that perhaps does not is a place not proven to be right.

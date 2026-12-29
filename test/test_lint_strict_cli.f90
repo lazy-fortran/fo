@@ -21,6 +21,7 @@ program test_lint_strict_cli
     call test_macros()
     call test_temporary()
     call test_strict()
+    call test_default()
     call finish_assertions()
 
 contains
@@ -166,6 +167,38 @@ contains
             'integer, pointer :: p'//nl//'k = n'//nl//'allocate (p)'//nl//'p = k'//nl// &
             'print *, p'//nl//'deallocate (p)', 0, 'pointer with marker')
     end subroutine test_strict
+
+    subroutine test_default()
+        !! Without an option the project gets the number of unproven places. A
+        !! build shows them in changed lines, and the manifest turns them off.
+        character(len=*), parameter :: START = 'module m'//nl//'implicit none'//nl//'contains'//nl// &
+            'subroutine s(n)'//nl//'integer, intent(in) :: n'//nl//'integer :: k, l'//nl// &
+            'if (n > 3) k = 2'//nl//'print *, k'//nl
+        character(len=*), parameter :: ENDING = 'end subroutine s'//nl//'end module m'//nl
+        type(string_list_t) :: arguments
+
+        call open_project('default')
+        call write_text(join_path(project, 'src/m.f90'), START//ENDING)
+        call lint(' ')
+        call assert_equal_integer(result%exit_code, 0, 'unproven places alone do not fail')
+        call assert_contains(result%stdout//result%stderr, '1 place(s) in 1 file(s) not proven', 'their number')
+        call lint('src/m.f90')
+        call assert_contains(result%stdout, 'm.f90:8:10: advice: perhaps has no value', 'a chosen file gets the list')
+        call lint('--no-strict')
+        call assert_not_contains(result%stdout//result%stderr, 'not proven', '--no-strict')
+        call execute_command_line('cd '//project//' && git init -q && git add -A && '// &
+            'git -c user.name=t -c user.email=t@example.org commit -qm start')
+        call write_text(join_path(project, 'src/m.f90'), START// &
+            'if (n > 4) l = 2'//nl//'print *, l'//nl//ENDING)
+        call list_add(arguments, 'build')
+        call run_fo(driver, arguments, project, cache, result)
+        call assert_equal_integer(result%exit_code, 0, 'a build does not fail with findings')
+        call assert_contains(result%stderr, 'm.f90:10:10: advice: perhaps has no value', 'a changed line')
+        call assert_not_contains(result%stderr, 'm.f90:8:', 'an old line')
+        call write_text(join_path(project, 'fpm.toml'), 'name = "default"'//nl//'[extra.fo]'//nl//'strict = false'//nl)
+        call run_fo(driver, arguments, project, cache, result)
+        call assert_not_contains(result%stderr, 'perhaps', 'strict = false')
+    end subroutine test_default
 
     subroutine strict_case(body, status, what)
         character(len=*), intent(in) :: body, what
