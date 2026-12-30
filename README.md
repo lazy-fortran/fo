@@ -79,6 +79,6 @@ line `fo-case NAME` for each and stops, with `FO_TEST_CASE=NAME` it runs that on
 ## Results
 
 Compiled files and passed tests are in `~/.cache/fo`, at most 5 GiB (`FO_CACHE_SIZE`). `FO_CACHE_DIR` names another
-folder. Dependencies are there once for each commit.
+folder. Dependencies are there once for each commit, and `build/fo/dependencies/NAME` leads to them.
 
 MIT license, see [LICENSE](LICENSE).
