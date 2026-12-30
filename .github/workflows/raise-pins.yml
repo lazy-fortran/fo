@@ -34,6 +34,17 @@ on:
         description: Names of the repositories to raise, with commas
         type: string
         default: ''
+      prepare:
+        description: Command that runs before the tests as root, for tools that are no Debian packages
+        type: string
+        default: ''
+      runs-on:
+        type: string
+        default: ubuntu-latest
+      container:
+        description: Empty for the runner itself
+        type: string
+        default: gcc:16
       dispatch:
         description: Workflow that is started after a raise, since a push by Actions starts none
         type: string
@@ -113,8 +124,8 @@ jobs:
   raise:
     needs: look
     if: needs.look.outputs.newer != ''
-    runs-on: ubuntu-latest
-    container: gcc:16
+    runs-on: ${{ inputs.runs-on }}
+    container: ${{ inputs.container }}
     timeout-minutes: 120
     permissions:
       contents: write
@@ -135,14 +146,19 @@ jobs:
           persist-credentials: false
       # As in check.yml.
       - name: Packages
+        env:
+          PREPARE: ${{ inputs.prepare }}
         run: |
-          apt-get update -qq
+          root=
+          [ "$(id -u)" = 0 ] || root='sudo -E'
+          $root apt-get update -qq
           { echo cmake ninja-build curl ca-certificates ccache jq python3 gh
             [ ! -f .github/ci/apt-packages ] || grep -v '^#' .github/ci/apt-packages
-          } | xargs apt-get install -y -qq --no-install-recommends > /dev/null
+          } | xargs $root apt-get install -y -qq --no-install-recommends > /dev/null
           for t in gcc g++ gfortran cpp gcc-ar gcc-nm gcc-ranlib gcov; do
-            ln -sf "/usr/local/bin/$t" "/usr/bin/$t"
+            [ ! -x "/usr/local/bin/$t" ] || $root ln -sf "/usr/local/bin/$t" "/usr/bin/$t"
           done
+          $root bash -euc "$PREPARE"
       - name: fo
         run: |
           tools="$RUNNER_TEMP/fo"
@@ -174,17 +190,20 @@ jobs:
           ONLY: ${{ inputs.only }}
           KNOWN: ${{ needs.look.outputs.known }}
         run: |
-          useradd -u 1001 -m ci 2> /dev/null || true
-          chown -R ci "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          as_user=
+          if [ "$(id -u)" = 0 ]; then
+            useradd -u 1001 -m ci 2> /dev/null || true
+            chown -R ci "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+            git config --system --add safe.directory "$GITHUB_WORKSPACE"
+            as_user='setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci'
+          fi
           [ -n "$TEST" ] || [ ! -f .github/ci/check ] || TEST=./.github/ci/check
           set -- update --pins --working
           [ -z "$TEST" ] || set -- "$@" --test "$TEST"
           [ -z "$ONLY" ] || set -- "$@" --only "$ONLY"
           [ -z "$KNOWN" ] || set -- "$@" --broken "$KNOWN"
           status=0
-          setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci fo "$@" \
-            > "$RUNNER_TEMP/result" || status=$?
+          $as_user fo "$@" > "$RUNNER_TEMP/result" || status=$?
           cat "$RUNNER_TEMP/result"
           echo "status=$status" >> "$GITHUB_OUTPUT"
       - name: Land
