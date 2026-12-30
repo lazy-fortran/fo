@@ -186,6 +186,13 @@ contains
             call has('run p', 0, 'value 1')
             call write('../lib/src/l.f90', 'module l' // LINE // 'integer, parameter :: L1 = 2' // LINE // 'end module' // LINE)
             call has('run p', 0, 'value 2')
+            ! an example may need more than the programs
+            call write('../more/fpm.toml', 'name = "more"' // LINE)
+            call write('../more/src/m.f90', 'module m' // LINE // 'integer, parameter :: M1 = 1' // LINE // 'end module' // LINE)
+            call write('fpm.toml', 'name = "p"' // LINE // '[dev-dependencies]' // LINE // 'more = { path = "../more" }' // LINE)
+            call write('app/main.f90', 'end program' // LINE)
+            call write('example/e.f90', 'use m' // LINE // 'print "(a,i0)", "example ", M1' // LINE // 'end program' // LINE)
+            call has('build', 0, 'built')
         case ('interrupted')
             ! results that something damaged are made again
             call has('run p', 0, 'value 11')
