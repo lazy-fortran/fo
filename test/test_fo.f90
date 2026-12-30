@@ -147,7 +147,7 @@ contains
                 'print "(a,i0)", "value ", loose() + g()' // LINE // 'end program' // LINE)
             call has('run p', 0, 'value 12')
             call write('src/c.c', 'int from_c(void) { return 8; }' // LINE)
-            call has('run p', 0, 'value 13')
+            call has('exec p', 0, 'value 13')
         case ('circle')
             call write('src/a.f90', 'module a' // LINE // 'use b' // LINE // 'end module' // LINE)
             call has('build', 2, 'circle')
