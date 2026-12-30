@@ -127,6 +127,16 @@ contains
             call has('test t_c::good', 0, '1 tests passed')
             call has('test', 1, 'FAIL t_c::bad')
             call has('test t_c::missing', 2, 'missing')
+            ! the cases are the lines of a file, which is missing at first and then grows
+            call write('test/t_c.f90', 'program t_c' // LINE // 'character(len=20) :: v' // LINE // &
+                'call get_environment_variable("FO_TEST_LIST", v)' // LINE // 'if (v /= "1") stop' // LINE // &
+                'open(10, file="names", status="old")' // LINE // 'do' // LINE // 'read(10, "(a)", end=1) v' // LINE // &
+                'print "(2a)", "fo-case ", trim(v)' // LINE // 'end do' // LINE // '1 end program' // LINE)
+            call has('test --list', 0, 't_c')
+            call write('names', 'first' // LINE)
+            call has('test --list', 0, 't_c::first')
+            call write('names', 'first' // LINE // 'second' // LINE)
+            call has('test --list', 0, 't_c::second')
         case ('timeout')
             call write('fpm.toml', 'name = "p"' // LINE // '[extra.fo]' // LINE // 'test-timeout = 1' // LINE)
             call write('test/t_c.f90', 'program t_c' // LINE // 'integer, volatile :: k' // LINE // 'do' // LINE // 'k = 1' // &

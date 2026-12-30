@@ -94,13 +94,13 @@ contains
             a = build_link_of(b, k)
             hash = build_hash_of(b, a)
             if (len(hash) == 0) cycle
-            call learn(b%actions(a)%output, hash, starts, listed)
             extra = ''
             do i = 1, size(b%packages(1)%groups)
                 if (.not. any_meant(b%targets(k), b%packages(1)%groups(i)%tests)) cycle
                 call hash_inputs(b, b%packages(1)%groups(i)%paths, text, all_if_none=.false.)
                 extra = extra // text
             end do
+            call learn(b%actions(a)%output, hash, common // extra, starts, listed)
             if (starts) extra = extra // apps
             do i = 1, max(1, listed%n)
                 name = ''
@@ -171,10 +171,10 @@ contains
         is_chosen = .false.
     end function is_chosen
 
-    subroutine learn(path, hash, starts, listed)
-        !! Whether the program can start others, and its cases. Both are asked
-        !! once for each content.
-        character(len=*), intent(in) :: path, hash
+    subroutine learn(path, hash, inputs, starts, listed)
+        !! Whether the program can start others, asked once for each content, and
+        !! its cases, asked again when its inputs change, since it may find them there.
+        character(len=*), intent(in) :: path, hash, inputs
         logical, intent(out) :: starts
         type(string_list_t), intent(out) :: listed
         character(len=*), parameter :: STARTERS(7) = [character(len=24) :: 'execute_command_line', 'posix_spawn', 'execve', &
@@ -188,7 +188,7 @@ contains
         character(len=64) :: hex
         logical :: found
         integer :: k
-        hex = sha256_string('about 1 ' // hash)
+        hex = sha256_string('about 2 ' // hash)
         call store_find(hex, products, note, found)
         if (.not. found) then
             call file_read_all(path, text, status)
@@ -196,25 +196,29 @@ contains
             do k = 1, size(STARTERS)
                 if (contains_text(text, trim(STARTERS(k)))) note = 's'
             end do
-            note = note // LINE
-            if (contains_text(text, 'FO_TEST_LIST')) then
-                job%program = path
-                allocate (job%environment)
-                call environment_copy(job%environment)
-                call environment_set(job%environment, 'FO_TEST_LIST', '1')
-                call program_run(job, result, status, output=output, limit=60000000000_int64)
-                if (status%ok() .and. result%exit_code == 0) then
-                    lines = split(output, LINE)
-                    do k = 1, lines%n
-                        if (index(lines%items(k)%s, 'fo-case ') == 1) note = note // lines%items(k)%s(9:) // LINE
-                    end do
-                end if
-            end if
+            if (contains_text(text, 'FO_TEST_LIST')) note = note // 'l'
+            call store_note(hex, note)
+        end if
+        starts = note(1:1) == 's'
+        if (len(note) < 2) return
+        hex = sha256_string('cases 1 ' // hash // LINE // inputs)
+        call store_find(hex, products, note, found)
+        if (.not. found) then
+            job%program = path
+            allocate (job%environment)
+            call environment_copy(job%environment)
+            call environment_set(job%environment, 'FO_TEST_LIST', '1')
+            call program_run(job, result, status, output=output, limit=60000000000_int64)
+            if (.not. status%ok() .or. result%exit_code /= 0) return
+            note = ''
+            lines = split(output, LINE)
+            do k = 1, lines%n
+                if (index(lines%items(k)%s, 'fo-case ') == 1) note = note // lines%items(k)%s(9:) // LINE
+            end do
             call store_note(hex, note)
         end if
         lines = split(note, LINE)
-        starts = lines%items(1)%s == 's'
-        do k = 2, lines%n
+        do k = 1, lines%n
             if (len_trim(lines%items(k)%s) > 0) call listed%push(lines%items(k)%s)
         end do
     end subroutine learn
