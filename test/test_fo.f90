@@ -10,7 +10,7 @@ program test_fo
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
-        'interrupted', 'same_name', 'cmake', 'wrong_name']
+        'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
     integer :: k, code, n_wrong
@@ -206,6 +206,18 @@ contains
             call has('test', 0, '1 tests passed (0 run')
             call write('src/a.f90', a('2', '10'))
             call has('test', 1, 'FAIL t_a')
+        case ('cmake_cores')
+            ! each test needs all cores, and two at once would find the file of the other
+            call file_remove(here // '/fpm.toml', status)
+            call write('test/alone.f90', 'open(newunit=k, file="busy", status="new")' // LINE // &
+                'call execute_command_line("sleep 0.3")' // LINE // 'close(k, status="delete")' // LINE // 'end' // LINE)
+            call write('CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)' // LINE // 'project(p Fortran)' // LINE // &
+                'enable_testing()' // LINE // 'add_executable(alone test/alone.f90)' // LINE // &
+                'add_test(NAME one COMMAND alone)' // LINE // 'add_test(NAME two COMMAND alone)' // LINE // &
+                'add_test(NAME three COMMAND alone)' // LINE // &
+                'set_tests_properties(one two PROPERTIES PROCESSORS 9999)' // LINE // &
+                'set_tests_properties(three PROPERTIES RUN_SERIAL ON)' // LINE)
+            call has('test', 0, '3 tests passed')
         case ('wrong_name')
             call has('test nothing', 2, 'no test')
             call has('build nothing', 2, 'no program')
