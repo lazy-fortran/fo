@@ -282,6 +282,7 @@ contains
         call environment_copy(job%environment)
         call environment_set(job%environment, 'FO_CACHE_DIR', top // '/cache')
         call environment_set(job%environment, 'FO_INSIDE')
+        call environment_set(job%environment, 'GIT_CONFIG_GLOBAL', '/dev/null')     ! no signatures, no hooks
         call environment_set(job%environment, 'FO_TEST_CASE')
         call environment_set(job%environment, 'FC')
         call environment_set(job%environment, 'GIT_DIR')
