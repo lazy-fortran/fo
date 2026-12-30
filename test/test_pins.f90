@@ -212,6 +212,19 @@ contains
         call fo('user', argv('update', '--pins', '--working', '--broken', lib_new))
         call assert_contains(result%stdout, 'nothing to raise', 'a known failure is not tried')
 
+        ! A break that only a test program shows has its message in fo's log.
+        call write_text(scratch//'/owner/user/src/user.f90', 'module user'//nl//'    implicit none'//nl// &
+            'end module user'//nl)
+        call write_text(scratch//'/owner/user/test/check_user.f90', 'program check_user'//nl// &
+            '    use lib, only: answer'//nl//'    implicit none'//nl//'end program check_user'//nl)
+        call fo('user', argv('update', '--pins', '--working'))
+        call assert_contains(result%stdout, 'broken lib '//lib_old//' '//lib_new//' test/check_user.f90:2', &
+            'the place in the test program')
+        call assert_contains(result%stdout, 'Symbol', 'and the message of the compiler')
+        call write_text(scratch//'/owner/user/src/user.f90', program_text)
+        call write_text(scratch//'/owner/user/test/check_user.f90', 'program check_user'//nl// &
+            '    implicit none'//nl//'end program check_user'//nl)
+
         ! A try that was killed.
         call write_text(scratch//'/owner/user/build/fo/pins', 'looked 0'//nl//'broken '//lib_new//nl// &
             'trying '//lib_old//' '//lib_new//nl)
