@@ -141,6 +141,7 @@ contains
         end if
         if (command == '-h' .or. command == '--help') command = 'help'
         if (command == '--version') command = 'version'
+        if (command == 'exec') command = 'run'          ! the headers of generated files say exec
         if (command == 'push') return
         do while (k <= arguments%n)
             a = arguments%items(k)%s
