@@ -109,7 +109,7 @@ contains
         call folder_create(OUT // 'lib', status, parents=.true.)
         call take_lock(b)
         call store_open()
-        call project_read(b%packages, request%features, request%tests, request%locals)
+        call project_read(b%packages, request%features, request%tests .or. request%examples, request%locals)
         call compiler_choose(b%compiler, request%compiler, request%profile, request%flags)
         config = STATE_FORM // b%compiler%files // LINE // request%profile // LINE // request%flags%join(' ')
         do k = 1, size(b%packages)
