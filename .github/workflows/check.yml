@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: ${{ contains('schedule workflow_dispatch', github.event_name) && 120 || 20 }}
     env:
       GIT_TERMINAL_PROMPT: 0
+      # The check tests the pins that were committed.
+      FO_LOCKED: 1
       MPLBACKEND: Agg
       DEBIAN_FRONTEND: noninteractive
     defaults:

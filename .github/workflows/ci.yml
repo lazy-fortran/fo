@@ -8,6 +8,7 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  # Started after a raise by raise.yml, so it publishes as a push does.
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +25,7 @@ jobs:
       FPM_VERSION: 0.13.0
       FPM: /opt/fpm/fpm
       GIT_TERMINAL_PROMPT: 0
+      FO_LOCKED: 1
     defaults:
       run:
         shell: bash
@@ -67,14 +69,14 @@ jobs:
             "$FPM" test test_dag test_fpm_config test_fpm_project_model \
               test_cache test_fmt_cli test_lint test_check'
       - name: Release cache
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fo-cache
           key: release-gcc16-${{ github.sha }}
           restore-keys: release-gcc16-
       - name: Release build
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           FO_CACHE_DIR: ${{ github.workspace }}/fo-cache
         run: |
@@ -97,7 +99,7 @@ jobs:
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/fo/commit"
           tar -czf fo-linux-x86_64-gcc16.tar.gz -C "$RUNNER_TEMP/fo" bin commit
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         with:
           name: fo
           path: fo-linux-x86_64-gcc16.tar.gz
@@ -105,7 +107,7 @@ jobs:
   # The binary that check.yml runs in every other repository.
   publish:
     needs: check
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

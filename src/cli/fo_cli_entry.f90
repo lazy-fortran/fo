@@ -98,6 +98,7 @@ contains
         case ('hook')
             call hook_cli()
         case ('check')
+            call raise_pins()
             call cmd_check()
         case ('changed')
             call cmd_changed()
@@ -107,12 +108,14 @@ contains
             if (ffc_native_requested()) then
                 call ffc_cmd_build()
             else
+                call raise_pins()
                 call cmd_build()
             end if
         case ('test')
             if (first_option() == '--users') then
                 call cmd_pins(users=.true.)
             else
+                call raise_pins()
                 call cmd_test()
             end if
         case ('gremlin')
@@ -215,6 +218,7 @@ contains
             write (output_unit, '(a)') '  clean      drop project build tree (--cache also purges shared store)'
             write (output_unit, '(a)') '  clean --stale  drop unreferenced artifacts (--keep N rescues newest N)'
             write (output_unit, '(a)') '  update     re-fetch git/registry dependencies on the next build (--pins: raise pins)'
+            write (output_unit, '(a)') '  build|test|check --locked  keep pins that raise-pins = true would raise'
             write (output_unit, '(a)') &
                 '  install    install release app executables into prefix/bin'
             write (output_unit, '(a)') '  lock       write fo.lock for current compiler, flags, and deps'
@@ -331,11 +335,15 @@ contains
                 write (output_unit, '(a)') 'usage: fo update'
                 write (output_unit, '(a)') '  re-fetch git and registry dependencies on the next build'
                 write (output_unit, '(a)') 'usage: fo update --pins [--only NAME,...] [--then COMMAND] [DIR ...]'
+                write (output_unit, '(a)') '       fo update --pins --working [--broken COMMIT,...] [--test COMMAND] ...'
                 write (output_unit, '(a)') '  raise pinned commits to the head of their repositories, then run fo test'
                 write (output_unit, '(a)') '  DIR             projects, done in the order of their dependencies'
                 write (output_unit, '(a)') '  --only NAME,... these repositories; default: those of the same owner'
                 write (output_unit, '(a)') '  --then COMMAND  run in each project that passed, such as a commit'
+                write (output_unit, '(a)') '  --test COMMAND  run instead of fo test'
                 write (output_unit, '(a)') '  The first failure stops. The next run continues there.'
+                write (output_unit, '(a)') '  --working       put back and name what fails, raise the rest'
+                write (output_unit, '(a)') '  --broken COMMIT,...  known to fail, not tried unless others are newer'
             case ('fmt')
                 write (output_unit, '(a)') 'usage: fo fmt [--changed] [--check] [paths...]'
                 write (output_unit, '(a)') '  -h, --help  show this help without formatting files'
@@ -1289,6 +1297,8 @@ contains
                     skip_next = .true.
                 case ('--no-build')
                     no_build = .true.
+                case ('--locked')
+                    continue        ! see raise_pins
                 case ('--only-changed')
                     only_changed = .true.
                 case ('--since')
@@ -2486,6 +2496,36 @@ contains
             if (command_argument_count() > 1) call get_command_argument(2, arg)
             option = trim(arg)
         end function first_option
+
+        subroutine raise_pins()
+            !! What `raise-pins = true` in [extra.fo] asks for.
+            use fo_pins, only: pins_follow
+            use fortstd_string, only: string_list_t
+            type(string_list_t) :: flags
+            type(backend_t) :: b
+            character(len=:), allocatable :: report
+            character(len=1024) :: arg, value
+            integer :: i
+
+            if (has_arg('--locked') .or. has_arg('--no-build') .or. has_arg('--list')) return
+            do i = 2, command_argument_count()
+                call get_command_argument(i, arg)
+                select case (trim(arg))
+                case ('--flag', '--profile', '--features')
+                    call get_command_argument(i + 1, value)
+                    call flags%push(trim(arg))
+                    call flags%push(trim(value))
+                case ('--debug', '--release', '--asan')
+                    call flags%push(trim(arg))
+                case default
+                    if (index(arg, '--profile=') == 1) call flags%push(trim(arg))
+                end select
+            end do
+            b = detect_backend(fs_canonical_path('.'))
+            if (b%kind /= BACKEND_NATIVE) return
+            call pins_follow(trim(b%project_dir), flags, report)
+            write (error_unit, '(a)', advance='no') report
+        end subroutine raise_pins
 
         subroutine cmd_pins(users)
             use fo_pins, only: pins_command, users_command
