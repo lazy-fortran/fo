@@ -245,7 +245,7 @@ contains
         !! backtrace of ERROR STOP (which also printed before still-buffered
         !! messages when stderr is not a terminal).
         use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
-        use fx_tiered_store, only: tiered_flush
+        use fortsched_tiered_store, only: tiered_flush
         use fo_stat_memo, only: memo_save
         integer, intent(in) :: code
 

@@ -57,7 +57,7 @@ module fo_gremlin_owner
     use fo_gremlin_status_json, only: gremlin_status_json, gremlin_simple_response, &
         gremlin_error_response
     use fo_util, only: int_text
-    use fx_action_result_store, only: action_result_run_maintenance
+    use fortsched_action_result_store, only: action_result_run_maintenance
     use fo_reserve, only: reserve
     implicit none
     private

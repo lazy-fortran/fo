@@ -103,7 +103,7 @@ contains
         call fs_collect_mod_dirs('build', module_dirs, n_module_dirs)
         do i = 1, n_module_dirs
             if (index(trim(module_dirs(i)), 'nvfortran') == 0) cycle
-            inquire (file=trim(module_dirs(i))//'/fx_dag.mod', &
+            inquire (file=trim(module_dirs(i))//'/fortsched_dag.mod', &
                 exist=module_exists)
             if (.not. module_exists) cycle
             dependency_module_dir = trim(module_dirs(i))

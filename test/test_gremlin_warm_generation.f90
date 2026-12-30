@@ -51,7 +51,7 @@ program test_gremlin_warm_generation
     call tree_remove(trim(root))
     call fs_make_dir(trim(project)//'/src')
     ierr = c_setenv('FO_CACHE_DIR'//c_null_char, trim(cache)//c_null_char, 1_c_int)
-    call require(ierr == 0, 'isolated Fx cache is configured')
+    call require(ierr == 0, 'isolated fortsched cache is configured')
     call fs_write_text(trim(project)//'/fpm.toml', 'name = "warm"')
     do i = 1, FILE_COUNT
         call fs_write_text(file_path(i), unique_payload(i, 'a'))
@@ -74,7 +74,7 @@ program test_gremlin_warm_generation
     call require(ierr == 0, 'cold generation capture: '//trim(message))
     call tree_copy_cost(.true., bytes, clones)
     call generation_manifest_materialize_stats(.true., cloned, copied)
-    ! The Fx store ingests the payload outside these counters; the bundle
+    ! The fortsched store ingests the payload outside these counters; the bundle
     ! then clones each blob or, without clone support, byte-copies it.
     call require(bytes >= int(FILE_COUNT, int64) * PAYLOAD_LEN / 2_int64 .or. &
         cloned + copied >= FILE_COUNT, 'cold capture pays for the tree once')

@@ -1,6 +1,6 @@
 module fo_dag_bridge
     use, intrinsic :: iso_fortran_env, only: error_unit
-    use fx_dag, only: dag_t, dag_init, dag_add_node, dag_find_node, &
+    use fortsched_dag, only: dag_t, dag_init, dag_add_node, dag_find_node, &
         dag_add_edge, MAX_NODES
     use fo_scan, only: scan_unit_t, MAX_PATH, scan_provides_name
     implicit none

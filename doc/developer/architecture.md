@@ -105,7 +105,7 @@ are published by `link(2)` (by copy plus a same-directory link where
 cross-directory links fail, as on AFS), temporary names carry the pid, and
 every read verifies the hash.
 
-The store stress driver in fx (`test-support/store_stress`) runs concurrent
+The store stress driver in fortsched (`test-support/store_stress`) runs concurrent
 publishers, readers and evictors, kills writers with SIGKILL, and then checks
 that no restored byte differs from its key's content, that every object
 hashes to its name, and that a full eviction leaves no file behind. It

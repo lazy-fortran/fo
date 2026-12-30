@@ -5,7 +5,7 @@ module fo_commands
     !! stream, and every text is a deferred-length string, so output is never
     !! truncated by a buffer.
     use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
-    use fx_dag, only: dag_t, dag_to_dot
+    use fortsched_dag, only: dag_t, dag_to_dot
     use fo_dag_bridge, only: build_dag_from_units
     use fo_build_backend, only: backend_t, detect_backend, backend_clean, &
         BACKEND_NONE, BACKEND_NATIVE, BACKEND_CMAKE
@@ -27,7 +27,7 @@ module fo_commands
         SELECT_OK
     use fo_source_files, only: source_files
     use fo_util, only: strip_path_prefix_in_str
-    use fx_path, only: path_normalize, path_is_absolute
+    use fortsched_path, only: path_normalize, path_is_absolute
     use fortstd_json_build, only: json_array_end, json_array_start, json_builder_t, &
         json_key_int, json_key_string, json_object_end, json_object_start, json_to_string
     use fortstd_string, only: str, string_list_t, string_t, builder_t

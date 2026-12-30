@@ -1,7 +1,7 @@
 module fo_generation_manifest
-    !! Compact, versioned Gremlin generation manifests over the shared Fx blob store.
+    !! Compact, versioned Gremlin generation manifests over the shared fortsched blob store.
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &
+    use fortsched_immutable_store, only: immutable_store_t, immutable_lease_t, &
         immutable_tree_entry_t, IMMUTABLE_BLOB, &
         immutable_store_init, &
         immutable_store_hash_file, immutable_store_publication_lease_acquire, &
@@ -10,11 +10,11 @@ module fo_generation_manifest
         immutable_store_lease_release, &
         immutable_store_materialize_blob, &
         IMMUTABLE_MATERIALIZE_COPY, IMMUTABLE_OK
-    use fx_immutable_batch, only: immutable_batch_t, immutable_batch_begin, &
+    use fortsched_immutable_batch, only: immutable_batch_t, immutable_batch_begin, &
         immutable_batch_put_open, immutable_batch_put_file, immutable_batch_commit, &
         immutable_batch_end
-    use fx_immutable_tree, only: immutable_store_put_tree
-    use fx_immutable_manifest, only: immutable_entries_canonical, &
+    use fortsched_immutable_tree, only: immutable_store_put_tree
+    use fortsched_immutable_manifest, only: immutable_entries_canonical, &
         immutable_manifest_serialize
     use fortstd_hash, only: sha256_string
     use fo_cache, only: HASH_LEN, cache_digest

@@ -17,7 +17,7 @@ module fo_remote_cache
     !! is reported once and then left alone for RETRY_SECONDS.
     use, intrinsic :: iso_fortran_env, only: error_unit, int64
     use fortstd_hash, only: sha256_file
-    use fx_proc, only: proc_exec_silent
+    use fortsched_proc, only: proc_exec_silent
     use fo_fs, only: fs_make_dir, fs_remove_tree, fs_rename
     implicit none
     private

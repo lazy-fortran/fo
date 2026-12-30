@@ -12,7 +12,7 @@ module fo_gremlin_retention
     use fortstd_system, only: file_t, file_info_t, file_open, file_close, file_lock, &
         file_info, file_set_modified, folder_list, folder_remove_tree, time_now, &
         OPEN_READ_WRITE, CREATE_IF_MISSING, KIND_FILE, KIND_FOLDER
-    use fx_tiered_store, only: tiered_ram_budget
+    use fortsched_tiered_store, only: tiered_ram_budget
     implicit none
     private
 
@@ -191,7 +191,7 @@ contains
         type(view_t), allocatable :: views(:)
         logical :: ok, due
 
-        ! Gremlin's share of the user's RAM budget for build caches (fx).
+        ! Gremlin's share of the user's RAM budget for build caches (fortsched).
         limit = tiered_ram_budget() / 4_int64
         call cache_env_size('FO_GREMLIN_CACHE_MAX_SIZE', limit, ok)
         if (present(max_bytes)) limit = max_bytes

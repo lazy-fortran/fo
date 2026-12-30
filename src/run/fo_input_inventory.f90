@@ -4,7 +4,7 @@ module fo_input_inventory
     use, intrinsic :: iso_fortran_env, only: int64
     use fo_cache, only: HASH_LEN, cache_digest
     use fo_stat_memo, only: memo_hash_file
-    use fx_immutable_store, only: IMMUTABLE_OK
+    use fortsched_immutable_store, only: IMMUTABLE_OK
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse, fpm_config_allocate, &
         fpm_exe_t, &
         dep_kind, DEP_PATH, DEP_GIT, DEP_REGISTRY, &
@@ -18,7 +18,7 @@ module fo_input_inventory
         make_sibling_tmpfile, read_text_file_alloc
     use fo_external_inputs, only: external_requests_t, external_requests_add, &
         external_inputs_resolve, external_include_flag
-    use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
+    use fortsched_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
     use fo_input_tree, only: input_tree_t, tree_list, missing_folder, TREE_FOLDER, &
         TREE_PROJECT, TREE_CMAKE, TREE_PART, TREE_SYSTEM
     use fortstd_status, only: status_t

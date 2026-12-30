@@ -1,4 +1,4 @@
-/* Observe the real descriptor independently of Fx's permission mapper. */
+/* Observe the real descriptor independently of fortsched's permission mapper. */
 extern int fx_win_chmod(const char *, mode_t);
 int fo_test_prepare_executable(const char *path) { return fx_win_chmod(path, 0755); }
 typedef BOOL (WINAPI *get_security_fn)(LPCWSTR, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, DWORD, LPDWORD);

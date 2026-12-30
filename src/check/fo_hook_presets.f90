@@ -1,7 +1,7 @@
 module fo_hook_presets
     use fo_fs, only: fs_canonical_path
     use fo_util, only: read_text_file_alloc
-    use fx_path, only: path_dirname
+    use fortsched_path, only: path_dirname
     use fortstd_string, only: string_t, replace_str => replace_all
     use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, JSON_OBJECT_START, JSON_OBJECT_END, JSON_ARRAY_START, &

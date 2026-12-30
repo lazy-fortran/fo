@@ -1,14 +1,14 @@
 module fo_cache
-    !! fo's binding over the shared fx action cache: it owns fo's cache
+    !! fo's binding over the shared fortsched action cache: it owns fo's cache
     !! namespace (FO_CACHE_DIR override, $HOME/.cache/fo default) and re-exports
-    !! the action/keying API that lives in fx_action_cache.
-    use fx_action_cache, only: cache_t, HASH_LEN, &
+    !! the action/keying API that lives in fortsched_action_cache.
+    use fortsched_action_cache, only: cache_t, HASH_LEN, &
         action_cache_root, action_cache_store_root, action_cache_schema, &
         action_cache_init, cache_key_for, cache_lookup, cache_restore_action, &
         cache_store_action, cache_action_mod_key, cache_store_binary, &
         cache_restore_binary, cache_binary_matches, cache_digest, &
         cache_file_digest, hash_mod_file
-    use fx_action_result_store, only: action_result_store_policy
+    use fortsched_action_result_store, only: action_result_store_policy
     use, intrinsic :: iso_fortran_env, only: int64
     implicit none
     private
