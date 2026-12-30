@@ -38,6 +38,27 @@ A module is looked for in this order, as Go does it with packages and `go.mod`:
 | D3 tables handed to ffc, code in memory | an unchanged file of 100 lines runs within 5 ms, a changed one within 20 ms |
 | D4 interactive session | variables and procedures stay, a procedure can be replaced, inferred types work, an error leaves the session as it was |
 
+## One analysis for compiler, checks and editor
+
+fo reads each file once with FortFront and keeps the tree, names and types under the hash of the file, its options and the interfaces it uses.
+
+| Reader | Takes | Gives |
+|---|---|---|
+| ffc | tree and types, proven places | object files |
+| [fortcheck](https://github.com/lazy-fortran/fortcheck) | tree and types | messages, and the places that need no check while the program runs |
+| editor, formatter | tree, names, messages | |
+
+- A proof of fortcheck reaches ffc in memory with the same hash. ffc works without it and then keeps the check.
+- An error of the language is found and reported once, by FortFront.
+- **Any other compiler:** `--compiler` with gfortran, Flang, ifx, nvfortran or LFortran builds from the files as before. fortcheck and the editor use the same
+  analysis there, and only the translation is separate. The tests of fo run in both ways.
+
+| Step | Done when |
+|---|---|
+| A1 fortcheck reads the tables of fo, after D2 | `fo lint` after `fo build` reads no unchanged file again, counted in the test |
+| A2 ffc reads the same tables, with D3 | `fo build` with ffc and `fo lint` together read each file once, and the objects equal those of the command `ffc` |
+| A3 proven places reach ffc in memory | the checks at these places are gone, and a changed file brings them back until it is proven again |
+
 ## Role in the stack (2026-12-28)
 
 The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, fortstor keeps data, fortsched keeps tasks.
