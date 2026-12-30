@@ -16,8 +16,9 @@
 #     check:
 #       uses: lazy-fortran/fo/.github/workflows/check.yml@main
 #
-# A push runs the cases the change affects. The nightly run, unless main is
-# unchanged, and a run started by hand run all of them. .github/ci/check
+# A run tests what has not passed with the same contents before. The nightly
+# run, unless main is unchanged, and a run started by hand test everything,
+# also slow tests. .github/ci/check
 # replaces them where a repository has one, and .github/ci/apt-packages lists
 # Debian packages, one per line. A pull request from a branch of the repository itself is not run, because it lands at
 # once and the push to main runs the same check.
@@ -82,7 +83,7 @@ jobs:
           curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
             https://github.com/lazy-fortran/fo/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz |
             tar -xzf - -C "$tools"
-          "$tools/bin/fo" --version
+          "$tools/bin/fo" version
           echo "$tools/bin" >> "$GITHUB_PATH"
           {
             echo "FO_TOOLS=$tools"
@@ -98,19 +99,12 @@ jobs:
         if: steps.stale.outputs.skip != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # fpm's cache.toml goes with the checkouts: without it fpm keeps a
-          # restored dependency at its old revision after a new pin.
           path: |
             ${{ env.FO_CACHE_DIR }}
             ${{ env.CCACHE_DIR }}
-            build/dependencies
-            build/cache.toml
-          # Saved once per fo commit and build description, not per run,
-          # so that saving does not dominate the job.
-          key: check-${{ env.FO_COMMIT }}-${{ hashFiles('fpm.toml', 'CMakeLists.txt') }}
-          restore-keys: |
-            check-${{ env.FO_COMMIT }}-
-            check-
+          # Results that a run adds are of use to the next one.
+          key: check2-${{ github.run_id }}
+          restore-keys: check2-
       - name: Dependency cache
         if: steps.stale.outputs.skip != 'true' && hashFiles('.github/ci/check') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -129,15 +123,13 @@ jobs:
       - name: Check
         if: steps.stale.outputs.skip != 'true'
         env:
-          SELECTION: ${{ contains('schedule workflow_dispatch', github.event_name) && '--all' || '--since HEAD^' }}
+          SELECTION: ${{ contains('schedule workflow_dispatch', github.event_name) && '--all --again' || '' }}
         run: |
           # Tests of permission errors need a user that file modes bind, so
           # they do not run as the container's root.
           useradd -u 1001 -m ci 2> /dev/null || true
           chown -R ci "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
-          # HEAD^ is the base the change lands on: the target branch of a
-          # pull request's merge commit, or the previous main on a push.
           # shellcheck disable=SC2016
           exec setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh -euc '
             if [ -f .github/ci/check ]; then

@@ -1,7 +1,5 @@
-# One fast job: build fo with fpm, check its formatting with itself and run a
-# few smoke tests. The merge gate is the named focused fo tests on the
-# development machine, so nothing slow runs here. GNU Fortran 16 comes from the
-# gcc:16 image.
+# fpm builds fo, fo builds and tests itself, and the binaries for check.yml are
+# published. GNU Fortran 16 comes from the gcc:16 image.
 name: ci
 on:
   push:
@@ -51,23 +49,24 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
-          key: build2-gcc16-${{ hashFiles('fpm.toml') }}-${{ hashFiles('src/**', 'app/**', 'test/**', 'test-support/**') }}
+          key: build2-gcc16-${{ hashFiles('fpm.toml') }}-${{ hashFiles('src/**', 'app/**', 'test/**') }}
           # No tree of other pins: fpm then compiles against old module files.
           restore-keys: |
             build2-gcc16-${{ hashFiles('fpm.toml') }}-
-      - name: Build and smoke tests
+      - name: Build and test
         run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake > /dev/null
           # Tests of file permissions need a user that file modes bind, so
           # they do not run as the container's root.
           useradd -m ci
           chown -R ci "$GITHUB_WORKSPACE"
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          # fpm builds the first fo, which then builds and tests itself.
           # shellcheck disable=SC2016
           exec setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh -euc '
             "$FPM" build
-            "$FPM" run fo -- fmt --check
-            "$FPM" test test_dag test_fpm_config test_fpm_project_model \
-              test_cache test_fmt_cli test_lint test_check'
+            "$FPM" run fo -- test'
       - name: Release cache
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -80,20 +79,21 @@ jobs:
         env:
           FO_CACHE_DIR: ${{ github.workspace }}/fo-cache
         run: |
-          mkdir -p "$RUNNER_TEMP/fo" "$RUNNER_TEMP/previous" "$FO_CACHE_DIR"
+          mkdir -p "$RUNNER_TEMP/fo" "$FO_CACHE_DIR"
           chown -R ci "$RUNNER_TEMP/fo" "$FO_CACHE_DIR"
-          # The published fo compiles only what changed. fpm builds the first
-          # one, and the next one if the published one is broken.
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz" |
-            tar -xzf - -C "$RUNNER_TEMP/previous" || true
           # shellcheck disable=SC2016
           setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci \
-            PREVIOUS="$RUNNER_TEMP/previous/bin/fo" PREFIX="$RUNNER_TEMP/fo" sh -euc '
-              "$PREVIOUS" install --prefix "$PREFIX" ||
-                "$FPM" install --profile release --prefix "$PREFIX"
-              # The new one has to be able to build fo too. All is in the cache.
+            PREFIX="$RUNNER_TEMP/fo" sh -euc '
+              "$FPM" install --profile release --prefix "$PREFIX"
+              # The new one has to be able to build fo too.
               "$PREFIX/bin/fo" build
-              cd "$PREFIX" && bin/fo --version'
+              # The programs that fo calls for the format and the language.
+              for tool in fortfmt fortcheck; do
+                git clone -q --depth 1 "https://github.com/lazy-fortran/$tool" "$PREFIX/$tool"
+                (cd "$PREFIX/$tool" && "$PREFIX/bin/fo" install --prefix "$PREFIX")
+                rm -rf "$PREFIX/$tool"
+              done
+              cd "$PREFIX" && bin/fo version'
           # A check script of a repository can need fpm itself.
           cp "$FPM" "$RUNNER_TEMP/fo/bin/fpm"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/fo/commit"

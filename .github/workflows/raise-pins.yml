@@ -179,16 +179,15 @@ jobs:
           path: |
             ${{ env.FO_CACHE_DIR }}
             ${{ env.CCACHE_DIR }}
-          key: raise-${{ env.FO_COMMIT }}-${{ github.run_id }}
+          key: raise2-${{ github.run_id }}
           restore-keys: |
-            raise-${{ env.FO_COMMIT }}-
-            check-${{ env.FO_COMMIT }}-
+            raise2-
+            check2-
       - name: Raise and test
         id: raise
         env:
           TEST: ${{ inputs.test }}
-          ONLY: ${{ inputs.only }}
-          KNOWN: ${{ needs.look.outputs.known }}
+          NEWER: ${{ needs.look.outputs.newer }}
         run: |
           as_user=
           if [ "$(id -u)" = 0 ]; then
@@ -198,12 +197,32 @@ jobs:
             as_user='setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci'
           fi
           [ -n "$TEST" ] || [ ! -f .github/ci/check ] || TEST=./.github/ci/check
-          set -- update --pins --working
-          [ -z "$TEST" ] || set -- "$@" --test "$TEST"
-          [ -z "$ONLY" ] || set -- "$@" --only "$ONLY"
-          [ -z "$KNOWN" ] || set -- "$@" --broken "$KNOWN"
+          [ -n "$TEST" ] || TEST='fo test'
+          files=$(git ls-files fpm.toml '*/fpm.toml' CMakeLists.txt '*/CMakeLists.txt' '*.cmake' Makefile)
+          result="$RUNNER_TEMP/result"
+          raise() { sed -i "s/$2/$3/g" $files; }
+          passes() { $as_user env FO_LOCKED=1 sh -c "$TEST" < /dev/null > "$RUNNER_TEMP/log" 2>&1; }
+          : > "$result"
           status=0
-          $as_user fo "$@" > "$RUNNER_TEMP/result" || status=$?
+          # All together first. If that fails, each alone, and those that pass stay.
+          while read -r name old new; do raise "$name" "$old" "$new"; done <<< "$NEWER"
+          if passes; then
+            while read -r name old new; do echo "  raised $name $old $new"; done <<< "$NEWER" > "$result"
+          else
+            tail -n 40 "$RUNNER_TEMP/log"
+            while read -r name old new; do raise "$name" "$new" "$old"; done <<< "$NEWER"
+            while read -r name old new; do
+              raise "$name" "$old" "$new"
+              if passes; then
+                echo "  raised $name $old $new" >> "$result"
+              else
+                raise "$name" "$new" "$old"
+                echo "  broken $name $old $new $(grep -aiE 'error|fail' "$RUNNER_TEMP/log" | head -n 1 | cut -c1-200)" >> "$result"
+              fi
+            done <<< "$NEWER"
+            # Nothing passed: perhaps the tests fail without new commits too.
+            grep -q '^  raised' "$result" || passes || status=1
+          fi
           cat "$RUNNER_TEMP/result"
           echo "status=$status" >> "$GITHUB_OUTPUT"
       - name: Land

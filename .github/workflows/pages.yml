@@ -74,16 +74,12 @@ jobs:
           path: ${{ env.FO_TOOLS }}
           key: fo-gcc16-${{ env.FO_COMMIT }}-fpm-${{ env.FPM_VERSION }}
       - name: Build cache
-        # Holds the pinned fdoc build under tools/fdoc as well.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.FO_CACHE_DIR }}
-            build/dependencies
-          key: doc-${{ env.FO_COMMIT }}-${{ hashFiles('fpm.toml', 'CMakeLists.txt') }}-${{ github.sha }}
-          restore-keys: |
-            doc-${{ env.FO_COMMIT }}-${{ hashFiles('fpm.toml', 'CMakeLists.txt') }}-
-            doc-${{ env.FO_COMMIT }}-
+          key: doc2-${{ github.sha }}
+          restore-keys: doc2-
       - name: fo
         run: |
           if [ ! -x "$FO_TOOLS/bin/fo" ]; then
@@ -98,6 +94,15 @@ jobs:
             (cd "$RUNNER_TEMP/fo-src" && "$FO_TOOLS/bin/fpm" install --profile release --prefix "$FO_TOOLS")
           fi
           echo "$FO_TOOLS/bin" >> "$GITHUB_PATH"
+      - name: fdoc
+        env:
+          FDOC_COMMIT: d5a2bae0f92e338cbb1ae8fbd3b1064eaa3564a4
+        run: |
+          git init --quiet "$RUNNER_TEMP/fdoc"
+          cd "$RUNNER_TEMP/fdoc"
+          git fetch --quiet --depth 1 https://github.com/lazy-fortran/fdoc.git "$FDOC_COMMIT"
+          git checkout --quiet FETCH_HEAD
+          "$FO_TOOLS/bin/fo" install --prefix "$FO_TOOLS"
       - name: Documentation dependencies
         if: hashFiles('.github/ci/doc-deps') != ''
         run: ./.github/ci/doc-deps
