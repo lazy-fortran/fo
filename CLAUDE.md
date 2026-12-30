@@ -117,7 +117,7 @@ prerequisites, not fo-owned orchestration.
 ## Shared architecture and correctness boundaries
 
 Ordinary fo and Gremlin must use one input/session/build/test service and the
-shared fx immutable store (#165-#168). Gremlin adds watching, last-compilable
+shared fortsched immutable store (#165-#168). Gremlin adds watching, last-compilable
 retention, supersession and finite coverage. CLI/MCP are adapters. A one-shot
 check must not become an endless campaign. No second cache, database, bulk RAM
 cache, metrics daemon, GitHub-polling service or promotion engine.

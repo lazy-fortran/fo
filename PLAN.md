@@ -1,6 +1,6 @@
 # Fo delivery goals
 
-Updated 2026-10-21; compile-cache qualification `291862c`, Fx `c8d892e`
+Updated 2026-10-21; compile-cache qualification `291862c`, fortsched `c8d892e`
 (earlier consolidation qualification `d1b4a69`).
 Issues define observable success and this plan orders delivery. Apply
 [goals and architectural freedom](doc/GOAL_DRIVEN_DEVELOPMENT.md), choose the
@@ -9,10 +9,10 @@ failure detection. The workspace master plan, when present, owns delivery order.
 
 ## Role in the stack (2026-12-28)
 
-The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, fortstor keeps data, fx keeps tasks.
+The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, fortstor keeps data, fortsched keeps tasks.
 
-- [ ] fo supplies [fortstor](https://github.com/lazy-fortran/fortstor) to fx, and its own remote tier and size limits end there.
-- [ ] Gremlin runs as background tasks of fx, which any machine of the user may take.
+- [ ] fo supplies [fortstor](https://github.com/lazy-fortran/fortstor) to fortsched, and its own remote tier and size limits end there.
+- [ ] Gremlin runs as background tasks of fortsched, which any machine of the user may take.
 - [ ] Results carry their cost, so a full disk removes the cheapest ones first.
 
 ## System interface (2026-12-26)
@@ -97,9 +97,9 @@ serial uploads; only the `shared` namespace is read.
   tests pass with it; the complete suite was not run.
   On macOS 26 (arm64, gfortran 16.2) the test passes with candidate SHA256
   `2804c8aff6878c63973e80c643a95548a1ffc7672efe143f847c7cd8a746b3c1`.
-- Default for fpm projects. All 2,574 objects and module files of fortgen, fx,
+- Default for fpm projects. All 2,574 objects and module files of fortgen, fortsched,
   fortnum and fortplot are equal in two folders with gfortran 12 and 16.
-- The fpm key, in both modes, also covers what gfortran reads beyond fx's
+- The fpm key, in both modes, also covers what gfortran reads beyond fortsched's
   include resolution (a Fortran `include` inside an include, headers from the
   compiler's search list and `CPATH`), module files next to the source,
   `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `MACOSX_DEPLOYMENT_TARGET` and the host
@@ -374,8 +374,8 @@ data caches belong to [dat](https://github.com/lazy-fortran/dat).
   claimed. Evidence: `folife-logs` in the 20261021_cluster_triage handoff root.
 
 - [V] Additional warm-cache stress exposed a GCC 12 generated-length race:
-  Helgrind identifies shared `slen.167.1` at Fx immutable_store_init:118;
-  the crash reaches fx_path:219. Upstream main 53aa79d has no newer repair.
+  Helgrind identifies shared `slen.167.1` at fortsched immutable_store_init:118;
+  the crash reaches fortsched_path:219. Upstream main 53aa79d has no newer repair.
   Fo's cache adapter now serializes store calls under one OpenMP critical
   region while compiler/linker processes and test execution stay parallel.
   All six lifecycle programs pass locally with retries disabled after repair.
@@ -416,8 +416,8 @@ data caches belong to [dat](https://github.com/lazy-fortran/dat).
   affected native programs; Flang 21.1.8 builds the complete Fo bootstrap in
   21817049. Fo also initializes nested generation/lease/owned-job components
   explicitly and declares CMake route accessibility once.
-- [V] The Flang-built consumer then exposed Fx manifest field-length loss at
-  fx_immutable_manifest.f90:226. Fx #70 assigns an array section to retain its
+- [V] The Flang-built consumer then exposed fortsched manifest field-length loss at
+  fortsched_immutable_manifest.f90:226. fortsched #70 assigns an array section to retain its
   allocation. Job 21817060 passes the four hash/store/cache programs with both
   GCC 12.2 and Flang 21.1.8 at -O3 -fopenmp; the original Flang store/cache
   programs fail (21817058). No validation is bypassed.
@@ -431,7 +431,7 @@ data caches belong to [dat](https://github.com/lazy-fortran/dat).
   itself with each Flang 21 and 22 compiler, then runs the compiler/model and
   real native FPM/CMake consumers. The existing required Flang check aggregates
   both matrix results and runs on merge groups. FortFront #3038 is merged as
-  be2de15ed0869365b9cfd6f996a12454a33e482b. Fx #70 preserves manifest
+  be2de15ed0869365b9cfd6f996a12454a33e482b. fortsched #70 preserves manifest
   field allocation; #74 flushes complete MCP responses and sizes JSON escapes
   exactly. GCC12/Flang21 JSON and interactive MCP tests pass (21817090).
   FortFront #3041 (2b42759f743c672902bd1efd6341c745e92fa093) and Fo avoid
@@ -443,7 +443,7 @@ data caches belong to [dat](https://github.com/lazy-fortran/dat).
   arguments. The independent forwarding-adapter regression fails before this
   correction (21817084) and all 295 backend checks plus CMake pass afterward
   (21817085). Link-cache namespaces advance with the corrected ordering.
-  Fx #74 is merged as 84b3f6daedb9fe66ab078eb71bd0ffd8e3c23bab.
+  fortsched #74 is merged as 84b3f6daedb9fe66ab078eb71bd0ffd8e3c23bab.
   The repaired Flang22 lint exchange exits normally (21817096). Its complete
   check path needs the matching LLVM22 libomp runtime: the system library
   lacks __kmpc_fork_call_if, emitted by compile_sources at the conditional
@@ -480,11 +480,11 @@ compiler bootstrap/focused/consumer logs and exact source manifests.
 
 ## Concurrent cache follow-up (2026-10-21)
 
-- [V] Fx 1d99445cc2f95c32c9adf47ada89345438892ce2 removes GCC 12's
+- [V] fortsched 1d99445cc2f95c32c9adf47ada89345438892ce2 removes GCC 12's
   shared hidden deferred-result lengths at immutable_store_init:118 using an
   explicit normalization output and fixed C buffer. aCluster 21817012 completes
   0:0: 1,024 pthread calls preserve exact roots; baseline Helgrind reports 2,300
-  errors/four contexts, repaired zero errors. Fx #58 merged as 5ee64f0; #65 also repairs aliased MCP cursors,
+  errors/four contexts, repaired zero errors. fortsched #58 merged as 5ee64f0; #65 also repairs aliased MCP cursors,
   and the exact consumer pin is 362464d72eb1b57c6ca63751eca2578d77ea5f00.
 - [V] Fo removes its seven serialized adapter wrappers and re-exports the same
   provider API. Candidate SHA256
@@ -538,7 +538,7 @@ budget; explicit manual preparation and behavior are described in
 - [V] Linux release SHA256
   `c2f25388041ef5b85c700696b372bc8eb11f3480e213e7ecec529d63d7bd3b2c`;
   Darwin `8ef6ffed177dda522b3f5cd9f4de9528e5c3150af642561bc4f23b0b39aa359c`
-  passes the combined preprocessing/module smoke. Fx production source matches
+  passes the combined preprocessing/module smoke. fortsched production source matches
   `c8d892e`/`53aa79d`; FortFront is `a34ada8`.
 - [V] Full slow-inclusive suite, retries disabled: FO_JOBS=8 gives 183 PASS,
   1 FAIL in the backend child-cleanup oracle; FO_JOBS=16 gives 182 PASS, 2 FAIL
@@ -559,7 +559,7 @@ budget; explicit manual preparation and behavior are described in
   no eviction locks. Protected generations/journals can leave budget debt.
   Fo-owned eviction reduced scan disk usage 3.6G to 830M and Gremlin 19G to
   8.9G; filesystem overhead is additional to regular-file content accounting.
-  Fx `c8d892e` retires obsolete action lease rows on snapshot mutation.
+  fortsched `c8d892e` retires obsolete action lease rows on snapshot mutation.
 - Native CMake reuses content-keyed compiler-visible scans and validated
   immutable archives. External-source debug cwd mapping and object-library
   link fragments preserve relocation equivalence. SIMPLE `fffedba`, Release,
@@ -647,7 +647,7 @@ budget; explicit manual preparation and behavior are described in
 - Release build and the final 13-program native gate qualify source `d1b4a69`
   using immutable image SHA256
   `a48023afbb1116dda88e47376c80441b5b9597e2eb0067571c79231bb0ef7dcd`,
-  GCC 16.1 on Darwin, FortFront `a34ada8` and Fx `d3f87b2`: **12 PASS,
+  GCC 16.1 on Darwin, FortFront `a34ada8` and fortsched `d3f87b2`: **12 PASS,
   1 SKIP**, no FLAKY/FAIL/TIMEOUT. The skip is the Linux `/proc` journal
   durability process oracle; a focused Linux CI step is added, not locally
   qualified. Both workflow YAML files and all 19 shell steps pass static checks.
@@ -694,8 +694,8 @@ packages are on main:
   - Retention in status (`0bf1c43`).
 - **Output:** verdict-first compact JSON with bounded failure excerpts and live
   per-case progress (`648aff0`).
-- **Cleanup:** `clean --stale` uses a recorded link graph (`ed8ffaf`); Fx's DAG
-  grows without limit (Fx `6d48605`).
+- **Cleanup:** `clean --stale` uses a recorded link graph (`ed8ffaf`); fortsched's DAG
+  grows without limit (fortsched `6d48605`).
 - **Code size:** D, F and H removed about 1,900 lines, but the new native
   CMake build/test, parallel Gremlin and storage features added more.
   Production code is 69,092 physical lines at `8cec6ed` (66,082 at
@@ -721,7 +721,7 @@ packages are on main:
 - **Gremlin core:**
   - The lane owner is one `owner_t` with a short event loop; the supervisor shrank from 5,370 to 957 lines.
   - MCP and Gremlin share one execution service, and MCP `gremlin_reproduce` no longer blocks the server.
-  - Status JSON is built with the Fx builder (`538a078`..`21e4822`).
+  - Status JSON is built with the fortsched builder (`538a078`..`21e4822`).
 - **Fixed regressions and races:**
   - Clone events on live inputs looked like edits (`c608258`).
   - Edits made during a capture were dropped (`839ab98`).
@@ -751,7 +751,7 @@ packages are on main:
   - Verdict-first status/wait with failing-case excerpts and `since=` deltas (#218 closed).
 - **Process liveness (`20c7374`):** a zombie no longer counts as alive, and the Linux capture monitor reaps every adopted orphan (`test_process_monitor_reaps`).
 - **Test isolation (`947a249`):** every test process gets a private Gremlin admission domain, so other sessions' long-running lanes can no longer starve fixtures.
-- **AFS:** Fx `eda9d6e` publishes store objects by same-directory copy when cross-directory links fail, and fo reports the store status and cache root on failure (`c54bc9c`). faepkub4 works with its default AFS cache.
+- **AFS:** fortsched `eda9d6e` publishes store objects by same-directory copy when cross-directory links fail, and fo reports the store status and cache root on failure (`c54bc9c`). faepkub4 works with its default AFS cache.
 - **Evidence at `20c7374`:**
   - Darwin full default suite 179/179 (369 s wall).
   - Linux full default suite 178 pass, 1 flaky (`test_native_contained_capture`).
@@ -785,7 +785,7 @@ packages are on main:
   root; the repaired driver passes the same compiled native oracle.
 - Candidate SHA256
   `ed54363ce4ed44a5d6ec74867f85ec4d692666da5304bba665f2da51936e0c14`
-  uses FortFront `07bfbb441ed67866f2244368be80a188933c9b72` and Fx
+  uses FortFront `07bfbb441ed67866f2244368be80a188933c9b72` and fortsched
   `eda9d6e4ec5287e07452f7c5402ccb5ccba8dfec`. Its original FortSym consumer
   builds and passes all four affected resident gates, then stops normally.
   This is focused consumer evidence, not full FortSym-suite qualification.
@@ -802,7 +802,7 @@ packages are on main:
   warm rebuilds, native/reference agreement and existing delegation controls.
 - The original GLISS consumer at `8e51c65` passes its isolated optimized
   audit: clean lint, Release array-temporary errors and all 178 default tests.
-  Candidate dependencies remain FortFront `07bfbb4` and Fx `eda9d6e`.
+  Candidate dependencies remain FortFront `07bfbb4` and fortsched `eda9d6e`.
 
 ## Stage 1: fix every known bug
 
@@ -818,7 +818,7 @@ that failed on its parent.
 | B5 | `--only-changed` misses edits in fpm path dependencies outside the project root | #189 | fixed `e9f1494` |
 | B6 | Gremlin's first `--only-changed` generation uses cache misses (fpm) or all cases (CMake) instead of the model delta | #189 | fixed `e9f1494` |
 | B7 | Source scanner skips `dependencies`, `_deps`, `venv` and other directories at any depth, and `build*`/`SRC` at the root, unlike FPM | #186 | fixed `4204f2a` |
-| B8 | Silent truncation: Fx DAG 2,048 nodes, 8,192 scanned units, 512-character scan paths, 4,096-character `-I` list, manifest arrays and flags | #215 | fixed `855c75c`, Fx `6d48605`; some fixed fo arrays remain (#215) |
+| B8 | Silent truncation: fortsched DAG 2,048 nodes, 8,192 scanned units, 512-character scan paths, 4,096-character `-I` list, manifest arrays and flags | #215 | fixed `855c75c`, fortsched `6d48605`; some fixed fo arrays remain (#215) |
 | B9 | MCP lint and output buffers (16,384/8,192 characters) cut JSON | #185, #215 | fixed `32700fd` |
 | B10 | Bare fpm `fo test` and unnamed MCP `test` ignore `[extra.fo.test-defaults] exclude` | #167 | fixed `e9f1494` |
 | B11 | CTest names with spaces lose them in the regex (`trim(regex)//ch`) | #194 | fixed `e9f1494` |
@@ -845,13 +845,13 @@ scope decision. In order of value:
 3. Make each MCP command (`changed`, `check`, `lint`, `graph`, `info`, `clean`,
    `install`) a thin adapter over the CLI routine; one Gremlin option table drives
    the CLI, the request parser and the MCP schema.
-4. Validate receipts with Fx JSON instead of the hand-written C parser. Share
+4. Validate receipts with fortsched JSON instead of the hand-written C parser. Share
    one C helper set for write-all, fsync, atomic publish, mkdir, rm-rf, lock,
    FNV and process identity.
-5. Replace private lowercase/path/list/table/comment helpers with Fx string,
+5. Replace private lowercase/path/list/table/comment helpers with fortsched string,
    path and the existing manifest parsers; route lint and fmt through `fo_lint_lex`.
 6. Remove about 215 lines with no caller, and move test-only C hooks to `test-support`.
-7. Build JSON through the Fx builder so every output is valid by construction.
+7. Build JSON through the fortsched builder so every output is valid by construction.
 
 Supervisor responsibilities (`run_owner` is 617 lines) split into campaign,
 model and receipt services as these duplicates disappear (#149).
@@ -942,7 +942,7 @@ stop and remove completed task-owned lanes and worktrees after verifying
 ownership. Benchmarks and acquired-project audits are opt-in and advisory.
 
 Linux and Windows testing runs on **mailuefterl** (`ssh mailuefterl`). Source
-checkouts: `/home/ert/code/lazy-fortran/{fo,fx,fortfront,ffc}`; preserve FFC's
+checkouts: `/home/ert/code/lazy-fortran/{fo,fortsched,fortfront,ffc}`; preserve FFC's
 unrelated local edit. The Windows VM `tpx-win2025` is reached through
 `/var/tmp/fo-windows-20261008/run_winrm.py` via `127.0.0.1:15985`, with
 UCRT64 at `C:\fo\msys64\ucrt64`. Rebuild from current sources.

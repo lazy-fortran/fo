@@ -10,7 +10,7 @@ module fo_gremlin_generation
     use fortstd_system, only: file_t, file_info_t, file_info, file_close, &
         file_set_permissions, folder_remove, name_rename, KIND_FOLDER
     use fo_process, only: process_getpid
-    use fx_immutable_store, only: immutable_store_t, immutable_store_init, &
+    use fortsched_immutable_store, only: immutable_store_t, immutable_store_init, &
         IMMUTABLE_OK
     use fo_input_inventory, only: input_inventory_t, input_inventory_revalidate, &
         input_inventory_rediscover, input_entry_t, INPUT_FILE, INPUT_DIRECTORY, &

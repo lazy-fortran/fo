@@ -12,7 +12,7 @@ module fo_change_watch
     use fo_gremlin_generation, only: generation_context_t
     use fo_util, only: read_text_file
     use fo_fs, only: fs_realpath
-    use fx_path, only: path_basename
+    use fortsched_path, only: path_basename
     implicit none
     private
 

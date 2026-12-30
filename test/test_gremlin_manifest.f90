@@ -1,7 +1,7 @@
 module generation_blob_freshen_oracle
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_ptr, c_null_funptr, &
         c_intptr_t, c_null_char, c_associated, c_f_procpointer
-    use fx_immutable_store, only: immutable_store_t, immutable_store_blob_path, &
+    use fortsched_immutable_store, only: immutable_store_t, immutable_store_blob_path, &
         immutable_store_freshen, IMMUTABLE_OK
     implicit none
     private
@@ -127,13 +127,13 @@ program test_gremlin_manifest
         generation_mark_release, generation_remove, &
         gremlin_generation_prune_inactive
     use fo_gremlin_lease, only: gremlin_lease_t, gremlin_lease_release
-    use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &
+    use fortsched_immutable_store, only: immutable_store_t, immutable_lease_t, &
         immutable_store_init, immutable_store_graph_read_lease_acquire, &
         immutable_store_lease_release, immutable_store_blob_path, &
         immutable_store_tree_path, immutable_store_file_info, &
         IMMUTABLE_OK, IMMUTABLE_MISSING
-    use fx_immutable_tree, only: immutable_store_verify_tree
-    use fx_store_evict, only: store_evict, evict_limits_t, evict_stats_t, EVICT_OK
+    use fortsched_immutable_tree, only: immutable_store_verify_tree
+    use fortsched_store_evict, only: store_evict, evict_limits_t, evict_stats_t, EVICT_OK
     use fo_process, only: process_getpid
     use fortstd_hash, only: sha256_string, sha256_file
     implicit none
@@ -208,7 +208,7 @@ program test_gremlin_manifest
     call require(status == 0, 'fixture creates a second path to one dependency root')
     status = c_setenv('FO_CACHE_DIR'//c_null_char, &
         trim(cache)//c_null_char, 1_c_int)
-    call require(status == 0, 'isolated Fx cache is configured')
+    call require(status == 0, 'isolated fortsched cache is configured')
     manifest_text = 'name = "manifest-fixture"'//new_line('a')// &
         '[dependencies]'//new_line('a')// &
             'shared-one = { path = "../shared" }'//new_line('a')// &
@@ -334,7 +334,7 @@ program test_gremlin_manifest
     context%patch_digest = 'patch-b'
     status = c_setenv('FO_CACHE_DIR'//c_null_char, &
         trim(cache_b)//c_null_char, 1_c_int)
-    call require(status == 0, 'second Fx cache environment is configured')
+    call require(status == 0, 'second fortsched cache environment is configured')
     call generation_capture(trim(project), trim(cache), &
         context, reused, ierr, message)
     call require(ierr == 0, 'generation reuse with provenance change: '//trim(message))
@@ -344,7 +344,7 @@ program test_gremlin_manifest
         call require(reused%base_commit == 'base-a', &
             'reused generation keeps its original provenance')
         call require(reused%store_root == first%store_root, &
-            'recovery follows the generation-pinned Fx store')
+            'recovery follows the generation-pinned fortsched store')
     end if
 
     call write(trim(project)//'/fixture.dat', 'source-two')
@@ -357,7 +357,7 @@ program test_gremlin_manifest
         call require(mutated%identity /= first%identity, &
             'source mutation changes the execution identity')
         call require(mutated%store_root /= first%store_root, &
-            'new generation records its own current Fx store')
+            'new generation records its own current fortsched store')
         call require(file_equals(trim(first%project_root)//'/fixture.dat', &
             'source-one'), 'prior generation remains immutable after mutation')
         call require(file_equals(trim(mutated%project_root)//'/fixture.dat', &
@@ -636,15 +636,15 @@ contains
 
         local_status = c_setenv('FO_CACHE_DIR'//c_null_char, &
             trim(cache)//c_null_char, 1_c_int)
-        call require(local_status == 0, 'root oracle uses the first Fx store')
+        call require(local_status == 0, 'root oracle uses the first fortsched store')
         call immutable_store_init(store, trim(first%store_root), local_status)
         call require(local_status == IMMUTABLE_OK, &
-            'shared Fx store opens for lifecycle oracle')
+            'shared fortsched store opens for lifecycle oracle')
         if (local_status /= IMMUTABLE_OK) return
         call register_generation(trim(first%root), local_status, message)
         call require(local_status == 0, 'first generation registers for pruning')
         call assert_generation_root(store, first, .true., &
-            'first generation owns durable Fx roots')
+            'first generation owns durable fortsched roots')
 
         call sha256_file(trim(first%project_root)//'/fixture.dat', blob_id, local_status)
         call require(local_status == 0, 'hash the captured blob bytes')
@@ -664,7 +664,7 @@ contains
             other_worktree%root /= first%root, &
             'two worktrees have separate materializations of the same version')
         call assert_generation_root(store, other_worktree, .true., &
-            'second worktree independently owns Fx roots')
+            'second worktree independently owns fortsched roots')
         call gremlin_generation_register_lease_at(trim(other_worktree%root), &
             other_lease, local_status, message)
         call require(local_status == 0, &
@@ -690,7 +690,7 @@ contains
         call require(local_status == 0, &
             'inactive first generation prunes: '//trim(message))
         call assert_generation_root(store, first, .false., &
-            'pruned generation releases its Fx roots')
+            'pruned generation releases its fortsched roots')
         call assert_generation_root(store, other_worktree, .true., &
             'pruning one worktree preserves the other worktree roots')
 
@@ -755,7 +755,7 @@ contains
         call require(local_status == 0, 'crash fixture reads durable owner')
         call generation_mark_release(trim(crash_worktree%root), &
             trim(crash_worktree%store_root), trim(failed_owner), local_status)
-        call require(local_status == 0, 'prune records pending Fx release')
+        call require(local_status == 0, 'prune records pending fortsched release')
         call generation_remove(trim(crash_worktree%root), -1, local_status)
         call require(local_status == 0, 'simulated crash follows materialization prune')
         call assert_root_owner(store, failed_owner, .true., &
@@ -763,9 +763,9 @@ contains
         call gremlin_generation_prune_at(trim(crash_worktree%root), &
             local_status, message)
         call require(local_status == 0, &
-            'repeated prune completes interrupted Fx release: '//trim(message))
+            'repeated prune completes interrupted fortsched release: '//trim(message))
         call assert_root_owner(store, failed_owner, .false., &
-            'recovery releases orphaned Fx root')
+            'recovery releases orphaned fortsched root')
     end subroutine verify_root_lifecycle
 
     subroutine assert_generation_root(store, generation, expected, label)
@@ -813,7 +813,7 @@ contains
         if (local_status == IMMUTABLE_OK) then
             call immutable_store_lease_release(store, lease, release_status)
             call require(release_status == IMMUTABLE_OK, &
-                'oracle releases its temporary Fx read lease')
+                'oracle releases its temporary fortsched read lease')
         end if
     end subroutine assert_root_owner
 

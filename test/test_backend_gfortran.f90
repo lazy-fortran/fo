@@ -18,7 +18,7 @@ program test_backend_gfortran
         poll_process, sleep_ms, run_git, start_sentinel
     use fo_compiler_flags, only: append_array_temporary_warning_flag, append_pipe_flag
     use fo_linker_policy, only: linker_should_try_lld
-    use fx_dag, only: MAX_NODES
+    use fortsched_dag, only: MAX_NODES
     use fo_fs, only: fs_collect_files, fs_copy_exec, fs_dir_entry_count, fs_make_dir, fs_remove_tree
     use fo_fake_tool, only: fake_tool_dispatch, install_fake_tool
     implicit none

@@ -1,5 +1,5 @@
 module fo_gremlin_status_json
-    !! The public Gremlin JSON documents, emitted through the Fx JSON builder:
+    !! The public Gremlin JSON documents, emitted through the fortsched JSON builder:
     !! the published lane state, its readiness/coverage enrichment, the wait
     !! decoration, the compact summary, event pages and plain responses.
     use, intrinsic :: iso_fortran_env, only: int64

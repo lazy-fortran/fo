@@ -2063,7 +2063,7 @@ contains
         subroutine cmd_lint()
             use fo_process, only: process_getcwd
             use fo_fs, only: fs_realpath
-            use fx_path, only: path_normalize, path_is_absolute
+            use fortsched_path, only: path_normalize, path_is_absolute
             character(len=512), allocatable :: selected(:)
             integer :: i, n_selected, arg_length, status
             character(len=512) :: argument

@@ -7,7 +7,7 @@ module fo_hook_evidence
     use fo_fs, only: fs_make_dir, fs_rename, fs_write_text, fs_remove_file
     use fo_util, only: make_sibling_tmpfile, delete_tmpfile, read_text_file_alloc, int_text
     use fortstd_hash, only: sha256_string
-    use fx_path, only: path_dirname
+    use fortsched_path, only: path_dirname
     implicit none
     private
     public :: hook_input_key, hook_receipt_read, hook_receipt_write, hook_receipt_forget, hook_slow_case

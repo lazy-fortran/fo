@@ -4,7 +4,7 @@ program test_native_compiler_path_cli
     use fo_test_harness, only: assert_true, assert_process_ok, finish_assertions
     use fo_test_cli, only: resolve_driver, run_fo, run_external
     use fo_fs, only: fs_find_executable
-    use fx_path, only: path_dirname, path_basename
+    use fortsched_path, only: path_dirname, path_basename
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     implicit none
 

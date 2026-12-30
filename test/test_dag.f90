@@ -1,7 +1,7 @@
 program test_dag
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
     use fo_scan, only: scan_unit_t
-    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_affected_set, &
+    use fortsched_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_affected_set, &
         MAX_NODES
     use fo_dag_bridge, only: build_dag_from_units
     implicit none

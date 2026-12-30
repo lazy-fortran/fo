@@ -4,7 +4,7 @@ program test_source_limits
     !! not read must be reported.
     use fo_scan, only: scan_unit_t, scan_dir, MAX_PATH
     use fo_dag_bridge, only: build_dag_from_units
-    use fx_dag, only: dag_t, MAX_NODES
+    use fortsched_dag, only: dag_t, MAX_NODES
     use fo_fpm_config, only: fpm_config_t, fpm_config_parse
     use fo_test_harness, only: make_scratch, join_path, write_text, remove_tree
     use fo_test_harness, only: assert_true, finish_assertions

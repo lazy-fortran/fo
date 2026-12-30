@@ -54,8 +54,8 @@ contains
     end subroutine memo_hash_file
 
     subroutine memo_hash_file_for_test(path, hash, ierr, provider)
-        !! Test seam at the fx boundary: the provider must compute a real SHA256.
-        !! Ordinary callers cannot override memo_hash_file's fx provider.
+        !! Test seam at the fortsched boundary: the provider must compute a real SHA256.
+        !! Ordinary callers cannot override memo_hash_file's fortsched provider.
         character(len=*), intent(in) :: path
         character(len=HASH_LEN), intent(out) :: hash
         integer, intent(out) :: ierr

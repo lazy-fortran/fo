@@ -33,7 +33,7 @@ module fo_hook
         folder_exists, link_create, system_set_variable
     use fortstd_hash, only: sha256_file, sha256_string
     use fortstd_string, only: string_t
-    use fx_path, only: path_dirname, path_basename
+    use fortsched_path, only: path_dirname, path_basename
     use fortstd_json_build, only: json_builder_t, json_new, json_object_start, &
         json_object_end, json_key_string, json_key_int, json_key_bool, &
         json_key, json_array_start, json_array_end, json_value_string, json_to_string

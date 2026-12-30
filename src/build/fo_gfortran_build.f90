@@ -32,10 +32,10 @@ module fo_gfortran_build
     use fo_test_random, only: random_order
     use fo_test_cases, only: CASE_SEP, case_listing_t, case_list, &
         case_choice_t, case_run_setup, NO_PROTOCOL_REASON
-    use fx_action_cache, only: cache_set_file_hash_hook
+    use fortsched_action_cache, only: cache_set_file_hash_hook
     use fo_compdb, only: compdb_write
     use fo_diagnostics, only: COMPILE_DIRECTORY_LINE
-    use fx_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels
+    use fortsched_dag, only: dag_t, dag_find_node, dag_topo_sort, dag_levels
     use fo_remote_cache, only: remote_cache_enabled, remote_cache_fetch, remote_cache_put
     use fortstd_hash, only: sha256_string
     use fortstd_status, only: status_t

@@ -1,8 +1,8 @@
 module fo_lsp
     use fo_language, only: language_check_document, message_t
     use fortstd_system, only: file_exists
-    use fx_diag, only: diag_t, DIAG_ERROR, DIAG_WARNING
-    use fx_lsp, only: lsp_server_t, lsp_server_init, lsp_server_run, lsp_uri_to_path
+    use fortsched_diag, only: diag_t, DIAG_ERROR, DIAG_WARNING
+    use fortsched_lsp, only: lsp_server_t, lsp_server_init, lsp_server_run, lsp_uri_to_path
     implicit none
     private
     public :: lsp_serve

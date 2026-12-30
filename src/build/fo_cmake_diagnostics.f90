@@ -7,7 +7,7 @@ module fo_cmake_diagnostics
     use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
     use fortstd_string, only: string_list_t
     use fortstd_system, only: folder_list, KIND_FILE
-    use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
+    use fortsched_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
     implicit none
     private
     integer, parameter :: MAX_MEMBERS = 64, LOG_BYTES = 262144

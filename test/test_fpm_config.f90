@@ -224,7 +224,7 @@ contains
         call assert(trim(c%source_dir) == 'src', 'source_dir = src')
         call assert(trim(c%app_dir) == 'app', 'app_dir = app')
         call assert(trim(c%test_dir) == 'test', 'test_dir = test')
-        call assert(c%n_deps >= 1, 'at least 1 dep (fx)')
+        call assert(c%n_deps >= 1, 'at least 1 dep (fortsched)')
 
         block
             integer :: i
@@ -232,9 +232,9 @@ contains
 
             found_fx = .false.
             do i = 1, c%n_deps
-                if (trim(c%deps(i)%name) == 'fx') found_fx = .true.
+                if (trim(c%deps(i)%name) == 'fortsched') found_fx = .true.
             end do
-            call assert(found_fx, 'dep fx present')
+            call assert(found_fx, 'dep fortsched present')
         end block
     end subroutine test_parse_fo_own_toml
 

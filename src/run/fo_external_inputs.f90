@@ -14,7 +14,7 @@ module fo_external_inputs
     use fo_fs, only: fs_find_executable, fs_realpath, fs_path_is_absolute, &
         fs_collect_files
     use fo_stat_memo, only: memo_hash_file
-    use fx_immutable_store, only: IMMUTABLE_OK
+    use fortsched_immutable_store, only: IMMUTABLE_OK
     use fo_cache, only: HASH_LEN
     use fo_reserve, only: reserve
     implicit none

@@ -4,7 +4,7 @@ module fo_watch
         change_watch_add_root, change_watch_poll, change_watch_close, &
         change_watch_mark_self_written, change_watch_relevant, &
         CHANGE_DELETE, CHANGE_RECONCILE
-    use fx_proc, only: proc_scan_files
+    use fortsched_proc, only: proc_scan_files
     use fo_process, only: process_run_argv_logged, argv_push
     use fo_source_files, only: is_fortran_source
     use fo_util, only: make_tmpfile, delete_tmpfile

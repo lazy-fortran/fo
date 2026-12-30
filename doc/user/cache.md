@@ -169,8 +169,8 @@ snapshots, working trees and leases also live in tmpfs
 (`/dev/shm/fo-gremlin-<uid>`; `FO_GREMLIN_RAM=0` keeps them in the cache
 home). All of it shares one budget, 1/12 of physical memory and at most 8 GiB:
 3/4 for the result store, 1/4 for Gremlin working trees. The design and its
-sources are in fx's
-[cache architecture](https://github.com/lazy-fortran/fx/blob/main/doc/CACHE_ARCHITECTURE.md).
+sources are in fortsched's
+[cache architecture](https://github.com/lazy-fortran/fortsched/blob/main/doc/CACHE_ARCHITECTURE.md).
 
 Like ccache, fo does not flush each cache entry to disk (`fsync`). Every entry
 can be recomputed, and after a crash the store rejects a damaged object on

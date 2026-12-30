@@ -4,7 +4,7 @@ program test_fpm_project_model
     !! Case names must equal the native `fo test` inventory, which is
     !! computed here by the production selection function.
     use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
-    use fx_dag, only: dag_t, MAX_NODES
+    use fortsched_dag, only: dag_t, MAX_NODES
     use fo_util, only: temporary_root
     use fo_fs, only: fs_make_dir, fs_write_text, fs_remove_tree
     use fo_scan, only: MAX_PATH

@@ -1,6 +1,6 @@
 program fo_main
     use fo_cli_entry, only: cli_entry
-    use fx_tiered_store, only: tiered_flush
+    use fortsched_tiered_store, only: tiered_flush
     use fo_stat_memo, only: memo_save
     implicit none
 

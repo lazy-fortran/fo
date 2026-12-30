@@ -4,11 +4,11 @@ program test_tiered_queue_threads
     !! restores race to name the process's queue and all of them append to
     !! it: every queued result must survive and reach the disk at the flush.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
-    use fx_immutable_store, only: immutable_tree_entry_t
-    use fx_action_result_store, only: action_result_store_t, &
+    use fortsched_immutable_store, only: immutable_tree_entry_t
+    use fortsched_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_publish_files, &
         action_result_lookup, action_result_store_policy, ACTION_RESULT_OK
-    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key, &
+    use fortsched_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key, &
         tiered_flush
     use fo_test_harness, only: make_scratch, make_directory, write_text, remove_tree, &
         assert_true, finish_assertions

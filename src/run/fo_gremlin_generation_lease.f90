@@ -20,7 +20,7 @@ module fo_gremlin_generation_lease
     use fortstd_string, only: string_list_t
     use fortstd_system, only: file_t, file_info_t, file_close, file_info, folder_list, &
         folder_remove_tree, folder_sync, name_resolve, time_now, KIND_FILE, KIND_FOLDER
-    use fx_immutable_store, only: IMMUTABLE_OK
+    use fortsched_immutable_store, only: IMMUTABLE_OK
     implicit none
     private
 
@@ -206,7 +206,7 @@ contains
             if (pending) call generation_manifest_release(store, &
                 root(slash + 1:len_trim(root)), owner, ierr)
             if (ierr /= IMMUTABLE_OK) then
-                message = 'generation pruned; pending Fx root release remains'
+                message = 'generation pruned; pending fortsched root release remains'
                 exit prune
             end if
             call forget(root, ierr)

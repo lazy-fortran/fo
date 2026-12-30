@@ -23,7 +23,7 @@ module fo_cmake_generation
     use fo_cmake_model, only: cmake_model_load_cases, cmake_plan_load, &
         cmake_plan_t, cmake_split_fragment
     use fortstd_string, only: string_t
-    use fx_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
+    use fortsched_action_result_store, only: action_result_file_mode, ACTION_RESULT_OK
     use fo_project_model, only: project_model_t, model_init
     use fortstd_json_parse, only: json_parser_t, json_event_t, json_parser_init_strict, &
         json_parser_next, JSON_KEY, JSON_STRING, JSON_BOOL, JSON_INTEGER, JSON_ERROR, &

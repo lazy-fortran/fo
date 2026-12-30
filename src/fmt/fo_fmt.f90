@@ -9,7 +9,7 @@ module fo_fmt
     use fo_lint, only: skip_generated_source
     use fo_process, only: process_run_argv_logged, argv_push
     use fortstd_string, only: to_lower
-    use fx_path, only: path_dirname
+    use fortsched_path, only: path_dirname
     use fo_reserve, only: reserve
     use fortcheck, only: is_generated
     implicit none
