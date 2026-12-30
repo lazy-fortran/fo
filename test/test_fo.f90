@@ -8,7 +8,7 @@ program test_fo
         folder_open, folder_remove_tree, name_resolve
     implicit none
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
-        'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'failure', 'second_folder', &
+        'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'arguments', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
         'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
@@ -105,6 +105,17 @@ contains
             call has('test t_c', 0, '1 tests passed')
             call write('app/main.f90', 'program p' // LINE // 'error stop 3' // LINE // 'end program' // LINE)
             call has('test t_c', 1, 'FAIL t_c')
+        case ('arguments')
+            ! for a test that fpm.toml lists and for one that is only found
+            call write('test/t_x.f90', 'program t_x' // LINE // 'character(len=9) :: v' // LINE // &
+                'call get_command_argument(2, v)' // LINE // 'if (v /= "two") error stop 1' // LINE // 'end program' // LINE)
+            call write('test/t_y.f90', 'program t_y' // LINE // 'character(len=9) :: v' // LINE // &
+                'call get_command_argument(1, v)' // LINE // 'if (v /= "y") error stop 1' // LINE // 'end program' // LINE)
+            call write('fpm.toml', 'name = "p"' // LINE // '[[test]]' // LINE // 'name = "t_y"' // LINE // 'main = "t_y.f90"' // &
+                LINE // '[extra.fo.test-args]' // LINE // 't_x = ["one", "two"]' // LINE // 't_y = ["y"]' // LINE)
+            call has('test', 0, '4 tests passed')
+            call write('fpm.toml', 'name = "p"' // LINE)
+            call has('test', 1, 'FAIL t_x')
         case ('failure')
             call write('data/wanted.txt', '99' // LINE)
             call has('test', 1, 'FAIL t_b')
