@@ -163,7 +163,7 @@ jobs:
         run: |
           tools="$RUNNER_TEMP/fo"
           mkdir -p "$tools" "$RUNNER_TEMP/tmp"
-          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+          curl -fsSL --retry 30 --retry-delay 5 --retry-all-errors \
             https://github.com/lazy-fortran/fo/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz |
             tar -xzf - -C "$tools"
           echo "$tools/bin" >> "$GITHUB_PATH"

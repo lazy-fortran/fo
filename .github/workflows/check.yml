@@ -80,7 +80,7 @@ jobs:
           # .github/ci/check keeps the dependencies it provisions in TMPDIR.
           mkdir -p "$tools" "$RUNNER_TEMP/tmp"
           # The asset is absent for a moment while a newer one replaces it.
-          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+          curl -fsSL --retry 30 --retry-delay 5 --retry-all-errors \
             https://github.com/lazy-fortran/fo/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz |
             tar -xzf - -C "$tools"
           "$tools/bin/fo" version
@@ -116,7 +116,7 @@ jobs:
         run: |
           ffc="$RUNNER_TEMP/ffc"
           mkdir -p "$ffc"
-          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+          curl -fsSL --retry 30 --retry-delay 5 --retry-all-errors \
             https://github.com/lazy-fortran/ffc/releases/download/ci/ffc-linux-x86_64.tar.gz |
             tar -xzf - -C "$ffc"
           echo "FFC_DIR=$ffc" >> "$GITHUB_ENV"

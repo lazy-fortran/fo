@@ -123,4 +123,13 @@ jobs:
           gh release view ci > /dev/null 2>&1 ||
             gh release create ci --prerelease --latest=false --title "fo for CI" \
               --notes "Built from the last commit of main that passed its checks, for the workflow check.yml."
-          gh release upload ci --clobber fo-linux-x86_64-gcc16.tar.gz
+          # Uploaded beside the old one, which goes only then, so that no check
+          # of another repository finds nothing.
+          file=fo-linux-x86_64-gcc16.tar.gz
+          assets="repos/$GH_REPO/releases/assets"
+          id() { gh api "repos/$GH_REPO/releases/tags/ci" --jq ".assets[]|select(.name==\"$1\")|.id"; }
+          mv "$file" "new-$file"
+          gh release upload ci --clobber "new-$file"
+          old=$(id "$file")
+          [ -z "$old" ] || gh api -X DELETE "$assets/$old"
+          gh api -X PATCH "$assets/$(id "new-$file")" -f name="$file" > /dev/null
