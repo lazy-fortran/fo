@@ -1,0 +1,262 @@
+# Reusable: raises the commits that a repository pins of its owner's other
+# repositories to their newest ones, runs the repository's tests and lands what
+# passes. A caller needs only:
+#
+#   name: raise
+#   on:
+#     schedule:
+#       - cron: '7,22,37,52 * * * *'
+#     workflow_dispatch:
+#   permissions:
+#     contents: write
+#     issues: write
+#     pull-requests: write
+#     actions: write
+#   jobs:
+#     raise:
+#       uses: lazy-fortran/fo/.github/workflows/raise-pins.yml@main
+#
+# A commit that breaks the tests is named in one issue and tried again when the
+# repository or another dependency has moved. Closing the issue tries it again
+# at once. .github/users-raise starts the users of a library after a merge.
+#
+# Where a rule asks for pull requests and Actions may not open them, the tested
+# commit waits on the branch raise-pins for users-raise.
+name: raise-pins
+on:
+  workflow_call:
+    inputs:
+      test:
+        description: Command in place of .github/ci/check, or of fo build and fo test
+        type: string
+        default: ''
+      only:
+        description: Names of the repositories to raise, with commas
+        type: string
+        default: ''
+      dispatch:
+        description: Workflow that is started after a raise, since a push by Actions starts none
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: raise-${{ github.repository }}-${{ github.ref }}
+env:
+  BRANCH: ${{ github.ref_name }}
+  WAITING: raise-pins
+  TITLE: Dependencies whose newest commit breaks the tests
+  GH_REPO: ${{ github.repository }}
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      newer: ${{ steps.look.outputs.newer }}
+      known: ${{ steps.look.outputs.known }}
+      issue: ${{ steps.look.outputs.issue }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          head=$(git rev-parse HEAD)
+          from=HEAD
+          # Pins that passed already and wait on their branch.
+          if git fetch -q --depth 2 origin "$WAITING" 2> /dev/null &&
+              [ "$(git rev-parse FETCH_HEAD^)" = "$head" ]; then
+            from=FETCH_HEAD
+          fi
+          mine="https://github.com/$GITHUB_REPOSITORY_OWNER/"
+          {
+            git grep -hE '^[^#]*rev *= *"[0-9a-f]{40}"' "$from" -- fpm.toml '*/fpm.toml' |
+              sed -nE 's|.*git *= *"([^"]*)".*rev *= *"([0-9a-f]{40})".*|\1 \2|p'
+            git grep -hE '^[A-Z]+_COMMIT *:= *[0-9a-f]{40}' "$from" -- Makefile |
+              sed -E 's|^([A-Z]+)_COMMIT *:= *([0-9a-f]{40}).*|\L\1\E \2|' | sed "s|^|$mine|"
+          } | sed -E 's|\.git | |' | grep "^$mine" | sort -u > "$RUNNER_TEMP/pins" || true
+          while read -r url old; do
+            name=${url##*/}
+            case ",${ONLY:-$name}," in *",$name,"*) ;; *) continue ;; esac
+            (
+              new=$(git ls-remote "$url" HEAD | cut -c1-40)
+              if [ -n "$new" ] && [ "$new" != "$old" ]; then echo "$name $old $new"; fi
+            ) &
+          done < "$RUNNER_TEMP/pins" > "$RUNNER_TEMP/newer"
+          wait
+          sort "$RUNNER_TEMP/newer"
+
+          issue=$(gh issue list --state open --author 'app/github-actions' --search "in:title $TITLE" \
+            --json number,title --jq "[.[]|select(.title==\"$TITLE\")][0].number // empty")
+          known=
+          if [ -n "$issue" ]; then
+            gh issue view "$issue" --json body --jq .body | tr -d '\r' > "$RUNNER_TEMP/body"
+            # What failed counts for the commit of this repository it failed with.
+            if grep -q "^<!-- tested $head -->" "$RUNNER_TEMP/body"; then
+              known=$(sed -nE 's/^<!-- broken ([0-9a-f]{40}) -->$/\1/p' "$RUNNER_TEMP/body")
+            fi
+          fi
+          for commit in $known; do sed -i "/ $commit\$/d" "$RUNNER_TEMP/newer"; done
+          {
+            echo "issue=$issue"
+            echo "known=$(echo $known | tr ' ' ',')"
+            echo "newer<<END"
+            sort "$RUNNER_TEMP/newer"
+            echo END
+          } >> "$GITHUB_OUTPUT"
+  raise:
+    needs: look
+    if: needs.look.outputs.newer != ''
+    runs-on: ubuntu-latest
+    container: gcc:16
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    env:
+      GIT_TERMINAL_PROMPT: 0
+      MPLBACKEND: Agg
+      DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # As in check.yml.
+      - name: Packages
+        run: |
+          apt-get update -qq
+          { echo cmake ninja-build curl ca-certificates ccache jq python3 gh
+            [ ! -f .github/ci/apt-packages ] || grep -v '^#' .github/ci/apt-packages
+          } | xargs apt-get install -y -qq --no-install-recommends > /dev/null
+          for t in gcc g++ gfortran cpp gcc-ar gcc-nm gcc-ranlib gcov; do
+            ln -sf "/usr/local/bin/$t" "/usr/bin/$t"
+          done
+      - name: fo
+        run: |
+          tools="$RUNNER_TEMP/fo"
+          mkdir -p "$tools" "$RUNNER_TEMP/tmp"
+          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors \
+            https://github.com/lazy-fortran/fo/releases/download/ci/fo-linux-x86_64-gcc16.tar.gz |
+            tar -xzf - -C "$tools"
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          {
+            echo "FO_COMMIT=$(cat "$tools/commit")"
+            echo "FO_CACHE_DIR=$RUNNER_TEMP/fo-cache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >> "$GITHUB_ENV"
+      - name: Build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.FO_CACHE_DIR }}
+            ${{ env.CCACHE_DIR }}
+          key: raise-${{ env.FO_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            raise-${{ env.FO_COMMIT }}-
+            check-${{ env.FO_COMMIT }}-
+      - name: Raise and test
+        id: raise
+        env:
+          TEST: ${{ inputs.test }}
+          ONLY: ${{ inputs.only }}
+          KNOWN: ${{ needs.look.outputs.known }}
+        run: |
+          useradd -u 1001 -m ci 2> /dev/null || true
+          chown -R ci "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          [ -n "$TEST" ] || [ ! -f .github/ci/check ] || TEST=./.github/ci/check
+          set -- update --pins --working
+          [ -z "$TEST" ] || set -- "$@" --test "$TEST"
+          [ -z "$ONLY" ] || set -- "$@" --only "$ONLY"
+          [ -z "$KNOWN" ] || set -- "$@" --broken "$KNOWN"
+          status=0
+          setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci fo "$@" \
+            > "$RUNNER_TEMP/result" || status=$?
+          cat "$RUNNER_TEMP/result"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: Land
+        id: land
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH: ${{ inputs.dispatch }}
+        run: |
+          landed() { echo "head=$1" >> "$GITHUB_OUTPUT"; }
+          head=$(git rev-parse HEAD)
+          sed -nE 's/^  raised ([^ ]+) [0-9a-f]+ ([0-9a-f]{8}).*/\1 \2/p' "$RUNNER_TEMP/result" > "$RUNNER_TEMP/raised"
+          if [ ! -s "$RUNNER_TEMP/raised" ]; then landed "$head"; exit; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          title="build: newest $(cut -d' ' -f1 "$RUNNER_TEMP/raised" | sort -u | paste -sd, | sed 's/,/, /g')"
+          git -c core.hooksPath=/dev/null commit -q -m "$title" -m "$(cat "$RUNNER_TEMP/raised")" -- \
+            $(git diff --name-only -- fpm.toml '*/fpm.toml' CMakeLists.txt '*/CMakeLists.txt' '*.cmake' Makefile)
+          url="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$BRANCH" --jq '[.[].type]|join(" ")')
+          case " $rules " in
+          *" pull_request "*)
+            git push -q --force "$url" "HEAD:refs/heads/$WAITING"
+            if ! gh pr create --base "$BRANCH" --head "$WAITING" --title "$title" \
+                --body "$(printf 'The tests pass with these commits:\n\n%s\n' "$(sed 's/^/- /' "$RUNNER_TEMP/raised")")"; then
+              echo "::warning::The tested commit waits on the branch $WAITING, because Actions may not open pull requests here."
+              landed "$head"
+              exit
+            fi
+            gh pr merge "$WAITING" --squash --delete-branch
+            landed "$(gh pr view "$WAITING" --json mergeCommit --jq .mergeCommit.oid)"
+            ;;
+          *)
+            # Refused if the branch has moved. The next run starts from there.
+            git push -q "$url" "HEAD:refs/heads/$BRANCH"
+            landed "$(git rev-parse HEAD)"
+            ;;
+          esac
+          [ -z "$DISPATCH" ] || gh workflow run "$DISPATCH" --ref "$BRANCH"
+      - name: Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ steps.land.outputs.head }}
+          ISSUE: ${{ needs.look.outputs.issue }}
+          NEWER: ${{ needs.look.outputs.newer }}
+          STATUS: ${{ steps.raise.outputs.status }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          grep '^  broken ' "$RUNNER_TEMP/result" | cut -d' ' -f4- > "$RUNNER_TEMP/broken" || true
+          reason="The rest is at its newest commit."
+          if [ "$STATUS" != 0 ]; then
+            echo "$NEWER" > "$RUNNER_TEMP/broken"
+            reason="The tests fail with the present pins too, or could not run."
+          fi
+          if [ ! -s "$RUNNER_TEMP/broken" ]; then
+            [ -z "$ISSUE" ] || gh issue close "$ISSUE" --comment "All dependencies are at their newest commit."
+            exit
+          fi
+          {
+            echo "The tests at $HEAD fail with these newer commits. $reason"
+            echo
+            while read -r name old new error; do
+              echo "- $name: $old stays, $GITHUB_REPOSITORY_OWNER/$name@$new fails"
+              [ -z "$error" ] || printf '\n  ```\n  %s\n  ```\n' "$error"
+            done < "$RUNNER_TEMP/broken"
+            echo
+            echo "Log: $RUN. Closing this issue starts a new try with the next run."
+            echo
+            echo "<!-- tested $HEAD -->"
+            while read -r _ _ new _; do echo "<!-- broken $new -->"; done < "$RUNNER_TEMP/broken"
+          } > "$RUNNER_TEMP/body"
+          if [ -n "$ISSUE" ]; then
+            gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/body"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body"
+          fi

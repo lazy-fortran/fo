@@ -191,6 +191,9 @@ module fo_fpm_config
         !> [extra.fo] strict = false: places that are not proven to be right
         !> are not reported.
         logical :: strict = .true.
+        !> [extra.fo] raise-pins = true: a build raises the pinned commits of
+        !> the owner's other repositories to their newest ones.
+        logical :: raise_pins = .false.
         logical :: pic = .false.
         logical :: link_shared = .false.
         !! Name of the consolidated test executable, if the project uses one
@@ -355,6 +358,7 @@ contains
         c%slow_after = 0
         c%debug_info = ''
         c%strict = .true.
+        c%raise_pins = .false.
         c%pic = .false.
         c%link_shared = .false.
         c%dispatcher = ''
@@ -1500,6 +1504,8 @@ contains
             config%test_memory_budget = trim(str_val)
         case ('strict')
             config%strict = trim(adjustl(val)) /= 'false'
+        case ('raise-pins')
+            config%raise_pins = trim(adjustl(val)) == 'true'
         case ('debug-info')
             call extract_string(val, str_val)
             select case (trim(str_val))

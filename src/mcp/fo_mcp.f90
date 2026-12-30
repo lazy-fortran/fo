@@ -910,12 +910,15 @@ contains
     end subroutine handle_install
 
     subroutine handle_backend_build(id_str, dir, tmpfile, response)
-        use fo_build_backend, only: backend_build
+        use fo_build_backend, only: backend_build, BACKEND_NATIVE
+        use fo_pins, only: pins_follow
+        use fortstd_string, only: string_list_t
         character(len=*), intent(in) :: id_str, dir, tmpfile
         character(len=:), allocatable, intent(out) :: response
 
         type(backend_t) :: b
-        character(len=:), allocatable :: output_text
+        character(len=:), allocatable :: output_text, report
+        type(string_list_t) :: no_flags
         integer :: exitcode, ierr
 
         b = detect_backend(trim(dir))
@@ -923,9 +926,13 @@ contains
             output_text = 'fo: no fpm.toml or CMakeLists.txt found'
             exitcode = 1
         else
+            report = ''
+            if (b%kind == BACKEND_NATIVE) &
+                call pins_follow(trim(b%project_dir), no_flags, report)
             call backend_build(b, exitcode, log_file=tmpfile)
             call read_text_file_alloc(tmpfile, output_text, ierr)
             if (ierr /= 0) output_text = 'fo: could not read build log'
+            output_text = report//output_text
         end if
         call delete_tmpfile(tmpfile)
         call make_tool_text_response(id_str, output_text, exitcode, response)

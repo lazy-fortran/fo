@@ -1,0 +1,35 @@
+#!/bin/sh
+# Starts the workflow raise in all users of a library, to be run after a merge:
+#
+#   .github/users-raise [LIBRARY]       default: the repository of this folder
+#
+# It uses the login of gh, since a workflow cannot start one in another
+# repository with its own token. It also lands tested commits that wait on a
+# branch raise-pins because Actions may not open pull requests there.
+set -eu
+library=${1:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}
+owner=${library%/*}
+[ "$owner" != "$library" ] || owner=lazy-fortran
+name=${library##*/}
+
+gh repo list "$owner" --no-archived --source --limit 1000 --json name,defaultBranchRef \
+    --jq '.[]|.name+" "+.defaultBranchRef.name' |
+while read -r user branch; do
+    (
+        gh api "repos/$owner/$user/contents/.github/workflows/raise.yml" > /dev/null 2>&1 || exit 0
+        if waiting=$(gh api "repos/$owner/$user/compare/$branch...raise-pins" \
+                --jq 'select(.behind_by==0)|.commits[-1].commit.message' 2> /dev/null) && [ -n "$waiting" ]; then
+            pull=$(gh pr create -R "$owner/$user" --base "$branch" --head raise-pins \
+                --title "$(echo "$waiting" | head -n 1)" \
+                --body "$(printf 'The tests pass with these commits:\n%s\n' "$(echo "$waiting" | tail -n +2)")" 2> /dev/null) &&
+                gh pr merge "$pull" --squash --delete-branch && echo "$user: landed $pull"
+        fi
+        { gh api "repos/$owner/$user/contents/fpm.toml" -H 'Accept: application/vnd.github.raw' 2> /dev/null
+          gh api "repos/$owner/$user/contents/Makefile" -H 'Accept: application/vnd.github.raw' 2> /dev/null
+        } | grep -qiE "/$name(\.git)?\"|^${name}_COMMIT" || exit 0
+        gh workflow run raise.yml -R "$owner/$user" --ref "$branch" > /dev/null && echo "$user: started"
+    ) < /dev/null &
+    # GitHub limits requests at the same time.
+    n=$(( ${n:-0} + 1 )); [ $((n % 10)) -ne 0 ] || wait
+done
+wait

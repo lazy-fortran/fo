@@ -63,6 +63,25 @@ Settings that fpm does not know live under `[extra.fo]`, which fpm ignores.
 See [testing.md](testing.md) for test budgets, retries and arguments, and
 [architecture](../developer/architecture.md#fpm-contract) for input fixtures, library tiers and test groups.
 
+### Newest dependencies
+
+```toml
+[extra.fo]
+raise-pins = true
+```
+
+`fo build`, `fo test` and `fo check` then ask the repositories of the project's
+own owner for their newest commit, all at once, for at most one second and at
+most every five minutes. If one is newer, fo writes it as `rev` into
+`fpm.toml` and says so. If the project, with its tests, builds only without
+it, the old commit comes back and fo names the dependency and the first error.
+That commit is not tried again until another dependency moves. Without a
+network the pins stay. Dependencies of other owners, tags and branches stay
+too.
+
+`--locked` or `FO_LOCKED=1` keeps all pins, as builds of releases and CI need.
+`fo update --pins --working` raises the pins that pass the tests at any time.
+
 ## CMake projects
 
 If no `fpm.toml` is found, fo searches parent directories for
