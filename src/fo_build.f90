@@ -311,6 +311,14 @@ contains
             if (kind == IS_APP .and. path == 'app/main.f90') one%name = b%packages(1)%name
             b%targets = [b%targets, one]
         end do
+        associate (given => b%packages(1)%test_arguments)
+            do i = 1, size(given)
+                do k = 1, size(b%targets)
+                    if (b%targets(k)%kind /= IS_TEST .or. b%targets(k)%name /= given(i)%name) cycle
+                    b%targets(k)%arguments = given(i)%arguments
+                end do
+            end do
+        end associate
     end subroutine find_targets
 
     ! the plan

@@ -43,6 +43,7 @@ module fo_project
         ! [extra.fo] of the project itself
         type(string_list_t) :: slow, inputs
         type(input_group_t), allocatable :: groups(:)
+        type(target_t), allocatable :: test_arguments(:)
         integer :: limit = 120, slow_limit = 1800       ! seconds
         logical :: raises_pins = .false.
     end type package_t
@@ -154,7 +155,7 @@ contains
             if (node > 0) call settings(t, node, p)
         end do
 
-        allocate (p%targets(0), p%groups(0))
+        allocate (p%targets(0), p%groups(0), p%test_arguments(0))
         if (.not. is_project) return
         p%finds(IS_APP) = t%flag(1, 'build.auto-executables', .true.)
         p%finds(IS_TEST) = t%flag(1, 'build.auto-tests', .true.)
@@ -186,8 +187,15 @@ contains
             end if
             group = t%next(group)
         end do
-        do k = 1, size(p%targets)
-            call t%list(t%at(1, 'extra.fo.test-args'), p%targets(k)%name, p%targets(k)%arguments)
+        group = t%at(1, 'extra.fo.test-args')
+        node = t%first(group)
+        do while (node > 0)
+            p%test_arguments = [p%test_arguments, target_t(kind=IS_TEST)]
+            associate (one => p%test_arguments(size(p%test_arguments)))
+                one%name = t%key(node)
+                call t%list(group, one%name, one%arguments)
+            end associate
+            node = t%next(node)
         end do
     end subroutine package_read
 
