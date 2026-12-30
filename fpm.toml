@@ -336,6 +336,7 @@ display = ["public"]
 search = true
 
 [extra.fo]
+raise-pins = true
 # Gremlin integration fixtures queue for the host's two heavy work slots while
 # the suite runs in parallel. The CPU budget still bounds each test's own work;
 # the wall cap only has to cover that queueing.

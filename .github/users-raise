@@ -22,7 +22,8 @@ while read -r user branch; do
             pull=$(gh pr create -R "$owner/$user" --base "$branch" --head raise-pins \
                 --title "$(echo "$waiting" | head -n 1)" \
                 --body "$(printf 'The tests pass with these commits:\n%s\n' "$(echo "$waiting" | tail -n +2)")" 2> /dev/null) &&
-                gh pr merge "$pull" --squash --delete-branch && echo "$user: landed $pull"
+                { gh pr merge "$pull" --squash --delete-branch || gh pr merge "$pull" --squash --auto; } &&
+                echo "$user: landed $pull"
         fi
         { gh api "repos/$owner/$user/contents/fpm.toml" -H 'Accept: application/vnd.github.raw' 2> /dev/null
           gh api "repos/$owner/$user/contents/Makefile" -H 'Accept: application/vnd.github.raw' 2> /dev/null
