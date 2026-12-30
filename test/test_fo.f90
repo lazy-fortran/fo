@@ -10,7 +10,7 @@ program test_fo
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
-        'interrupted', 'same_name']
+        'interrupted', 'same_name', 'cmake', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
     integer :: k, code, n_wrong
@@ -197,6 +197,18 @@ contains
             call write('test/p.f90', 'program p' // LINE // 'print "(a)", "the test"' // LINE // 'end program' // LINE)
             call has('test p', 0, '1 tests passed')
             call has('run p', 0, 'value 11')
+        case ('cmake')
+            call file_remove(here // '/fpm.toml', status)
+            call write('CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)' // LINE // 'project(p Fortran)' // LINE // &
+                'enable_testing()' // LINE // 'add_executable(t_a src/a.f90 test/t_a.f90)' // LINE // &
+                'add_test(NAME t_a COMMAND t_a)' // LINE)
+            call has('test', 0, '1 tests passed (1 run')
+            call has('test', 0, '1 tests passed (0 run')
+            call write('src/a.f90', a('2', '10'))
+            call has('test', 1, 'FAIL t_a')
+        case ('wrong_name')
+            call has('test nothing', 2, 'no test')
+            call has('build nothing', 2, 'no program')
         end select
     end subroutine run_case
 

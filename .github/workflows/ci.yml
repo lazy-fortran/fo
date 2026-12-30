@@ -55,6 +55,8 @@ jobs:
             build2-gcc16-${{ hashFiles('fpm.toml') }}-
       - name: Build and test
         run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends cmake > /dev/null
           # Tests of file permissions need a user that file modes bind, so
           # they do not run as the container's root.
           useradd -m ci
