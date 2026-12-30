@@ -7,6 +7,37 @@ Issues define observable success and this plan orders delivery. Apply
 smallest complete change, and preserve supported behaviour and independent
 failure detection. The workspace master plan, when present, owns delivery order.
 
+## Direct run and interactive mode
+
+`fo file.f90 [arguments]` translates and runs a file with everything it uses, and `fo` with the option `-i` opens an interactive session with the same modules.
+Both use ffc in the same process, after the [steps L3, L6 and L12 of ffc](https://github.com/lazy-fortran/ffc/blob/main/PLAN.md#library).
+
+```fortran
+use orbits, only: push     ! src/orbits.f90 or a dependency in fpm.toml
+x := push(1.0d0)
+print *, x
+```
+
+A module is looked for in this order, as Go does it with packages and `go.mod`:
+
+1. the file itself and the other files of its folder, if one of them contains the module,
+2. the project: the nearest `fpm.toml` in this folder or above, with its source folders,
+3. the dependencies named there, at the versions of `fo.lock`,
+4. the modules of the language and of the runtime library.
+
+- Nothing comes from environment variables or from modules that happen to be installed. The same folder gives the same program on every computer.
+- Two files with the same module are an error that names both. A missing module is an error that names the places searched and the known package that contains it.
+- Without `fpm.toml` the folder alone is the project. Only files that are used are translated, so other programs in the folder do no harm.
+- The code goes to memory and into the cache of results, not into the folder. The second run starts without translation.
+- `fo build` and `fo test` with other compilers stay as they are.
+
+| Step | Done when |
+|---|---|
+| D1 `fo file.f90` with files, a temporary program and ffc as a process | the examples of the four places run, and each error has a test |
+| D2 the present FortFront in fo | `fo` reads all its projects with it |
+| D3 tables handed to ffc, code in memory | an unchanged file of 100 lines runs within 5 ms, a changed one within 20 ms |
+| D4 interactive session | variables and procedures stay, a procedure can be replaced, inferred types work, an error leaves the session as it was |
+
 ## Role in the stack (2026-12-28)
 
 The [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) is binding. fo knows code, fortstor keeps data, fortsched keeps tasks.
