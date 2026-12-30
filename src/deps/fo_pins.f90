@@ -670,7 +670,7 @@ contains
                 if (.not. chosen(i)) cycle
                 newer(i)%state = merge(RAISED, BROKEN, passed)
                 newer(i)%n_before = before
-                if (.not. passed) newer(i)%reason = first_error(output)
+                if (.not. passed) newer(i)%reason = replace_all(first_error(output), folder//'/', '')
             end do
         end subroutine attempt
     end subroutine raise_working
@@ -711,12 +711,15 @@ contains
         if (trial%is_shown) write (error_unit, '(a)') output
     end subroutine try
 
-    function first_error(output) result(line)
-        !! The first line that names an error, with the place before it.
+    recursive function first_error(output) result(line)
+        !! The first line that names an error, with the place before it. fo has
+        !! some messages of the compiler only in the log that it names.
         character(len=*), intent(in) :: output
         character(len=:), allocatable :: line
+        character(len=*), parameter :: LOG = 'fo: full log: '
         type(string_list_t) :: lines
-        character(len=:), allocatable :: place, text
+        type(status_t) :: status
+        character(len=:), allocatable :: place, text, more
         integer :: k, colon
 
         lines = split(output, new_line('a'))
@@ -725,17 +728,21 @@ contains
         do k = 1, lines%n
             text = strip(lines%items(k)%s)
             if (len(text) == 0) cycle
+            if (starts_with(text, LOG)) then
+                call file_read_all(text(len(LOG) + 1:), more, status)
+                if (status%ok()) line = first_error(more)
+                if (len(line) > 0) return
+            end if
             line = text
             colon = index(text, '.f90:')
             if (colon == 0) colon = index(text, '.F90:')
-            if (index(text, 'rror:') > 0 .or. index(text, 'ERROR STOP') > 0 .or. &
+            if (index(text, 'Error:') > 0 .or. index(text, 'ERROR STOP') > 0 .or. &
                 index(text, 'FAIL') > 0) then
                 if (len(place) > 0 .and. colon == 0) line = place//' '//text
                 return
             end if
             if (colon > 0 .and. index(text, ' ') == 0) place = text
         end do
-        if (len(line) == 0) line = 'no message'
     end function first_error
 
     ! pins and files
