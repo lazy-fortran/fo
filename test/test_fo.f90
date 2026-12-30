@@ -190,8 +190,9 @@ contains
             call write('../more/fpm.toml', 'name = "more"' // LINE)
             call write('../more/src/m.f90', 'module m' // LINE // 'integer, parameter :: M1 = 1' // LINE // 'end module' // LINE)
             call write('fpm.toml', 'name = "p"' // LINE // '[dev-dependencies]' // LINE // 'more = { path = "../more" }' // LINE)
-            call write('app/main.f90', 'end program' // LINE)
-            call write('example/e.f90', 'use m' // LINE // 'print "(a,i0)", "example ", M1' // LINE // 'end program' // LINE)
+            call write('app/main.f90', 'program p' // LINE // 'end program' // LINE)
+            call write('example/e.f90', 'program e' // LINE // 'use m' // LINE // 'print "(a,i0)", "example ", M1' // LINE // &
+                'end program' // LINE)
             call has('build', 0, 'built')
         case ('interrupted')
             ! results that something damaged are made again
