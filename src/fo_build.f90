@@ -17,7 +17,8 @@ module fo_build
     use fortstd_string, only: string_list_t
     use fortstd_system, only: file_close, file_info, file_info_t, file_lock, file_open, file_read_all, file_remove, file_t, &
         file_write_all, folder_create, folder_list, folder_remove_tree, CREATE_IF_MISSING, OPEN_READ_WRITE, system_cores, &
-        system_name
+        system_name, &
+        link_create, link_read
     implicit none
     private
 
@@ -110,6 +111,7 @@ contains
         call take_lock(b)
         call store_open()
         call project_read(b%packages, request%features, request%tests .or. request%examples, request%locals)
+        call link_folders(b%packages)
         call compiler_choose(b%compiler, request%compiler, request%profile, request%flags)
         config = STATE_FORM // b%compiler%files // LINE // request%profile // LINE // request%flags%join(' ')
         do k = 1, size(b%packages)
@@ -148,6 +150,25 @@ contains
             end do
         end if
     end subroutine build_plan
+
+    subroutine link_folders(packages)
+        !! `build/fo/dependencies/NAME` for scripts and tests that read files of
+        !! a dependency, which is in a folder that all projects share.
+        type(package_t), intent(in) :: packages(:)
+        type(status_t) :: status
+        character(len=:), allocatable :: name, target
+        integer :: k
+        call folder_create(OUT // 'dependencies', status, parents=.true.)
+        do k = 2, size(packages)
+            if (packages(k)%folder(1:1) /= '/') cycle
+            name = OUT // 'dependencies/' // packages(k)%name
+            call link_read(name, target, status)
+            if (status%ok() .and. target == packages(k)%folder) cycle
+            call file_remove(name, status)
+            call link_create(packages(k)%folder, name, status)
+            if (.not. status%ok()) call stop_with(status%message)
+        end do
+    end subroutine link_folders
 
     subroutine take_lock(b)
         type(build_t), intent(inout) :: b

@@ -4,7 +4,7 @@ program test_fo
     use fo_text, only: environment, LINE, say
     use fortstd_program, only: environment_copy, environment_set, job_t, program_result_t, program_run
     use fortstd_status, only: status_t
-    use fortstd_system, only: file_remove, file_write_all, folder_create, folder_create_temporary, &
+    use fortstd_system, only: file_exists, file_remove, file_write_all, folder_create, folder_create_temporary, &
         folder_open, folder_remove_tree, name_resolve
     implicit none
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
@@ -207,6 +207,11 @@ contains
             call has('run p', 0, 'value 1')
             call write('../lib/src/l.f90', 'module l' // LINE // 'integer, parameter :: L1 = 2' // LINE // 'end module' // LINE)
             call has('run p', 0, 'value 2')
+            ! its files can be reached, and cleaning takes only the link
+            call has('build --with ../lib', 0, 'built')
+            if (.not. file_exists(here // '/build/fo/dependencies/lib/src/l.f90')) error stop 'no link'
+            call has('clean', 0, '')
+            if (.not. file_exists(here // '/../lib/src/l.f90')) error stop 'files of the dependency are gone'
             ! an example may need more than the programs
             call write('../more/fpm.toml', 'name = "more"' // LINE)
             call write('../more/src/m.f90', 'module m' // LINE // 'integer, parameter :: M1 = 1' // LINE // 'end module' // LINE)
