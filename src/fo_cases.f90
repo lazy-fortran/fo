@@ -24,6 +24,7 @@ module fo_cases
         character(len=:), allocatable :: key        ! of all it depends on
         type(job_t) :: job
         integer :: limit = 0                        ! seconds
+        integer :: cores = 1                        ! it keeps busy
         integer(int64) :: time = -1, memory = 0     ! of this or the last run
         logical :: failed_before = .false.
         logical :: has_passed = .false., was_run = .false.
@@ -55,7 +56,7 @@ contains
         integer(int64) :: start, room, used, now
         integer, allocatable :: item(:)
         logical, allocatable :: is_late(:)
-        integer :: k, n, first, slot, n_running, cores, n_reused, width, i
+        integer :: k, n, first, slot, n_running, cores, busy, n_reused, width, i
         logical :: found, has_stopped
 
         start = time_steady()
@@ -94,6 +95,7 @@ contains
             if (len(environment('OMP_WAIT_POLICY')) == 0) call environment_set(common, 'OMP_WAIT_POLICY', 'passive')
             room = system_memory()/2
             used = 0
+            busy = 0
             call queue_open(queue, status)
             if (.not. status%ok()) call stop_with(status%message)
             first = 1
@@ -102,7 +104,8 @@ contains
             do
                 do while (first <= n .and. n_running < width .and. .not. has_stopped)
                     k = order(first)
-                    if (n_running > 0 .and. used + cases(k)%memory > room) exit
+                    cases(k)%cores = min(cases(k)%cores, cores)
+                    if (n_running > 0 .and. (used + cases(k)%memory > room .or. busy + cases(k)%cores > cores)) exit
                     first = first + 1
                     do slot = 1, width
                         if (item(slot) == 0) exit
@@ -112,6 +115,7 @@ contains
                     item(slot) = k
                     is_late(slot) = .false.
                     used = used + cases(k)%memory
+                    busy = busy + cases(k)%cores
                     n_running = n_running + 1
                 end do
                 if (n_running == 0) exit
@@ -129,6 +133,7 @@ contains
                 runs(slot)%item = 0
                 n_running = n_running - 1
                 used = used - cases(k)%memory
+                busy = busy - cases(k)%cores
                 cases(k)%was_run = .true.
                 cases(k)%time = now - runs(slot)%started
                 cases(k)%memory = result%peak_memory

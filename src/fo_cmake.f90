@@ -6,8 +6,8 @@ module fo_cmake
     use fo_files, only: files_hash, files_t, is_source, list_tree
     use fo_text, only: environment, LINE, matches, stop_with, words
     use fortstd_hash, only: sha256_string
-    use fortstd_json_parse, only: JSON_ARRAY_END, JSON_ARRAY_START, JSON_END_OF_INPUT, JSON_ERROR, json_event_t, JSON_KEY, &
-        JSON_OBJECT_END, JSON_OBJECT_START, json_parser_init, json_parser_next, json_parser_t, JSON_STRING
+    use fortstd_json_parse, only: JSON_ARRAY_END, JSON_ARRAY_START, JSON_BOOL, JSON_END_OF_INPUT, JSON_ERROR, json_event_t, &
+        JSON_INTEGER, JSON_KEY, JSON_OBJECT_END, JSON_OBJECT_START, json_parser_init, json_parser_next, json_parser_t, JSON_STRING
     use fortstd_program, only: job_t, program_result_t, program_run, STREAM_SAME, stream_t
     use fortstd_status, only: status_t
     use fortstd_string, only: ends_with, str, string_list_t
@@ -117,8 +117,8 @@ contains
         type(files_t) :: files
         type(case_t) :: one
         type(string_list_t) :: used
-        character(len=:), allocatable :: text, inputs, name, key, label
-        integer :: depth, number
+        character(len=:), allocatable :: text, inputs, name, key, label, property
+        integer :: depth, number, cores
         logical :: in_tests, in_command, is_slow
         job%program = 'ctest'
         call words('--test-dir build --show-only=json-v1', job%arguments)
@@ -145,6 +145,8 @@ contains
                 if (in_tests .and. depth == 3 .and. event%event_type == JSON_OBJECT_START) then
                     name = ''
                     label = ''
+                    property = ''
+                    cores = 1
                     used = string_list_t()
                 end if
                 if (in_tests .and. depth == 4 .and. key == 'command') in_command = .true.
@@ -162,7 +164,12 @@ contains
                 if (.not. in_tests) cycle
                 if (in_command) call used%push(event%string_val)
                 if (depth == 3 .and. key == 'name') name = event%string_val
+                if (depth == 5 .and. key == 'name') property = event%string_val
                 if (depth > 5 .and. event%string_val == 'slow') label = 'slow'
+            case (JSON_INTEGER)
+                if (in_tests .and. depth == 5 .and. property == 'PROCESSORS') cores = event%int_val
+            case (JSON_BOOL)
+                if (in_tests .and. depth == 5 .and. property == 'RUN_SERIAL' .and. event%bool_val) cores = huge(cores)
             end select
         end do
         call close_files(files)
@@ -184,6 +191,7 @@ contains
             end if
             one = case_t()
             one%name = name
+            one%cores = cores
             one%job%program = 'ctest'
             call words('--test-dir build --output-on-failure -I ' // str(number) // ',' // str(number), one%job%arguments)
             one%limit = merge(7200, 1800, is_slow)      ! ctest has the limits of the project
