@@ -10,7 +10,7 @@ program test_fo
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'arguments', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
-        'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
+        'own_module', 'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
     integer :: k, code, n_wrong
@@ -41,6 +41,13 @@ program test_fo
 
 contains
 
+    function with_type(component) result(text)
+        character(len=*), intent(in) :: component
+        character(len=:), allocatable :: text
+        text = 'module a' // LINE // 'type :: t' // LINE // 'integer :: ' // component // LINE // 'integer :: y' // LINE // &
+            'end type' // LINE // 'end module' // LINE
+    end function with_type
+
     subroutine run_case(name)
         character(len=*), intent(in) :: name
         select case (name)
@@ -67,6 +74,18 @@ contains
             call has('build', 0, 'built (')
             call file_remove(here // '/src/a.f90', status)
             call has('build', 1, 'a.mod')
+        case ('own_module')
+            ! a file that reads the module that it holds itself must not find the one of the last build
+            call write('src/b.f90', 'module b' // LINE // 'use a' // LINE // 'type(t), save :: v' // LINE // 'end module' // LINE // &
+                'subroutine s' // LINE // 'use b, only: v' // LINE // 'use a, only: t' // LINE // 'type(t) :: w' // LINE // &
+                'w = v' // LINE // 'end subroutine' // LINE)
+            call write('src/a.f90', with_type('x'))
+            call file_remove(here // '/app/main.f90', status)
+            call file_remove(here // '/test/t_a.f90', status)
+            call file_remove(here // '/test/t_b.f90', status)
+            call has('build', 0, 'built (')
+            call write('src/a.f90', with_type('z'))
+            call has('build', 0, 'built (2 steps run')
         case ('include')
             call write('src/a.f90', 'module a' // LINE // 'include "n.inc"' // LINE // &
                 'contains' // LINE // 'integer function f()' // LINE // 'f = 1' // LINE // 'end function' // LINE // &
