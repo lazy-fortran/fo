@@ -71,6 +71,7 @@ test_table = ["data/table.csv"]
 ```
 
 A test that reads its own source files or files outside the project needs them in `inputs`.
+A test that ends with status 77 is skipped: it cannot run here, its first line says why.
 Environment variables are not tracked, `fo test --again` runs everything.
 
 A program with many cases can have them run in parallel and kept one by one. With `FO_TEST_LIST=1` it prints a

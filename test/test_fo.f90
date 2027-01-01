@@ -9,7 +9,7 @@ program test_fo
     implicit none
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'arguments', 'failure', 'second_folder', &
-        'test_cases', 'timeout', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
+        'test_cases', 'timeout', 'skipped', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
         'own_module', 'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
@@ -76,7 +76,8 @@ contains
             call has('build', 1, 'a.mod')
         case ('own_module')
             ! a file that reads the module that it holds itself must not find the one of the last build
-            call write('src/b.f90', 'module b' // LINE // 'use a' // LINE // 'type(t), save :: v' // LINE // 'end module' // LINE // &
+            call write('src/b.f90', 'module b' // LINE // 'use a' // LINE // 'type(t), save :: v' // LINE // 'end module' // &
+                LINE // &
                 'subroutine s' // LINE // 'use b, only: v' // LINE // 'use a, only: t' // LINE // 'type(t) :: w' // LINE // &
                 'w = v' // LINE // 'end subroutine' // LINE)
             call write('src/a.f90', with_type('x'))
@@ -173,6 +174,11 @@ contains
                 LINE // &
                 'end do' // LINE // 'end program' // LINE)
             call has('test t_c', 1, 'FAIL t_c')
+        case ('skipped')
+            call write('test/t_skipped.f90', 'program t_skipped' // LINE // 'print "(a)", "needs a tape"' // LINE // &
+                'stop 77, quiet=.true.' // LINE // 'end program' // LINE)
+            call has('test', 0, '2 tests passed, 1 skipped')
+            call has('test', 0, 'skipped t_skipped: needs a tape')      ! not remembered as passed
         case ('slow')
             call write('test/t_slow.f90', 'program t_slow' // LINE // 'error stop 1' // LINE // 'end program' // LINE)
             call has('test', 0, '2 tests passed')

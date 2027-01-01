@@ -18,6 +18,7 @@ module fo_cases
 
     character(len=*), parameter :: HISTORY = OUT // 'times'
     integer(int64), parameter :: SECOND = 1000000000_int64
+    integer, parameter :: SKIPPED = 77              !! exit status of a test that cannot run here, as for Automake
 
     type, public :: case_t
         character(len=:), allocatable :: name
@@ -27,7 +28,7 @@ module fo_cases
         integer :: cores = 1                        ! it keeps busy
         integer(int64) :: time = -1, memory = 0     ! of this or the last run
         logical :: failed_before = .false.
-        logical :: has_passed = .false., was_run = .false.
+        logical :: has_passed = .false., was_run = .false., was_skipped = .false.
         character(len=:), allocatable :: reason, output
     end type case_t
 
@@ -139,8 +140,11 @@ contains
                 cases(k)%memory = result%peak_memory
                 cases(k)%output = runs(slot)%text(:runs(slot)%n)
                 cases(k)%has_passed = result%exit_code == 0 .and. .not. is_late(slot)
+                cases(k)%was_skipped = result%exit_code == SKIPPED .and. .not. is_late(slot)
                 if (cases(k)%has_passed) then
                     call store_note(cases(k)%key, '')
+                else if (cases(k)%was_skipped) then
+                    if (.not. how%is_json) call say('skipped ' // one_line(cases(k)))
                 else
                     n_failed = n_failed + 1
                     cases(k)%reason = 'exit ' // str(result%exit_code)
@@ -232,6 +236,16 @@ contains
         call say(text)
     end subroutine tell_failure
 
+    function one_line(one) result(text)
+        !! The name and why it was skipped, which the test writes first.
+        type(case_t), intent(in) :: one
+        character(len=:), allocatable :: text
+        text = one%output
+        text = text(:index(text // LINE, LINE) - 1)
+        if (len(text) > 0) text = ': ' // text
+        text = one%name // text
+    end function one_line
+
     subroutine tell_all(cases, how, n_failed, n_reused, time)
         type(case_t), intent(in) :: cases(:)
         type(how_t), intent(in) :: how
@@ -239,8 +253,9 @@ contains
         integer(int64), intent(in) :: time
         type(json_builder_t) :: j
         character(len=:), allocatable :: text
-        integer :: k, n_run
-        n_run = count(cases%was_run)
+        integer :: k, n_run, n_skipped
+        n_skipped = count(cases%was_skipped)
+        n_run = count(cases%was_run) - n_skipped
         if (how%is_json) then
             j = json_new()
             call json_object_start(j)
@@ -248,11 +263,12 @@ contains
             call json_key_int(j, 'tests', size(cases))
             call json_key_int(j, 'run', n_run)
             call json_key_int(j, 'passed_before', n_reused)
+            call json_key_int(j, 'skipped', n_skipped)
             call json_key_int(j, 'milliseconds', int(time/1000000))
             call json_key(j, 'failed')
             call json_array_start(j)
             do k = 1, size(cases)
-                if (cases(k)%has_passed .or. .not. cases(k)%was_run) cycle
+                if (cases(k)%has_passed .or. cases(k)%was_skipped .or. .not. cases(k)%was_run) cycle
                 call json_object_start(j)
                 call json_key_string(j, 'name', cases(k)%name)
                 call json_key_string(j, 'reason', cases(k)%reason)
@@ -270,10 +286,12 @@ contains
             call say('no tests')
             return
         end if
-        text = str(size(cases)) // ' tests'
+        text = str(size(cases) - n_skipped) // ' tests'
         if (n_failed > 0) text = text // ', ' // str(n_failed) // ' FAILED'
         if (n_failed == 0) text = text // ' passed'
-        if (n_run + n_reused < size(cases)) text = text // ', ' // str(size(cases) - n_run - n_reused) // ' not run'
+        if (n_skipped > 0) text = text // ', ' // str(n_skipped) // ' skipped'
+        if (n_run + n_reused + n_skipped < size(cases)) &
+            text = text // ', ' // str(size(cases) - n_run - n_reused - n_skipped) // ' not run'
         text = text // ' (' // str(n_run) // ' run, ' // str(n_reused) // ' unchanged, ' // seconds(time) // ')'
         call say(text)
     end subroutine tell_all
