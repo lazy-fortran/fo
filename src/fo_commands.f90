@@ -12,14 +12,14 @@ module fo_commands
     use fo_project, only: IS_APP, IS_TEST
     use fo_push, only: hook_install, push_check
     use fo_store, only: store_drop, store_open
-    use fo_test, only: tests_choose, tests_list
+    use fo_test, only: tests_choose, tests_list, tests_reads
     use fo_text, only: base_name, environment, folder_of, joined, LINE, say, seconds, stem, stop_with, words
     use fo_update, only: pins_follow, pins_raise, pins_restore
     use fortstd_hash, only: sha256_string
-    use fortstd_program, only: job_t, program_arguments, program_replace
+    use fortstd_program, only: job_t, program_arguments, program_replace, program_result_t, program_run
     use fortstd_status, only: status_t
     use fortstd_string, only: str, string_list_t
-    use fortstd_system, only: file_copy, file_exists, file_write_all, folder_create, folder_exists, folder_open, &
+    use fortstd_system, only: file_copy, file_exists, file_remove, file_write_all, folder_create, folder_exists, folder_open, &
         folder_remove_tree, folder_t, name_resolve, time_steady
     implicit none
     private
@@ -375,10 +375,43 @@ contains
             return
         end if
         call build_finish(b)
+        if (.not. b%has_failed .and. names%n == 0 .and. request%profile == 'release') call do_last_step(b)
         call build_leave(b)
         call tell_build(b, .true.)
         if (b%has_failed) stop 1, quiet = .true.
     end subroutine do_build
+
+    subroutine do_last_step(b)
+        !! A program of the project that makes something of what was built, so
+        !! that nobody goes on using what it made before.
+        type(build_t), intent(inout) :: b
+        character(len=*), parameter :: MARK = 'build/fo/last-step'
+        character(len=:), allocatable :: files, programs, before
+        character(len=64) :: key
+        type(job_t) :: job
+        type(program_result_t) :: result
+        type(status_t) :: status
+        integer :: k
+        associate (name => b%packages(1)%last_step)
+            if (len(name) == 0) return
+            do k = 1, size(b%targets)
+                if (b%targets(k)%kind == IS_APP .and. b%targets(k)%name == name) exit
+            end do
+            if (k > size(b%targets)) call stop_with('last-step: no program ' // name)
+            call tests_reads(b, files, programs)
+            key = sha256_string('last 1' // LINE // name // LINE // files // LINE // programs)
+            if (file_exists(MARK)) then
+                call read_text(MARK, before, status)
+                if (status%ok() .and. before == key) return
+                call file_remove(MARK, status)
+            end if
+            job%program = whole_path(b%actions(build_link_of(b, k))%output)
+            call program_run(job, result, status)
+            if (.not. status%ok()) call stop_with(status%message)
+            if (result%exit_code /= 0) call stop_with('last-step: ' // name // ' failed', 1)
+            call file_write_all(MARK, key, status)
+        end associate
+    end subroutine do_last_step
 
     subroutine tell_build(b, always)
         type(build_t), intent(in) :: b
