@@ -49,7 +49,7 @@ module fo_commands
         '  --json, --quiet', &
         '  --debug, --release, --asan    checks at run time, speed, or errors of memory', &
         '  --flag "FLAGS"                for the compiler', &
-        '  --compiler NAME               gfortran unless this or FC says something else. CMake projects may choose another', &
+        '  --compiler NAME               default: FC, else gfortran. In CMake projects as CMake chooses', &
         '  --features A,B                of fpm.toml', &
         '  --with FOLDER                 a checkout in place of the dependency with its name', &
         '  --changed, --check            fmt and lint: files git calls changed. fmt: change nothing', &
