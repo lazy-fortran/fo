@@ -11,8 +11,8 @@ module fo_cmake
     use fortstd_program, only: job_t, program_result_t, program_run, STREAM_SAME, stream_t
     use fortstd_status, only: status_t
     use fortstd_string, only: ends_with, str, string_list_t
-    use fortstd_system, only: file_exists, file_info, file_info_t, file_read_all, file_write_all, folder_create, program_find, &
-        system_cores
+    use fortstd_system, only: file_exists, file_info, file_info_t, file_read_all, file_write_all, folder_create, name_resolve, &
+        program_find, system_cores
     implicit none
     private
     character(len=*), parameter :: STATE = OUT // 'state-cmake'
@@ -21,9 +21,10 @@ module fo_cmake
 
 contains
 
-    subroutine cmake_build(profile, flags, only, is_quiet, ok)
+    subroutine cmake_build(profile, compiler, flags, only, is_quiet, ok)
         !! Flags that begin with -D go to cmake, the others to the Fortran compiler.
-        character(len=*), intent(in) :: profile
+        !! Without a `compiler` the build folder keeps its own, a new one takes that of the project or FC.
+        character(len=*), intent(in) :: profile, compiler
         type(string_list_t), intent(in) :: flags, only
         logical, intent(in) :: is_quiet
         logical, intent(out) :: ok
@@ -49,6 +50,16 @@ contains
         case ('release')
             call a%push('-DCMAKE_BUILD_TYPE=Release')
         end select
+        if (len(compiler) > 0) then
+            call program_find(compiler, path, status)
+            if (.not. status%ok()) call stop_with('no compiler ' // compiler)
+            if (path(1:1) /= '/') then                       ! cmake would look for it in the build folder
+                call name_resolve('.', text, status)
+                if (.not. status%ok()) call stop_with(status%message)
+                path = text // '/' // path
+            end if
+            call a%push('-DCMAKE_Fortran_COMPILER=' // path)
+        end if
         do k = 1, flags%n
             if (flags%items(k)%s(:min(2, len(flags%items(k)%s))) == '-D' .and. index(flags%items(k)%s, '=') > 0) then
                 call a%push(flags%items(k)%s)

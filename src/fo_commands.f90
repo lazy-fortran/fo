@@ -49,7 +49,7 @@ module fo_commands
         '  --json, --quiet', &
         '  --debug, --release, --asan    checks at run time, speed, or errors of memory', &
         '  --flag "FLAGS"                for the compiler', &
-        '  --compiler NAME               gfortran unless this or FC says something else', &
+        '  --compiler NAME               default: FC, else gfortran. In CMake projects as CMake chooses', &
         '  --features A,B                of fpm.toml', &
         '  --with FOLDER                 a checkout in place of the dependency with its name', &
         '  --changed, --check            fmt and lint: files git calls changed. fmt: change nothing', &
@@ -361,7 +361,7 @@ contains
         logical :: ok
         integer :: k
         if (is_cmake) then
-            call cmake_build(request%profile, request%flags, names, .false., ok)
+            call cmake_build(request%profile, request%compiler, request%flags, names, .false., ok)
             if (.not. ok) stop 1, quiet = .true.
             return
         end if
@@ -403,7 +403,7 @@ contains
         integer :: k
         call doc_examples(names)
         if (is_cmake) then
-            call cmake_build(request%profile, request%flags, names, .true., ok)
+            call cmake_build(request%profile, request%compiler, request%flags, names, .true., ok)
             if (.not. ok) stop 1, quiet = .true.
             do k = 1, names%n
                 call programs%push('build/' // names%items(k)%s)
@@ -436,7 +436,7 @@ contains
         type(string_list_t) :: none
         integer :: k, n_failed
         if (is_cmake) then
-            call cmake_build(request%profile, request%flags, none, .true., ok)
+            call cmake_build(request%profile, request%compiler, request%flags, none, .true., ok)
             if (.not. ok) return
             call store_open()
             call cmake_tests(names, with_slow, cases)
