@@ -10,7 +10,8 @@ program test_fo
     character(len=*), parameter :: CASES(*) = [character(len=16) :: 'nothing', 'comment', 'body', 'constant', &
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'arguments', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'skipped', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
-        'own_module', 'interrupted', 'same_name', 'cmake', 'cmake_cores', 'wrong_name']
+        'own_module', 'interrupted', 'same_name', 'cmake', 'cmake_compiler', &
+        'cmake_cores', 'wrong_name']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
     integer :: k, code, n_wrong
@@ -265,6 +266,20 @@ contains
             call has('test', 0, '1 tests passed (0 run')
             call write('src/a.f90', a('2', '10'))
             call has('test', 1, 'FAIL t_a')
+        case ('cmake_compiler')
+            ! the one that the option names makes the program, also in a folder that had another
+            call file_remove(here // '/fpm.toml', status)
+            call write('CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)' // LINE // 'project(p Fortran)' // LINE // &
+                'add_executable(alone test/alone.f90)' // LINE)
+            call write('test/alone.f90', 'end' // LINE)
+            call write('other-gfortran', '#!/bin/sh' // LINE // 'echo > ' // here // '/used' // LINE // 'exec gfortran "$@"' // &
+                LINE)
+            call execute_command_line('chmod +x ' // here // '/other-gfortran')
+            call has('build', 0, '')
+            if (file_exists(here // '/used')) error stop 'the other compiler came without its name'
+            call has('build --compiler ./other-gfortran', 0, '')
+            if (.not. file_exists(here // '/used')) error stop 'fo did not pass the compiler to cmake'
+            call has('build --compiler ./no-gfortran', 2, 'no compiler')
         case ('cmake_cores')
             ! each test needs all cores, and two at once would find the file of the other
             call file_remove(here // '/fpm.toml', status)
