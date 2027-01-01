@@ -159,6 +159,8 @@ contains
         case (FLANG)
             call list%push('-module-dir')
         case default
+            ! gfortran does not read from -J first, so a file would find the last build of a module that it holds itself
+            call list%push('-I' // to)
             call list%push('-J')
         end select
         call list%push(to)
