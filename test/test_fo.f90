@@ -11,7 +11,7 @@ program test_fo
         'module_gone', 'include', 'submodule', 'data', 'declared_input', 'helper', 'arguments', 'failure', 'second_folder', &
         'test_cases', 'timeout', 'skipped', 'slow', 'loose_files', 'circle', 'macro', 'one_file', 'uncommitted', 'dependency', &
         'own_module', 'interrupted', 'same_name', 'cmake', 'cmake_compiler', &
-        'cmake_cores', 'wrong_name']
+        'cmake_cores', 'wrong_name', 'last_step']
     character(len=:), allocatable :: fo, top, here, output, chosen
     type(status_t) :: status
     integer :: k, code, n_wrong
@@ -88,6 +88,17 @@ contains
             call has('build', 0, 'built (')
             call write('src/a.f90', with_type('z'))
             call has('build', 0, 'built (2 steps run')
+        case ('last_step')
+            call write('fpm.toml', 'name = "p"' // LINE // '[extra.fo]' // LINE // 'last-step = "p"' // LINE)
+            call has('build --release', 0, 'value 11')
+            call hides('build --release', 'value')
+            call hides('build', 'value')
+            call write('src/a.f90', a('1', '20'))
+            call has('build --release', 0, 'value 21')
+            call write('data/wanted.txt', '12' // LINE)
+            call has('build --release', 0, 'value 21')
+            call write('fpm.toml', 'name = "p"' // LINE // '[extra.fo]' // LINE // 'last-step = "q"' // LINE)
+            call has('build --release', 2, 'no program q')
         case ('include')
             call write('src/a.f90', 'module a' // LINE // 'include "n.inc"' // LINE // &
                 'contains' // LINE // 'integer function f()' // LINE // 'f = 1' // LINE // 'end function' // LINE // &
@@ -347,6 +358,15 @@ contains
         print '(5a,i0,2a)', 'fo ', command, ' should say "', wanted, '" and end with ', wanted_code, ', but:', LINE
         print '(i0,2a)', code, ' ', output
     end subroutine has
+
+    subroutine hides(command, text)
+        !! Calls fo, which succeeds without saying this.
+        character(len=*), intent(in) :: command, text
+        call start(fo, command)
+        if (code == 0 .and. index(output, text) == 0) return
+        n_wrong = n_wrong + 1
+        print '(6a)', 'fo ', command, ' should not say "', text, '", but: ', output
+    end subroutine hides
 
     subroutine git(command)
         character(len=*), intent(in) :: command

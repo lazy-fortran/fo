@@ -61,6 +61,7 @@ inputs = ["data", "test/cases.txt"]     # all that tests read, also files that d
 test-timeout = 120                      # seconds
 slow-test-timeout = 1800
 raise-pins = true                       # newest commits of own dependencies, asked every 30 minutes
+last-step = "make_command"              # program of the project that `fo build --release` runs when anything has changed
 
 [extra.fo.test-groups]
 slow = { tests = ["long_*"] }             # only with --all, like all names that end with _slow

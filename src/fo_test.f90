@@ -17,7 +17,7 @@ module fo_test
     implicit none
     private
 
-    public :: tests_choose, tests_list, is_slow
+    public :: tests_choose, tests_list, is_slow, tests_reads
 
 contains
 
@@ -69,6 +69,18 @@ contains
         end do
     end subroutine tests_choose
 
+    subroutine tests_reads(b, files, programs)
+        !! What stands in the files that the project names and in its programs.
+        type(build_t), intent(inout) :: b
+        character(len=:), allocatable, intent(out) :: files, programs
+        integer :: k
+        call hash_inputs(b, b%packages(1)%inputs, files, all_if_none=.true.)
+        programs = ''
+        do k = 1, size(b%targets)
+            if (b%targets(k)%kind == IS_APP) programs = programs // build_hash_of(b, build_link_of(b, k)) // LINE
+        end do
+    end subroutine tests_reads
+
     subroutine tests_list(b, names, patterns, cases)
         !! The cases of the built programs with their keys.
         type(build_t), intent(inout) :: b
@@ -83,11 +95,7 @@ contains
 
         allocate (cases(64))
         n = 0
-        call hash_inputs(b, b%packages(1)%inputs, common, all_if_none=.true.)
-        apps = ''
-        do k = 1, size(b%targets)
-            if (b%targets(k)%kind == IS_APP) apps = apps // build_hash_of(b, build_link_of(b, k)) // LINE
-        end do
+        call tests_reads(b, common, apps)
         do k = 1, size(b%targets)
             if (b%targets(k)%kind /= IS_TEST) cycle
             if (.not. names%has(b%targets(k)%name)) cycle

@@ -46,6 +46,7 @@ module fo_project
         type(target_t), allocatable :: test_arguments(:)
         integer :: limit = 120, slow_limit = 1800       ! seconds
         logical :: raises_pins = .false.
+        character(len=:), allocatable :: last_step      ! program that finishes a release build
     end type package_t
 
     public :: project_read
@@ -168,6 +169,8 @@ contains
         p%limit = t%number(1, 'extra.fo.test-timeout', p%limit)
         p%slow_limit = t%number(1, 'extra.fo.slow-test-timeout', max(p%slow_limit, p%limit))
         p%raises_pins = t%flag(1, 'extra.fo.raise-pins', .false.)
+        p%last_step = ''
+        call t%text(1, 'extra.fo.last-step', p%last_step)
         node = t%first(t%at(1, 'extra.fo.inputs'))
         do while (node > 0)
             text = ''
